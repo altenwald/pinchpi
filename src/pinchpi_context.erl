@@ -11,6 +11,9 @@
     bind_global/2,
     push_frame/1,
     pop_frame/1,
+    current_frame/1,
+    register_func/3,
+    get_func/2,
     define_const/3,
     get_const/2,
     write_output/2,
@@ -22,6 +25,7 @@
 -record(ctx, {
     heap :: pinchpi_mem:heap(),
     frames = [#{}] :: [#{binary() => term()}],
+    functions = #{} :: #{binary() => pinchpi_struct:struct_map()},
     constants = #{} :: #{binary() => term()},
     output = [] :: [binary()]
 }).
@@ -39,15 +43,8 @@ destroy(#ctx{heap = Heap}) ->
 -spec get_var(ctx(), binary()) -> term().
 get_var(#ctx{heap = Heap, frames = [Frame | _]}, Name) ->
     case maps:find(Name, Frame) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
-            case pinchpi_mem:read(Heap, Ref) of
-                {ok, Val} -> Val;
-                error -> undefined
-            end;
-        {ok, Val} ->
-            Val;
-        error ->
-            undefined
+        {ok, Val} -> deref(Heap, Val);
+        error -> undefined
     end.
 
 -spec set_var(ctx(), binary(), term()) -> ctx().
@@ -90,6 +87,19 @@ push_frame(#ctx{frames = Frames} = Ctx) ->
 pop_frame(#ctx{frames = [_Top | Rest]} = Ctx) when Rest =/= [] ->
     Ctx#ctx{frames = Rest}.
 
+-spec current_frame(ctx()) -> #{binary() => term()}.
+current_frame(#ctx{heap = Heap, frames = [Frame | _]}) ->
+    maps:map(fun(_K, Val) -> deref(Heap, Val) end, Frame).
+
+-spec register_func(ctx(), binary(), pinchpi_struct:struct_map()) -> ctx().
+register_func(#ctx{functions = Funcs} = Ctx, Name, FnDef) when is_binary(Name) ->
+    Key = string:lowercase(Name),
+    Ctx#ctx{functions = Funcs#{Key => FnDef}}.
+
+-spec get_func(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
+get_func(#ctx{functions = Funcs}, Name) when is_binary(Name) ->
+    maps:find(string:lowercase(Name), Funcs).
+
 -spec define_const(ctx(), binary(), term()) -> ctx().
 define_const(#ctx{constants = Consts} = Ctx, Name, Value) ->
     Ctx#ctx{constants = Consts#{Name => Value}}.
@@ -107,6 +117,15 @@ get_output(#ctx{output = Out}) ->
     iolist_to_binary(lists:reverse(Out)).
 
 %% Internal helpers
+
+-spec deref(pinchpi_mem:heap(), term()) -> term().
+deref(Heap, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref) ->
+    case pinchpi_mem:read(Heap, Ref) of
+        {ok, Val} -> Val;
+        error -> undefined
+    end;
+deref(_Heap, Val) ->
+    Val.
 
 -spec ensure_ref(pinchpi_mem:heap(), #{binary() => term()}, binary()) ->
     {pinchpi_struct:struct_map(), #{binary() => term()}}.

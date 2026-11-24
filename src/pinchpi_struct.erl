@@ -235,7 +235,7 @@ schemas() ->
         'Elixir.PinchPi.Runtime.Object' => #{class => <<>>, properties => #{}, id => 0},
         'Elixir.PinchPi.Runtime.MemRef' => #{id => 0},
         'Elixir.PinchPi.Runtime.Closure' => #{
-            params => [], use_vars => [], body => [], static => false, line => 1
+            params => [], use_vars => [], env => #{}, body => [], static => false, line => 1
         },
         'Elixir.PinchPi.Runtime.Resource' => #{type => undefined, handle => undefined},
         'Elixir.PinchPi.Runtime.PhpEnum' => #{

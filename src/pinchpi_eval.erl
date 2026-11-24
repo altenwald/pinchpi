@@ -1,6 +1,6 @@
 -module(pinchpi_eval).
 
--export([run/1, eval_ast/2]).
+-export([run/1, eval_ast/2, eval_expr/2]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
 run(Source) when is_binary(Source) ->
@@ -22,6 +22,11 @@ run(Source) when is_binary(Source) ->
     {term(), pinchpi_context:ctx()}.
 eval_ast(AST, Ctx) ->
     eval_stmts(AST, Ctx).
+
+-spec eval_expr(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_expr(Node, Ctx) ->
+    eval_node(Node, Ctx).
 
 %% Statement evaluation
 
@@ -122,6 +127,14 @@ eval_node(
     {Arr, Ctx1} = eval_node(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
     {pinchpi_array:get(Arr, Key), Ctx2};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Ctx) ->
+    {undefined, pinchpi_context:register_func(Ctx, Name, FnDef)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr'} = ClosureNode, Ctx) ->
+    {pinchpi_func:make_closure(ClosureNode, Ctx), Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn'} = ArrowNode, Ctx) ->
+    {pinchpi_func:make_arrow(ArrowNode, Ctx), Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args}, Ctx) ->
+    pinchpi_func:call(Name, Args, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
         {ok, Val} -> {Val, Ctx};
