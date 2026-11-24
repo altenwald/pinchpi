@@ -1,0 +1,13 @@
+{application, pinchpi, [
+    {description, "PHP 8 interpreter in Erlang/OTP for the BEAM"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    {applications, [
+        kernel,
+        stdlib
+    ]},
+    {env, []},
+    {modules, []},
+    {licenses, ["MIT"]},
+    {links, [{"GitHub", "https://github.com/altenwald/pinchpi"}]}
+]}.

@@ -1,0 +1,10 @@
+_build/
+doc/
+*.beam
+*.dump
+*.plt
+erl_crash.dump
+rebar3.crashdump
+.rebar3/
+.eunit/
+.DS_Store
