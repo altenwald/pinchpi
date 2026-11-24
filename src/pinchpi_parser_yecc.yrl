@@ -6,6 +6,7 @@ Nonterminals
     array_items array_item_list array_item
     arg_list arg_nonempty arg
     param_list param_nonempty param opt_visibility opt_readonly opt_type opt_return_type opt_default
+    type_expr simple_type
     opt_use use_list use_var
     attr_list attribute
     class_members class_member enum_members enum_member
@@ -27,7 +28,8 @@ Terminals
     t_declare t_global t_unset t_isset t_empty t_const t_var
     t_function t_fn t_use t_match t_new t_class t_interface t_trait t_abstract t_final
     t_namespace t_extends t_implements
-    t_enum t_case t_default t_array t_public t_protected t_private t_static t_readonly
+    t_enum t_case t_default t_array t_callable t_public t_protected t_private t_static t_readonly
+    t_line t_file t_dir t_func_c t_class_c t_method_c t_ns_c t_trait_c
     t_is_identical t_is_not_identical t_spaceship t_ellipsis
     t_sl_equal t_sr_equal t_pow_equal t_coalesce_equal
     t_nullsafe_object_operator t_object_operator t_paamayim_nekudotayim
@@ -41,7 +43,7 @@ Terminals
 
 Rootsymbol program.
 
-Expect 9.
+Expect 10.
 
 Right 50 t_double_arrow.
 Left 100 t_logical_or.
@@ -305,10 +307,24 @@ primary -> name : ident_or_const('$1', 1).
 primary -> name '(' arg_list ')' : ast(call, #{name => '$1', args => '$3', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_string '(' arg_list ')' :
     ast(static_call, #{class => '$1', method => val('$3'), args => '$5', line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim t_string '(' arg_list ')' :
+    ast(static_call, #{class => <<"static">>, method => val('$3'), args => '$5', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_string :
     ast(static_access, #{class => '$1', member => val('$3'), line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim t_string :
+    ast(static_access, #{class => <<"static">>, member => val('$3'), line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => '$1', member => <<"class">>, line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim t_class :
+    ast(static_access, #{class => <<"static">>, member => <<"class">>, line => line('$2')}).
+primary -> t_line : ast(literal, #{value => line('$1'), kind => int, line => line('$1')}).
+primary -> t_file : ast(literal, #{value => <<"/eval">>, kind => string, line => line('$1')}).
+primary -> t_dir : ast(literal, #{value => <<"/">>, kind => string, line => line('$1')}).
+primary -> t_func_c : ast(literal, #{value => <<>>, kind => string, line => line('$1')}).
+primary -> t_class_c : ast(literal, #{value => <<>>, kind => string, line => line('$1')}).
+primary -> t_method_c : ast(literal, #{value => <<>>, kind => string, line => line('$1')}).
+primary -> t_ns_c : ast(literal, #{value => <<>>, kind => string, line => line('$1')}).
+primary -> t_trait_c : ast(literal, #{value => <<>>, kind => string, line => line('$1')}).
 primary -> t_isset '(' expr_list ')' :
     ast(isset_expr, #{exprs => '$3', line => line('$1')}).
 primary -> t_empty '(' expr ')' :
@@ -390,12 +406,19 @@ opt_readonly -> '$empty' : false.
 opt_readonly -> t_readonly : true.
 
 opt_type -> '$empty' : undefined.
-opt_type -> name : '$1'.
-opt_type -> '?' name : <<"?", ('$2')/binary>>.
+opt_type -> type_expr : '$1'.
 
 opt_return_type -> '$empty' : undefined.
-opt_return_type -> ':' name : '$2'.
-opt_return_type -> ':' '?' name : <<"?", ('$3')/binary>>.
+opt_return_type -> ':' type_expr : '$2'.
+
+type_expr -> simple_type : '$1'.
+type_expr -> '?' simple_type : <<"?", ('$2')/binary>>.
+type_expr -> type_expr '|' simple_type : <<('$1')/binary, "|", ('$3')/binary>>.
+
+simple_type -> name : '$1'.
+simple_type -> t_array : <<"array">>.
+simple_type -> t_callable : <<"callable">>.
+simple_type -> t_static : <<"static">>.
 
 opt_default -> '$empty' : undefined.
 opt_default -> '=' expr : '$2'.

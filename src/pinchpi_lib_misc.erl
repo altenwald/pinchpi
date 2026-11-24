@@ -21,8 +21,20 @@ dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
 dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binary(Subject) ->
     {ok, preg_match(Pattern, Subject)};
+dispatch(<<"error_reporting">>, _) ->
+    {ok, 32767};
+dispatch(<<"assert">>, [Cond | _]) ->
+    {ok, is_truthy(Cond)};
 dispatch(_, _) ->
     error.
+
+-spec is_truthy(term()) -> boolean().
+is_truthy(false) -> false;
+is_truthy(0) -> false;
+is_truthy(<<>>) -> false;
+is_truthy(<<"0">>) -> false;
+is_truthy(undefined) -> false;
+is_truthy(_) -> true.
 
 %% Internal helpers
 

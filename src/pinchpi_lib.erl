@@ -48,6 +48,10 @@ try_stateless([Fun | Rest], Name, Args) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
+    {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
+dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
+    {ok, pinchpi_context:get_const(Ctx, Name) =/= error, Ctx};
 dispatch_ctx(<<"json_encode">>, [Val], Ctx) ->
     {ok, pinchpi_lib_json:encode(Val, Ctx), Ctx};
 dispatch_ctx(<<"json_decode">>, [Bin], Ctx) ->

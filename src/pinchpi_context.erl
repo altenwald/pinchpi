@@ -16,6 +16,8 @@
     get_func/2,
     register_class/3,
     get_class/2,
+    set_current_class/2,
+    get_current_class/1,
     alloc_heap/2,
     read_heap/2,
     write_heap/3,
@@ -32,6 +34,7 @@
     frames = [#{}] :: [#{binary() => term()}],
     functions = #{} :: #{binary() => pinchpi_struct:struct_map()},
     classes = #{} :: #{binary() => pinchpi_struct:struct_map()},
+    current_class = undefined :: binary() | undefined,
     constants = #{} :: #{binary() => term()},
     output = [] :: [binary()]
 }).
@@ -114,6 +117,14 @@ register_class(#ctx{classes = Classes} = Ctx, Name, Def) when is_binary(Name) ->
 -spec get_class(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
 get_class(#ctx{classes = Classes}, Name) when is_binary(Name) ->
     maps:find(string:lowercase(Name), Classes).
+
+-spec set_current_class(ctx(), binary() | undefined) -> ctx().
+set_current_class(Ctx, ClassName) ->
+    Ctx#ctx{current_class = ClassName}.
+
+-spec get_current_class(ctx()) -> binary() | undefined.
+get_current_class(#ctx{current_class = ClassName}) ->
+    ClassName.
 
 -spec alloc_heap(ctx(), term()) -> pinchpi_struct:struct_map().
 alloc_heap(#ctx{heap = Heap}, Val) ->

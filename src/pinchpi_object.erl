@@ -70,33 +70,43 @@ call_method(
     _Nullsafe,
     Ctx
 ) ->
-    case find_method(ClassName, MethodName, Ctx) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
-            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-            pinchpi_func:invoke_body(Params, #{<<"this">> => Obj}, Body, EvalArgs, Ctx1);
-        error ->
-            erlang:error({undefined_method, ClassName, MethodName})
-    end.
+    invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx).
 
 -spec call_static(binary(), binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
-call_static(ClassName, MethodName, ArgNodes, Ctx) ->
+call_static(RawClassName, MethodName, ArgNodes, Ctx) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx),
+    invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx).
+
+-spec invoke_in_class(
+    binary(),
+    binary(),
+    #{binary() => term()},
+    [pinchpi_struct:struct_map()],
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
     case find_method(ClassName, MethodName, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+            PrevClass = pinchpi_context:get_current_class(Ctx),
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-            pinchpi_func:invoke_body(Params, #{}, Body, EvalArgs, Ctx1);
+            Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
+            {Res, Ctx3} = pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2),
+            {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
         error ->
             erlang:error({undefined_method, ClassName, MethodName})
     end.
 
 -spec static_access(binary(), binary(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
-static_access(ClassName, <<"class">>, Ctx) ->
+static_access(RawClassName, <<"class">>, Ctx) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{name := CanonName}} -> {CanonName, Ctx};
         error -> {ClassName, Ctx}
     end;
-static_access(EnumName, CaseName, Ctx) ->
+static_access(RawEnumName, CaseName, Ctx) ->
+    EnumName = resolve_class_ref(RawEnumName, Ctx),
     case pinchpi_context:get_class(Ctx, EnumName) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := CanonName, cases := Cases}} ->
             resolve_enum_case(CanonName, CaseName, Cases, Ctx);
@@ -329,3 +339,35 @@ init_prop_defaults([_ | Rest], Acc, Ctx) ->
     {term(), pinchpi_context:ctx()}.
 eval_opt_expr(undefined, Ctx) -> {undefined, Ctx};
 eval_opt_expr(Expr, Ctx) -> pinchpi_eval:eval_expr(Expr, Ctx).
+
+-spec resolve_class_ref(binary(), pinchpi_context:ctx()) -> binary().
+resolve_class_ref(Name, Ctx) ->
+    case string:lowercase(Name) of
+        <<"self">> ->
+            cur_class_or(Name, Ctx);
+        <<"static">> ->
+            cur_class_or(Name, Ctx);
+        <<"parent">> ->
+            parent_of_current(Name, Ctx);
+        _ ->
+            Name
+    end.
+
+-spec cur_class_or(binary(), pinchpi_context:ctx()) -> binary().
+cur_class_or(Fallback, Ctx) ->
+    case pinchpi_context:get_current_class(Ctx) of
+        undefined -> Fallback;
+        Cls -> Cls
+    end.
+
+-spec parent_of_current(binary(), pinchpi_context:ctx()) -> binary().
+parent_of_current(Fallback, Ctx) ->
+    case pinchpi_context:get_current_class(Ctx) of
+        undefined ->
+            Fallback;
+        Cls ->
+            case pinchpi_context:get_class(Ctx, Cls) of
+                {ok, #{extends := Parent}} when Parent =/= undefined -> Parent;
+                _ -> Fallback
+            end
+    end.

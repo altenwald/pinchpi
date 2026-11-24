@@ -97,3 +97,24 @@ by_ref_switch_loops_and_traits_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"42|13|forty-two|hi!|1">>, Out).
+
+batch4_self_static_union_magic_str_offset_test() ->
+    Code =
+        <<
+            "<?php "
+            "define('GREET', 'yo'); "
+            "error_reporting(0); "
+            "assert(defined('GREET')); "
+            "function take(array|callable $x, ?int $n = null): int|string { return $n ?? 0; } "
+            "class Base { public static function who(): string { return 'Base'; } } "
+            "class Sub extends Base { "
+            "  public static function callParent(): string { "
+            "return parent::who() . ':' . self::me(); } "
+            "  public static function me(): string { return 'Sub'; } "
+            "} "
+            "$s = 'abc'; "
+            "echo GREET, '|', Sub::callParent(), '|', $s[1], '|', "
+            "take([], 9), '|', (__LINE__ > 0 ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"yo|Base:Sub|b|9|1">>, Out).

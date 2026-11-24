@@ -153,7 +153,7 @@ eval_node(
 ) ->
     {Arr, Ctx1} = eval_node(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
-    {pinchpi_array:get(Arr, Key), Ctx2};
+    {eval_index_get(Arr, Key), Ctx2};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Ctx) ->
     {undefined, pinchpi_context:register_func(Ctx, Name, FnDef)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr'} = ClosureNode, Ctx) ->
@@ -765,3 +765,14 @@ eval_cast(object, Val) ->
     pinchpi_struct:runtime(object, #{
         class => <<"stdClass">>, properties => #{<<"scalar">> => Val}, id => 0
     }).
+
+-spec eval_index_get(term(), term()) -> term().
+eval_index_get(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key) ->
+    pinchpi_array:get(Arr, Key);
+eval_index_get(Bin, Key) when is_binary(Bin) andalso is_integer(Key) andalso Key >= 0 ->
+    case Key < byte_size(Bin) of
+        true -> <<(binary:at(Bin, Key))>>;
+        false -> <<>>
+    end;
+eval_index_get(_, _) ->
+    undefined.
