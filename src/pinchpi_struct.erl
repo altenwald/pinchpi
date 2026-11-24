@@ -87,12 +87,22 @@ ast_struct_name(binary_op) -> 'Elixir.PinchPi.AST.BinaryOp';
 ast_struct_name(unary_op) -> 'Elixir.PinchPi.AST.UnaryOp';
 ast_struct_name(call) -> 'Elixir.PinchPi.AST.Call';
 ast_struct_name(assign) -> 'Elixir.PinchPi.AST.Assign';
+ast_struct_name(assign_ref) -> 'Elixir.PinchPi.AST.AssignRef';
 ast_struct_name(block) -> 'Elixir.PinchPi.AST.Block';
 ast_struct_name(if_stmt) -> 'Elixir.PinchPi.AST.IfStmt';
 ast_struct_name(while_stmt) -> 'Elixir.PinchPi.AST.WhileStmt';
+ast_struct_name(do_while_stmt) -> 'Elixir.PinchPi.AST.DoWhileStmt';
+ast_struct_name(switch_stmt) -> 'Elixir.PinchPi.AST.SwitchStmt';
+ast_struct_name(switch_case) -> 'Elixir.PinchPi.AST.SwitchCase';
+ast_struct_name(break_stmt) -> 'Elixir.PinchPi.AST.BreakStmt';
+ast_struct_name(continue_stmt) -> 'Elixir.PinchPi.AST.ContinueStmt';
 ast_struct_name(for_stmt) -> 'Elixir.PinchPi.AST.ForStmt';
 ast_struct_name(foreach_stmt) -> 'Elixir.PinchPi.AST.ForeachStmt';
 ast_struct_name(return_stmt) -> 'Elixir.PinchPi.AST.ReturnStmt';
+ast_struct_name(interface_def) -> 'Elixir.PinchPi.AST.InterfaceDef';
+ast_struct_name(trait_def) -> 'Elixir.PinchPi.AST.TraitDef';
+ast_struct_name(trait_use) -> 'Elixir.PinchPi.AST.TraitUse';
+ast_struct_name(namespace_stmt) -> 'Elixir.PinchPi.AST.NamespaceStmt';
 ast_struct_name(echo_stmt) -> 'Elixir.PinchPi.AST.EchoStmt';
 ast_struct_name(inline_html) -> 'Elixir.PinchPi.AST.InlineHtml';
 ast_struct_name(array_lit) -> 'Elixir.PinchPi.AST.ArrayLit';
@@ -147,6 +157,7 @@ schemas() ->
         'Elixir.PinchPi.AST.UnaryOp' => #{op => undefined, expr => undefined, line => 1},
         'Elixir.PinchPi.AST.Call' => #{name => <<>>, args => [], line => 1},
         'Elixir.PinchPi.AST.Assign' => #{var => undefined, expr => undefined, line => 1},
+        'Elixir.PinchPi.AST.AssignRef' => #{var => undefined, expr => undefined, line => 1},
         'Elixir.PinchPi.AST.Block' => #{stmts => [], line => 1},
         'Elixir.PinchPi.AST.IfStmt' => #{
             'cond' => undefined, then_branch => undefined, else_branch => undefined, line => 1
@@ -154,6 +165,19 @@ schemas() ->
         'Elixir.PinchPi.AST.WhileStmt' => #{
             'cond' => undefined, body => undefined, line => 1
         },
+        'Elixir.PinchPi.AST.DoWhileStmt' => #{
+            'cond' => undefined, body => undefined, line => 1
+        },
+        'Elixir.PinchPi.AST.SwitchStmt' => #{expr => undefined, cases => [], line => 1},
+        'Elixir.PinchPi.AST.SwitchCase' => #{'cond' => undefined, stmts => [], line => 1},
+        'Elixir.PinchPi.AST.BreakStmt' => #{level => 1, line => 1},
+        'Elixir.PinchPi.AST.ContinueStmt' => #{level => 1, line => 1},
+        'Elixir.PinchPi.AST.InterfaceDef' => #{
+            name => <<>>, extends => [], members => [], line => 1
+        },
+        'Elixir.PinchPi.AST.TraitDef' => #{name => <<>>, members => [], line => 1},
+        'Elixir.PinchPi.AST.TraitUse' => #{traits => [], line => 1},
+        'Elixir.PinchPi.AST.NamespaceStmt' => #{name => <<>>, line => 1},
         'Elixir.PinchPi.AST.ForStmt' => #{
             init => [], 'cond' => [], step => [], body => undefined, line => 1
         },

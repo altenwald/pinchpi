@@ -75,3 +75,25 @@ global_and_class_props_static_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"15|7|12">>, Out).
+
+by_ref_switch_loops_and_traits_test() ->
+    Code =
+        <<
+            "<?php "
+            "namespace App; "
+            "$a = 1; $b =& $a; $b = 42; "
+            "$i = 0; $acc = ''; "
+            "do { $i++; if ($i == 2) { continue; } "
+            "if ($i == 4) { break; } $acc .= $i; } while ($i < 5); "
+            "switch ($a) { case 1: $sw = 'one'; break; "
+            "case 42: $sw = 'forty-two'; break; default: $sw = 'other'; } "
+            "interface Greeter { public function hi(): string; } "
+            "trait SayHi { public function hi(): string { return 'hi!'; } } "
+            "abstract class Base {} "
+            "class Bot extends Base implements Greeter { use SayHi; } "
+            "$bot = new Bot(); "
+            "echo $a, '|', $acc, '|', $sw, '|', $bot->hi(), '|', "
+            "($bot instanceof Greeter ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"42|13|forty-two|hi!|1">>, Out).

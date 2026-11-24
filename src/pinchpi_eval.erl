@@ -38,6 +38,8 @@ eval_stmts([Stmt | Rest], Ctx) ->
     case eval_node(Stmt, Ctx) of
         {{return, _} = Sig, Ctx1} -> {Sig, Ctx1};
         {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{break, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{continue, _} = Sig, Ctx1} -> {Sig, Ctx1};
         {Val, Ctx1} when Rest =:= [] -> {Val, Ctx1};
         {_Val, Ctx1} -> eval_stmts(Rest, Ctx1)
     end.
@@ -95,6 +97,31 @@ eval_node(
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.WhileStmt', 'cond' := Cond, body := Body}, Ctx) ->
     eval_while(Cond, Body, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.DoWhileStmt', 'cond' := Cond, body := Body}, Ctx) ->
+    eval_do_while(Cond, Body, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.SwitchStmt', expr := Expr, cases := Cases}, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    eval_switch(Val, Cases, Ctx1);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BreakStmt', level := Lvl}, Ctx) ->
+    {{break, Lvl}, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ContinueStmt', level := Lvl}, Ctx) ->
+    {{continue, Lvl}, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.NamespaceStmt'}, Ctx) ->
+    {undefined, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', name := Name} = Def, Ctx) ->
+    {undefined, pinchpi_context:register_class(Ctx, Name, Def)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.TraitDef', name := Name} = Def, Ctx) ->
+    {undefined, pinchpi_context:register_class(Ctx, Name, Def)};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.AssignRef',
+        var := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := TargetName},
+        expr := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := SourceName}
+    },
+    Ctx
+) ->
+    Ctx1 = pinchpi_context:bind_ref(Ctx, TargetName, SourceName),
+    {pinchpi_context:get_var(Ctx1, TargetName), Ctx1};
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ForStmt',
@@ -293,10 +320,84 @@ eval_while(Cond, Body, Ctx) ->
             case eval_node(Body, Ctx1) of
                 {{return, _} = Sig, Ctx2} -> {Sig, Ctx2};
                 {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {{break, 1}, Ctx2} -> {undefined, Ctx2};
+                {{break, L}, Ctx2} -> {{break, L - 1}, Ctx2};
+                {{continue, 1}, Ctx2} -> eval_while(Cond, Body, Ctx2);
+                {{continue, L}, Ctx2} -> {{continue, L - 1}, Ctx2};
                 {_, Ctx2} -> eval_while(Cond, Body, Ctx2)
             end;
         false ->
             {undefined, Ctx1}
+    end.
+
+-spec eval_do_while(
+    pinchpi_struct:struct_map(), pinchpi_struct:struct_map(), pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+eval_do_while(Cond, Body, Ctx) ->
+    case eval_node(Body, Ctx) of
+        {{return, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{break, 1}, Ctx1} ->
+            {undefined, Ctx1};
+        {{break, L}, Ctx1} ->
+            {{break, L - 1}, Ctx1};
+        {{continue, L}, Ctx1} when L > 1 ->
+            {{continue, L - 1}, Ctx1};
+        {_, Ctx1} ->
+            {CondVal, Ctx2} = eval_node(Cond, Ctx1),
+            case to_php_bool(CondVal) of
+                true -> eval_do_while(Cond, Body, Ctx2);
+                false -> {undefined, Ctx2}
+            end
+    end.
+
+-spec eval_switch(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_switch(Val, Cases, Ctx) ->
+    {MatchedIdx, Ctx1} = find_switch_case(Val, Cases, 1, undefined, Ctx),
+    case MatchedIdx of
+        none ->
+            {undefined, Ctx1};
+        Idx ->
+            Remaining = lists:nthtail(Idx - 1, Cases),
+            run_switch_fallthrough(Remaining, Ctx1)
+    end.
+
+-spec find_switch_case(
+    term(),
+    [pinchpi_struct:struct_map()],
+    pos_integer(),
+    pos_integer() | undefined,
+    pinchpi_context:ctx()
+) -> {pos_integer() | none, pinchpi_context:ctx()}.
+find_switch_case(_Val, [], _Idx, undefined, Ctx) ->
+    {none, Ctx};
+find_switch_case(_Val, [], _Idx, DefIdx, Ctx) when is_integer(DefIdx) ->
+    {DefIdx, Ctx};
+find_switch_case(Val, [#{'cond' := undefined} | Rest], Idx, _DefIdx, Ctx) ->
+    find_switch_case(Val, Rest, Idx + 1, Idx, Ctx);
+find_switch_case(Val, [#{'cond' := CondExpr} | Rest], Idx, DefIdx, Ctx) ->
+    {CondVal, Ctx1} = eval_node(CondExpr, Ctx),
+    case loose_eq(Val, CondVal) of
+        true -> {Idx, Ctx1};
+        false -> find_switch_case(Val, Rest, Idx + 1, DefIdx, Ctx1)
+    end.
+
+-spec run_switch_fallthrough([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+run_switch_fallthrough([], Ctx) ->
+    {undefined, Ctx};
+run_switch_fallthrough([#{stmts := Stmts} | Rest], Ctx) ->
+    case eval_stmts(Stmts, Ctx) of
+        {{break, 1}, Ctx1} -> {undefined, Ctx1};
+        {{continue, 1}, Ctx1} -> {undefined, Ctx1};
+        {{break, L}, Ctx1} -> {{break, L - 1}, Ctx1};
+        {{continue, L}, Ctx1} -> {{continue, L - 1}, Ctx1};
+        {{return, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {_, Ctx1} -> run_switch_fallthrough(Rest, Ctx1)
     end.
 
 -spec eval_for(

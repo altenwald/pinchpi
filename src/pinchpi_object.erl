@@ -216,7 +216,7 @@ find_method(ClassName, MethodName, Ctx) ->
         {ok, #{
             '__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := Members, extends := Parent
         }} ->
-            case find_in_members(Members, Target) of
+            case find_in_members(Members, Target, Ctx) of
                 {ok, _} = Hit ->
                     Hit;
                 error when Parent =/= undefined ->
@@ -228,19 +228,43 @@ find_method(ClassName, MethodName, Ctx) ->
             error
     end.
 
--spec find_in_members([pinchpi_struct:struct_map()], binary()) ->
+-spec find_in_members([pinchpi_struct:struct_map()], binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.
-find_in_members([], _Target) ->
+find_in_members([], _Target, _Ctx) ->
     error;
 find_in_members(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = M | Rest], Target
-) ->
+    [#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name, body := Body} = M | Rest],
+    Target,
+    Ctx
+) when Body =/= undefined ->
     case string:lowercase(Name) =:= Target of
         true -> {ok, M};
-        false -> find_in_members(Rest, Target)
+        false -> find_in_members(Rest, Target, Ctx)
     end;
-find_in_members([_ | Rest], Target) ->
-    find_in_members(Rest, Target).
+find_in_members(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.TraitUse', traits := Traits} | Rest], Target, Ctx
+) ->
+    case find_in_traits(Traits, Target, Ctx) of
+        {ok, _} = Hit -> Hit;
+        error -> find_in_members(Rest, Target, Ctx)
+    end;
+find_in_members([_ | Rest], Target, Ctx) ->
+    find_in_members(Rest, Target, Ctx).
+
+-spec find_in_traits([binary()], binary(), pinchpi_context:ctx()) ->
+    {ok, pinchpi_struct:struct_map()} | error.
+find_in_traits([], _Target, _Ctx) ->
+    error;
+find_in_traits([TraitName | Rest], Target, Ctx) ->
+    case pinchpi_context:get_class(Ctx, TraitName) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.TraitDef', members := Members}} ->
+            case find_in_members(Members, Target, Ctx) of
+                {ok, _} = Hit -> Hit;
+                error -> find_in_traits(Rest, Target, Ctx)
+            end;
+        _ ->
+            find_in_traits(Rest, Target, Ctx)
+    end.
 
 -spec resolve_enum_case(binary(), binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.

@@ -11,6 +11,8 @@ Nonterminals
     class_members class_member enum_members enum_member
     opt_extends opt_implements name_list
     match_arms match_arm_list match_arm match_conds
+    switch_cases switch_case
+    iface_members iface_member
     encapsed_parts encapsed_part
     name close_echo var_list declare_list declare_item.
 
@@ -19,10 +21,12 @@ Terminals
     t_lnumber t_dnumber t_constant_encapsed_string t_encapsed_and_whitespace
     t_start_heredoc t_end_heredoc t_curly_open
     t_variable t_string t_ns_separator t_attribute t_cast
-    t_echo t_print t_return t_if t_elseif t_else t_while t_for t_foreach t_as
+    t_echo t_print t_return t_if t_elseif t_else t_while t_do t_for t_foreach t_as
+    t_switch t_break t_continue
     t_try t_catch t_finally t_throw
     t_declare t_global t_unset t_isset t_empty t_const t_var
-    t_function t_fn t_use t_match t_new t_class t_extends t_implements
+    t_function t_fn t_use t_match t_new t_class t_interface t_trait t_abstract t_final
+    t_namespace t_extends t_implements
     t_enum t_case t_default t_array t_public t_protected t_private t_static t_readonly
     t_is_identical t_is_not_identical t_spaceship t_ellipsis
     t_sl_equal t_sr_equal t_pow_equal t_coalesce_equal
@@ -37,7 +41,7 @@ Terminals
 
 Rootsymbol program.
 
-Expect 6.
+Expect 9.
 
 Right 50 t_double_arrow.
 Left 100 t_logical_or.
@@ -99,6 +103,16 @@ stmt -> t_if '(' expr ')' stmt else_if_list opt_else :
     build_if('$3', '$5', '$6', '$7', line('$1')).
 stmt -> t_while '(' expr ')' stmt :
     ast(while_stmt, #{'cond' => '$3', body => '$5', line => line('$1')}).
+stmt -> t_do stmt t_while '(' expr ')' ';' :
+    ast(do_while_stmt, #{'cond' => '$5', body => '$2', line => line('$1')}).
+stmt -> t_switch '(' expr ')' '{' switch_cases '}' :
+    ast(switch_stmt, #{expr => '$3', cases => '$6', line => line('$1')}).
+stmt -> t_break ';' : ast(break_stmt, #{level => 1, line => line('$1')}).
+stmt -> t_break t_lnumber ';' : ast(break_stmt, #{level => val('$2'), line => line('$1')}).
+stmt -> t_continue ';' : ast(continue_stmt, #{level => 1, line => line('$1')}).
+stmt -> t_continue t_lnumber ';' : ast(continue_stmt, #{level => val('$2'), line => line('$1')}).
+stmt -> t_namespace name ';' : ast(namespace_stmt, #{name => '$2', line => line('$1')}).
+stmt -> t_use name_list ';' : [].
 stmt -> t_for '(' opt_expr_list ';' opt_expr_list ';' opt_expr_list ')' stmt :
     ast(for_stmt, #{init => '$3', 'cond' => '$5', step => '$7', body => '$9', line => line('$1')}).
 stmt -> t_foreach '(' expr t_as foreach_target ')' stmt :
@@ -127,6 +141,29 @@ stmt -> attr_list t_class t_string opt_extends opt_implements '{' class_members 
         attributes => '$1',
         line => line('$2')
     }).
+stmt -> t_abstract t_class t_string opt_extends opt_implements '{' class_members '}' :
+    ast(class_def, #{
+        name => val('$3'),
+        extends => '$4',
+        implements => '$5',
+        members => '$7',
+        attributes => [],
+        line => line('$2')
+    }).
+stmt -> t_final t_class t_string opt_extends opt_implements '{' class_members '}' :
+    ast(class_def, #{
+        name => val('$3'),
+        extends => '$4',
+        implements => '$5',
+        members => '$7',
+        attributes => [],
+        line => line('$2')
+    }).
+stmt -> t_interface t_string opt_extends '{' iface_members '}' :
+    Exts = case '$3' of undefined -> []; E -> [E] end,
+    ast(interface_def, #{name => val('$2'), extends => Exts, members => '$5', line => line('$1')}).
+stmt -> t_trait t_string '{' class_members '}' :
+    ast(trait_def, #{name => val('$2'), members => '$4', line => line('$1')}).
 stmt -> t_enum t_string opt_return_type opt_implements '{' enum_members '}' :
     {Cases, Members} = lists:partition(fun is_enum_case/1, '$6'),
     ast(enum_def, #{
@@ -198,6 +235,7 @@ expr -> t_cast expr : ast(cast_expr, #{type => val('$1'), expr => '$2', line => 
 expr -> t_print expr : ast(echo_stmt, #{exprs => ['$2'], line => line('$1')}).
 expr -> t_throw expr : ast(throw_expr, #{expr => '$2', line => line('$1')}).
 expr -> expr '=' expr : ast(assign, #{var => '$1', expr => '$3', line => line('$2')}).
+expr -> expr '=' '&' expr : ast(assign_ref, #{var => '$1', expr => '$4', line => line('$2')}).
 expr -> expr t_plus_equal expr : compound_assign('+', '$1', '$3', line('$2')).
 expr -> expr t_minus_equal expr : compound_assign('-', '$1', '$3', line('$2')).
 expr -> expr t_mul_equal expr : compound_assign('*', '$1', '$3', line('$2')).
@@ -323,6 +361,16 @@ param_list -> param_nonempty ',' : '$1'.
 param_nonempty -> param : ['$1'].
 param_nonempty -> param_nonempty ',' param : '$1' ++ ['$3'].
 
+param -> opt_visibility opt_readonly opt_type '&' t_variable opt_default :
+    ast(param, #{
+        name => val('$5'),
+        type => '$3',
+        default => '$6',
+        by_ref => true,
+        visibility => '$1',
+        readonly => '$2',
+        line => line('$5')
+    }).
 param -> opt_visibility opt_readonly opt_type t_variable opt_default :
     ast(param, #{
         name => val('$4'),
@@ -401,6 +449,22 @@ class_member -> t_var t_variable opt_default ';' :
     ast(prop_def, #{name => val('$2'), default => '$3', visibility => public, line => line('$2')}).
 class_member -> opt_visibility t_const t_string '=' expr ';' :
     ast(const_def, #{name => val('$3'), value => '$5', line => line('$2')}).
+class_member -> t_use name_list ';' :
+    ast(trait_use, #{traits => '$2', line => line('$1')}).
+class_member -> t_abstract opt_visibility t_function t_string '(' param_list ')' opt_return_type ';' :
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => undefined, line => line('$3')}).
+
+iface_members -> '$empty' : [].
+iface_members -> iface_members iface_member : '$1' ++ ['$2'].
+iface_member -> opt_visibility t_function t_string '(' param_list ')' opt_return_type ';' :
+    ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => undefined, line => line('$2')}).
+
+switch_cases -> '$empty' : [].
+switch_cases -> switch_cases switch_case : '$1' ++ ['$2'].
+switch_case -> t_case expr ':' stmt_list :
+    ast(switch_case, #{'cond' => '$2', stmts => lists:flatten('$4'), line => line('$1')}).
+switch_case -> t_default ':' stmt_list :
+    ast(switch_case, #{'cond' => undefined, stmts => lists:flatten('$3'), line => line('$1')}).
 
 var_list -> t_variable : [val('$1')].
 var_list -> var_list ',' t_variable : '$1' ++ [val('$3')].
