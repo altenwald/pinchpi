@@ -219,6 +219,8 @@ catch_types -> catch_types '|' name : '$1' ++ ['$3'].
 
 foreach_target -> expr : {undefined, '$1', false}.
 foreach_target -> expr t_double_arrow expr : {'$1', '$3', false}.
+foreach_target -> '&' expr : {undefined, '$2', true}.
+foreach_target -> expr t_double_arrow '&' expr : {'$1', '$4', true}.
 
 opt_expr_list -> '$empty' : [].
 opt_expr_list -> expr_list : '$1'.
@@ -320,6 +322,10 @@ primary -> name t_paamayim_nekudotayim t_string :
     ast(static_access, #{class => '$1', member => val('$3'), line => line('$2')}).
 primary -> t_static t_paamayim_nekudotayim t_string :
     ast(static_access, #{class => <<"static">>, member => val('$3'), line => line('$2')}).
+primary -> name t_paamayim_nekudotayim t_variable :
+    ast(static_access, #{class => '$1', member => <<"$", (val('$3'))/binary>>, line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim t_variable :
+    ast(static_access, #{class => <<"static">>, member => <<"$", (val('$3'))/binary>>, line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => '$1', member => <<"class">>, line => line('$2')}).
 primary -> t_variable t_paamayim_nekudotayim t_class :
@@ -488,6 +494,16 @@ class_member -> opt_visibility opt_readonly opt_type t_variable opt_default ';' 
         visibility => default_pub('$1'),
         readonly => '$2',
         line => line('$4')
+    }).
+class_member -> opt_visibility t_static opt_readonly opt_type t_variable opt_default ';' :
+    ast(prop_def, #{
+        name => val('$5'),
+        type => '$4',
+        default => '$6',
+        visibility => default_pub('$1'),
+        readonly => '$3',
+        static => true,
+        line => line('$5')
     }).
 class_member -> t_var t_variable opt_default ';' :
     ast(prop_def, #{name => val('$2'), default => '$3', visibility => public, line => line('$2')}).

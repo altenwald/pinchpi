@@ -183,3 +183,20 @@ batch7_nullable_types_call_user_func_range_eval_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"N|7|15|4:4|A66|ParentC|1|0|42">>, Out).
+
+batch8_foreach_ref_static_typed_prop_func_args_ptr_test() ->
+    Code =
+        <<
+            "<?php "
+            "class Holder { public static ?int $count = 3; } "
+            "function collect() { "
+            "  return func_num_args() . ':' . func_get_arg(1) . ':' . count(func_get_args()); "
+            "} "
+            "$a = [1, 2, 3]; "
+            "foreach ($a as &$v) { $v *= 10; } "
+            "echo $a[0], ':', $a[2], '|', collect('x', 'y', 'z'), '|', "
+            "current($a), ':', end($a), ':', reset($a), '|', "
+            "(Holder::$count ?? 0);"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"10:30|3:y:3|10:30:10|3">>, Out).

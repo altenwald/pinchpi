@@ -106,7 +106,9 @@ invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
 ) -> {term(), pinchpi_context:ctx()}.
 invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
     Ctx1 = pinchpi_context:push_frame(Ctx),
-    Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1, Env),
+    {PosArgs, _} = split_args(EvalArgs),
+    Ctx1a = pinchpi_context:set_var(Ctx1, <<"__pinchpi_args__">>, PosArgs),
+    Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1a, Env),
     Ctx3 = bind_params(Params, EvalArgs, Ctx2),
     {Res, Ctx4} = pinchpi_eval:eval_expr(Body, Ctx3),
     Ctx5 = pinchpi_context:pop_frame(Ctx4),

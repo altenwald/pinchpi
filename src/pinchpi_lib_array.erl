@@ -10,6 +10,25 @@ dispatch(<<"range">>, [Start, End], Ctx) ->
     {ok, php_range(Start, End, 1), Ctx};
 dispatch(<<"range">>, [Start, End, Step], Ctx) ->
     {ok, php_range(Start, End, Step), Ctx};
+dispatch(<<"current">>, [Arr], Ctx) ->
+    {ok, first_or_false(pinchpi_array:values(Arr)), Ctx};
+dispatch(<<"reset">>, [Arr], Ctx) ->
+    {ok, first_or_false(pinchpi_array:values(Arr)), Ctx};
+dispatch(<<"end">>, [Arr], Ctx) ->
+    Vals = pinchpi_array:values(Arr),
+    Res =
+        case Vals of
+            [] -> false;
+            _ -> lists:last(Vals)
+        end,
+    {ok, Res, Ctx};
+dispatch(<<"key">>, [Arr], Ctx) ->
+    Res =
+        case pinchpi_array:keys(Arr) of
+            [K | _] -> K;
+            [] -> undefined
+        end,
+    {ok, Res, Ctx};
 dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
@@ -40,6 +59,10 @@ dispatch(_, _, _) ->
     error.
 
 %% Internal helpers
+
+-spec first_or_false([term()]) -> term().
+first_or_false([V | _]) -> V;
+first_or_false([]) -> false.
 
 -spec php_range(term(), term(), term()) -> pinchpi_array:php_array().
 php_range(Start, End, Step) when is_integer(Start), is_integer(End), is_integer(Step), Step > 0 ->

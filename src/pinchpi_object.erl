@@ -147,6 +147,25 @@ static_access(ClassExpr, <<"class">>, Ctx) ->
         Bin when is_binary(Bin) ->
             static_access(Bin, <<"class">>, Ctx1)
     end;
+static_access(RawClassName, <<"$", PropName/binary>>, Ctx) when is_binary(RawClassName) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx),
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{members := Members}} ->
+            case
+                [
+                    D
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N, default := D} <-
+                        Members,
+                    N =:= PropName
+                ]
+            of
+                [undefined | _] -> {undefined, Ctx};
+                [DefaultExpr | _] -> pinchpi_eval:eval_expr(DefaultExpr, Ctx);
+                [] -> {undefined, Ctx}
+            end;
+        error ->
+            {undefined, Ctx}
+    end;
 static_access(RawEnumName, CaseName, Ctx) ->
     EnumName = resolve_class_ref(RawEnumName, Ctx),
     case pinchpi_context:get_class(Ctx, EnumName) of

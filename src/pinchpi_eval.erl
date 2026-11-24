@@ -146,12 +146,18 @@ eval_node(
         expr := Expr,
         key := KeyNode,
         value := ValNode,
+        by_ref := ByRef,
         body := Body
     },
     Ctx
 ) ->
     {ArrVal, Ctx1} = eval_node(Expr, Ctx),
-    eval_foreach(ArrVal, KeyNode, ValNode, Body, Ctx1);
+    RefTarget =
+        case ByRef of
+            true -> Expr;
+            false -> undefined
+        end,
+    eval_foreach(ArrVal, KeyNode, ValNode, RefTarget, Body, Ctx1);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items}, Ctx) ->
     eval_array_lit(Items, pinchpi_array:new(), Ctx);
 eval_node(
@@ -438,34 +444,60 @@ eval_for_cond(Conds, Ctx) -> eval_stmts(Conds, Ctx).
     pinchpi_array:php_array(),
     pinchpi_struct:struct_map() | undefined,
     pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map() | undefined,
     pinchpi_struct:struct_map(),
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
-eval_foreach(Arr, KeyNode, ValNode, Body, Ctx) ->
+eval_foreach(Arr, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     Pairs = pinchpi_array:to_list(Arr),
-    eval_foreach_pairs(Pairs, KeyNode, ValNode, Body, Ctx).
+    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx).
 
 -spec eval_foreach_pairs(
     [{pinchpi_array:array_key(), term()}],
     pinchpi_struct:struct_map() | undefined,
     pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map() | undefined,
     pinchpi_struct:struct_map(),
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
-eval_foreach_pairs([], _KeyNode, _ValNode, _Body, Ctx) ->
+eval_foreach_pairs([], _KeyNode, _ValNode, _RefTarget, _Body, Ctx) ->
     {undefined, Ctx};
-eval_foreach_pairs([{K, V} | Rest], KeyNode, ValNode, Body, Ctx) ->
+eval_foreach_pairs([{K, V} | Rest], KeyNode, ValNode, RefTarget, Body, Ctx) ->
     Ctx1 =
         case KeyNode of
             undefined -> Ctx;
             _ -> element(2, assign_target(KeyNode, K, Ctx))
         end,
     {_, Ctx2} = assign_target(ValNode, V, Ctx1),
-    case eval_node(Body, Ctx2) of
-        {{return, _} = Sig, Ctx3} -> {Sig, Ctx3};
-        {{throw, _} = Sig, Ctx3} -> {Sig, Ctx3};
-        {_, Ctx3} -> eval_foreach_pairs(Rest, KeyNode, ValNode, Body, Ctx3)
+    {Res, Ctx3} = eval_node(Body, Ctx2),
+    Ctx4 = writeback_foreach_ref(RefTarget, K, ValNode, Ctx3),
+    case Res of
+        {return, _} -> {Res, Ctx4};
+        {throw, _} -> {Res, Ctx4};
+        _ -> eval_foreach_pairs(Rest, KeyNode, ValNode, RefTarget, Body, Ctx4)
     end.
+
+-spec writeback_foreach_ref(
+    pinchpi_struct:struct_map() | undefined,
+    pinchpi_array:array_key(),
+    pinchpi_struct:struct_map(),
+    pinchpi_context:ctx()
+) -> pinchpi_context:ctx().
+writeback_foreach_ref(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ArrName},
+    K,
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ValName},
+    Ctx
+) ->
+    NewVal = pinchpi_context:get_var(Ctx, ValName),
+    case pinchpi_context:get_var(Ctx, ArrName) of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = CurArr ->
+            pinchpi_context:set_var(Ctx, ArrName, pinchpi_array:put(CurArr, K, NewVal));
+        _ ->
+            Ctx
+    end;
+writeback_foreach_ref(_, _, _, Ctx) ->
+    Ctx.
 
 -spec eval_array_lit(
     [pinchpi_struct:struct_map()], pinchpi_array:php_array(), pinchpi_context:ctx()

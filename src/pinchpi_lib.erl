@@ -98,6 +98,21 @@ dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
         {error, _} ->
             {ok, false, Ctx}
     end;
+dispatch_ctx(<<"func_num_args">>, [], Ctx) ->
+    Args = get_frame_args(Ctx),
+    {ok, length(Args), Ctx};
+dispatch_ctx(<<"func_get_arg">>, [Idx], Ctx) when is_integer(Idx) ->
+    Args = get_frame_args(Ctx),
+    Val =
+        case Idx >= 0 andalso Idx < length(Args) of
+            true -> lists:nth(Idx + 1, Args);
+            false -> false
+        end,
+    {ok, Val, Ctx};
+dispatch_ctx(<<"func_get_args">>, [], Ctx) ->
+    Args = get_frame_args(Ctx),
+    Arr = lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Args),
+    {ok, Arr, Ctx};
 dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
@@ -128,6 +143,9 @@ has_builtin(Name) when is_binary(Name) ->
         <<"call_user_func">>,
         <<"call_user_func_array">>,
         <<"eval">>,
+        <<"func_num_args">>,
+        <<"func_get_arg">>,
+        <<"func_get_args">>,
         <<"define">>,
         <<"defined">>,
         <<"json_encode">>,
@@ -148,6 +166,10 @@ has_builtin(Name) when is_binary(Name) ->
         <<"chr">>,
         <<"ord">>,
         <<"range">>,
+        <<"current">>,
+        <<"reset">>,
+        <<"end">>,
+        <<"key">>,
         <<"is_null">>,
         <<"is_bool">>,
         <<"is_int">>,
@@ -188,6 +210,13 @@ has_builtin(Name) when is_binary(Name) ->
         <<"sqrt">>,
         <<"intdiv">>
     ]).
+
+-spec get_frame_args(pinchpi_context:ctx()) -> [term()].
+get_frame_args(Ctx) ->
+    case pinchpi_context:get_var(Ctx, <<"__pinchpi_args__">>) of
+        Args when is_list(Args) -> Args;
+        _ -> []
+    end.
 
 -spec invoke_user_func(term(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()}.
