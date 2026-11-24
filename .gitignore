@@ -8,3 +8,4 @@ rebar3.crashdump
 .rebar3/
 .eunit/
 .DS_Store
+src/pinchpi_parser_yecc.erl

@@ -90,9 +90,33 @@ ast_struct_name(assign) -> 'Elixir.PinchPi.AST.Assign';
 ast_struct_name(block) -> 'Elixir.PinchPi.AST.Block';
 ast_struct_name(if_stmt) -> 'Elixir.PinchPi.AST.IfStmt';
 ast_struct_name(while_stmt) -> 'Elixir.PinchPi.AST.WhileStmt';
+ast_struct_name(for_stmt) -> 'Elixir.PinchPi.AST.ForStmt';
+ast_struct_name(foreach_stmt) -> 'Elixir.PinchPi.AST.ForeachStmt';
 ast_struct_name(return_stmt) -> 'Elixir.PinchPi.AST.ReturnStmt';
+ast_struct_name(echo_stmt) -> 'Elixir.PinchPi.AST.EchoStmt';
+ast_struct_name(inline_html) -> 'Elixir.PinchPi.AST.InlineHtml';
+ast_struct_name(array_lit) -> 'Elixir.PinchPi.AST.ArrayLit';
+ast_struct_name(array_item) -> 'Elixir.PinchPi.AST.ArrayItem';
+ast_struct_name(array_access) -> 'Elixir.PinchPi.AST.ArrayAccess';
+ast_struct_name(prop_access) -> 'Elixir.PinchPi.AST.PropAccess';
+ast_struct_name(method_call) -> 'Elixir.PinchPi.AST.MethodCall';
+ast_struct_name(static_access) -> 'Elixir.PinchPi.AST.StaticAccess';
+ast_struct_name(new_expr) -> 'Elixir.PinchPi.AST.NewExpr';
+ast_struct_name(ternary) -> 'Elixir.PinchPi.AST.Ternary';
+ast_struct_name(match_expr) -> 'Elixir.PinchPi.AST.MatchExpr';
+ast_struct_name(arrow_fn) -> 'Elixir.PinchPi.AST.ArrowFn';
+ast_struct_name(closure_expr) -> 'Elixir.PinchPi.AST.ClosureExpr';
+ast_struct_name(param) -> 'Elixir.PinchPi.AST.Param';
+ast_struct_name(arg) -> 'Elixir.PinchPi.AST.Arg';
+ast_struct_name(try_stmt) -> 'Elixir.PinchPi.AST.TryStmt';
+ast_struct_name(catch_clause) -> 'Elixir.PinchPi.AST.CatchClause';
+ast_struct_name(throw_expr) -> 'Elixir.PinchPi.AST.ThrowExpr';
+ast_struct_name(interp_string) -> 'Elixir.PinchPi.AST.InterpString';
 ast_struct_name(function_def) -> 'Elixir.PinchPi.AST.FunctionDef';
 ast_struct_name(class_def) -> 'Elixir.PinchPi.AST.ClassDef';
+ast_struct_name(enum_def) -> 'Elixir.PinchPi.AST.EnumDef';
+ast_struct_name(enum_case) -> 'Elixir.PinchPi.AST.EnumCase';
+ast_struct_name(attribute) -> 'Elixir.PinchPi.AST.Attribute';
 ast_struct_name(Other) -> Other.
 
 -spec runtime_struct_name(atom()) -> atom().
@@ -122,7 +146,69 @@ schemas() ->
         'Elixir.PinchPi.AST.WhileStmt' => #{
             'cond' => undefined, body => undefined, line => 1
         },
+        'Elixir.PinchPi.AST.ForStmt' => #{
+            init => [], 'cond' => [], step => [], body => undefined, line => 1
+        },
+        'Elixir.PinchPi.AST.ForeachStmt' => #{
+            expr => undefined,
+            key => undefined,
+            value => undefined,
+            by_ref => false,
+            body => undefined,
+            line => 1
+        },
         'Elixir.PinchPi.AST.ReturnStmt' => #{expr => undefined, line => 1},
+        'Elixir.PinchPi.AST.EchoStmt' => #{exprs => [], line => 1},
+        'Elixir.PinchPi.AST.InlineHtml' => #{text => <<>>, line => 1},
+        'Elixir.PinchPi.AST.ArrayLit' => #{items => [], line => 1},
+        'Elixir.PinchPi.AST.ArrayItem' => #{
+            key => undefined, value => undefined, by_ref => false, unpack => false, line => 1
+        },
+        'Elixir.PinchPi.AST.ArrayAccess' => #{target => undefined, index => undefined, line => 1},
+        'Elixir.PinchPi.AST.PropAccess' => #{
+            target => undefined, prop => <<>>, nullsafe => false, line => 1
+        },
+        'Elixir.PinchPi.AST.MethodCall' => #{
+            target => undefined, method => <<>>, args => [], nullsafe => false, line => 1
+        },
+        'Elixir.PinchPi.AST.StaticAccess' => #{class => <<>>, member => undefined, line => 1},
+        'Elixir.PinchPi.AST.NewExpr' => #{class => <<>>, args => [], line => 1},
+        'Elixir.PinchPi.AST.Ternary' => #{
+            'cond' => undefined, then_expr => undefined, else_expr => undefined, line => 1
+        },
+        'Elixir.PinchPi.AST.MatchExpr' => #{subject => undefined, arms => [], line => 1},
+        'Elixir.PinchPi.AST.ArrowFn' => #{
+            params => [], return_type => undefined, expr => undefined, static => false, line => 1
+        },
+        'Elixir.PinchPi.AST.ClosureExpr' => #{
+            params => [],
+            use_vars => [],
+            return_type => undefined,
+            body => undefined,
+            static => false,
+            line => 1
+        },
+        'Elixir.PinchPi.AST.Param' => #{
+            name => <<>>,
+            type => undefined,
+            default => undefined,
+            by_ref => false,
+            variadic => false,
+            visibility => undefined,
+            readonly => false,
+            line => 1
+        },
+        'Elixir.PinchPi.AST.Arg' => #{
+            name => undefined, value => undefined, by_ref => false, unpack => false, line => 1
+        },
+        'Elixir.PinchPi.AST.TryStmt' => #{
+            body => undefined, catches => [], finally_body => undefined, line => 1
+        },
+        'Elixir.PinchPi.AST.CatchClause' => #{
+            types => [], var => undefined, body => undefined, line => 1
+        },
+        'Elixir.PinchPi.AST.ThrowExpr' => #{expr => undefined, line => 1},
+        'Elixir.PinchPi.AST.InterpString' => #{parts => [], line => 1},
         'Elixir.PinchPi.AST.FunctionDef' => #{
             name => <<>>, params => [], return_type => undefined, body => undefined, line => 1
         },
@@ -134,6 +220,17 @@ schemas() ->
             attributes => [],
             line => 1
         },
+        'Elixir.PinchPi.AST.EnumDef' => #{
+            name => <<>>,
+            backed_type => undefined,
+            implements => [],
+            cases => [],
+            members => [],
+            attributes => [],
+            line => 1
+        },
+        'Elixir.PinchPi.AST.EnumCase' => #{name => <<>>, value => undefined, line => 1},
+        'Elixir.PinchPi.AST.Attribute' => #{name => <<>>, args => [], line => 1},
         'Elixir.PinchPi.Runtime.Array' => #{elements => #{}, next_index => 0},
         'Elixir.PinchPi.Runtime.Object' => #{class => <<>>, properties => #{}, id => 0},
         'Elixir.PinchPi.Runtime.MemRef' => #{id => 0},
