@@ -33,6 +33,8 @@ tokenize(Bin) when is_binary(Bin) ->
 %% Main state loop
 
 -spec scan(binary(), lex()) -> {ok, [token()]} | {error, lex_error()}.
+scan(<<>>, #lex{stack = [{interpolation, _} | Rest], line = Line} = Lex) ->
+    scan(<<>>, Lex#lex{stack = Rest, line = Line});
 scan(<<>>, #lex{stack = [{heredoc, Label, StartLine} | _]}) ->
     {error, {unterminated_heredoc, Label, StartLine}};
 scan(<<>>, #lex{stack = [double_quote | _], line = Line}) ->
@@ -118,7 +120,7 @@ scan_scripting(<<"#", C, _/binary>> = Bin, Lex) when C =/= $[ ->
     skip_line_comment(Rest, Lex);
 scan_scripting(<<"/*", Rest/binary>>, #lex{line = Line} = Lex) ->
     skip_block_comment(Rest, Line, Lex);
-scan_scripting(<<"?>", Rest/binary>>, #lex{line = Line} = Lex) ->
+scan_scripting(<<"?>", Rest/binary>>, #lex{stack = [scripting | _], line = Line} = Lex) ->
     {Rest1, NewLine} = strip_close_newline(Rest, Line),
     Lex1 = emit({t_close_tag, Line}, Lex),
     scan(Rest1, pop_mode(Lex1#lex{line = NewLine}));

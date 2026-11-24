@@ -267,4 +267,12 @@ extra_escapes_numbers_and_heredoc_test() ->
     ?assert(pinchpi_lexer_tokens:is_ws($\s)),
     ?assertNot(pinchpi_lexer_tokens:is_ws($a)),
     ?assertEqual({error, {unexpected_char, $$, 1}}, pinchpi_lexer:tokenize(<<"<?php $1">>)),
-    ?assertEqual({error, {unterminated_string, 1}}, pinchpi_lexer:tokenize(<<"<?php \"hi $a">>)).
+    ?assertEqual({error, {unterminated_string, 1}}, pinchpi_lexer:tokenize(<<"<?php \"hi $a">>)),
+    ?assertEqual(
+        {error, {unterminated_string, 1}},
+        pinchpi_lexer:tokenize(<<"<?php \"hi {$a">>)
+    ),
+    ?assertEqual(
+        {error, {unterminated_heredoc, <<"EOF">>, 1}},
+        pinchpi_lexer:tokenize(<<"<?php <<<EOF\nhi {$a">>)
+    ).
