@@ -135,6 +135,39 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn'} = ArrowNode, Ctx) ->
     {pinchpi_func:make_arrow(ArrowNode, Ctx), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args}, Ctx) ->
     pinchpi_func:call(Name, Args, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name} = ClassDef, Ctx) ->
+    {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := Name} = EnumDef, Ctx) ->
+    {undefined, pinchpi_context:register_class(Ctx, Name, EnumDef)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.NewExpr', class := ClassName, args := Args}, Ctx) ->
+    pinchpi_object:new_instance(ClassName, Args, Ctx);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.PropAccess',
+        target := Target,
+        prop := Prop,
+        nullsafe := NS
+    },
+    Ctx
+) ->
+    {Obj, Ctx1} = eval_node(Target, Ctx),
+    pinchpi_object:get_prop(Obj, Prop, NS, Ctx1);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
+        target := Target,
+        method := Method,
+        args := Args,
+        nullsafe := NS
+    },
+    Ctx
+) ->
+    {Obj, Ctx1} = eval_node(Target, Ctx),
+    pinchpi_object:call_method(Obj, Method, Args, NS, Ctx1);
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
+) ->
+    pinchpi_object:static_access(Class, Member, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
         {ok, Val} -> {Val, Ctx};
@@ -174,6 +207,12 @@ eval_node(
         undefined -> eval_node(R, Ctx1);
         _ -> {LVal, Ctx1}
     end;
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := instanceof, left := L, right := Class},
+    Ctx
+) ->
+    {Val, Ctx1} = eval_node(L, Ctx),
+    {pinchpi_object:instance_of(Val, Class, Ctx1), Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     {LVal, Ctx1} = eval_node(L, Ctx),
     {RVal, Ctx2} = eval_node(R, Ctx1),
@@ -300,6 +339,11 @@ eval_array_lit(
     {term(), pinchpi_context:ctx()}.
 assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Val, Ctx) ->
     {Val, pinchpi_context:set_var(Ctx, Name, Val)};
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}, Val, Ctx
+) ->
+    {Obj, Ctx1} = eval_node(Target, Ctx),
+    pinchpi_object:set_prop(Obj, Prop, Val, Ctx1);
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr},
     Val,

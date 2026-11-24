@@ -258,6 +258,8 @@ primary -> name : ident_or_const('$1', 1).
 primary -> name '(' arg_list ')' : ast(call, #{name => '$1', args => '$3', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_string :
     ast(static_access, #{class => '$1', member => val('$3'), line => line('$2')}).
+primary -> name t_paamayim_nekudotayim t_class :
+    ast(static_access, #{class => '$1', member => <<"class">>, line => line('$2')}).
 primary -> '[' array_items ']' : ast(array_lit, #{items => '$2', line => line('$1')}).
 primary -> t_array '(' array_items ')' : ast(array_lit, #{items => '$3', line => line('$1')}).
 primary -> t_new name : ast(new_expr, #{class => '$2', args => [], line => line('$1')}).

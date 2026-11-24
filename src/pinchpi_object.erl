@@ -1,0 +1,274 @@
+-module(pinchpi_object).
+
+-export([
+    new_instance/3,
+    get_prop/4,
+    set_prop/4,
+    call_method/5,
+    static_access/3,
+    instance_of/3
+]).
+
+-spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+new_instance(ClassName, ArgNodes, Ctx) ->
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := CanonName} = ClassDef} ->
+            Ref = pinchpi_context:alloc_heap(Ctx, #{}),
+            Obj = pinchpi_struct:runtime(object, #{
+                class => CanonName,
+                properties => Ref,
+                id => maps:get(id, Ref)
+            }),
+            run_constructor(ClassDef, Obj, ArgNodes, Ctx);
+        error ->
+            erlang:error({undefined_class, ClassName})
+    end.
+
+-spec get_prop(term(), binary(), boolean(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+get_prop(undefined, _Prop, true, Ctx) ->
+    {undefined, Ctx};
+get_prop(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Props},
+    Prop,
+    _Nullsafe,
+    Ctx
+) ->
+    PropMap = read_props(Props, Ctx),
+    {maps:get(Prop, PropMap, undefined), Ctx}.
+
+-spec set_prop(pinchpi_struct:struct_map(), binary(), term(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+set_prop(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    Prop,
+    Val,
+    Ctx
+) when is_map(Ref) ->
+    PropMap = read_props(Ref, Ctx),
+    ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
+    {Val, Ctx}.
+
+-spec call_method(
+    term(), binary(), [pinchpi_struct:struct_map()], boolean(), pinchpi_context:ctx()
+) ->
+    {term(), pinchpi_context:ctx()}.
+call_method(undefined, _Method, _ArgNodes, true, Ctx) ->
+    {undefined, Ctx};
+call_method(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} = Obj,
+    MethodName,
+    ArgNodes,
+    _Nullsafe,
+    Ctx
+) ->
+    case find_method(ClassName, MethodName, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+            pinchpi_func:invoke_body(Params, #{<<"this">> => Obj}, Body, EvalArgs, Ctx1);
+        error ->
+            erlang:error({undefined_method, ClassName, MethodName})
+    end.
+
+-spec static_access(binary(), binary(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+static_access(ClassName, <<"class">>, Ctx) ->
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{name := CanonName}} -> {CanonName, Ctx};
+        error -> {ClassName, Ctx}
+    end;
+static_access(EnumName, CaseName, Ctx) ->
+    case pinchpi_context:get_class(Ctx, EnumName) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := CanonName, cases := Cases}} ->
+            resolve_enum_case(CanonName, CaseName, Cases, Ctx);
+        _ ->
+            erlang:error({undefined_class_constant, EnumName, CaseName})
+    end.
+
+-spec instance_of(term(), binary(), pinchpi_context:ctx()) -> boolean().
+instance_of(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ObjClass}, Target, Ctx) ->
+    is_subclass_or_impl(ObjClass, Target, Ctx);
+instance_of(_, _, _) ->
+    false.
+
+%% Internal helpers
+
+-spec run_constructor(
+    pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map(),
+    [pinchpi_struct:struct_map()],
+    pinchpi_context:ctx()
+) -> {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+run_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
+    case find_method(ClassName, <<"__construct">>, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+            Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
+            {_, Ctx3} = pinchpi_func:invoke_body(
+                Params, #{<<"this">> => Obj}, Body, EvalArgs, Ctx2
+            ),
+            {Obj, Ctx3};
+        error ->
+            {Obj, Ctx}
+    end.
+
+-spec promote_params(
+    [pinchpi_struct:struct_map()],
+    [{binary() | undefined, term()}],
+    pinchpi_struct:struct_map(),
+    pinchpi_context:ctx()
+) -> pinchpi_context:ctx().
+promote_params(Params, EvalArgs, Obj, Ctx) ->
+    PromotedNames = [
+        maps:get(name, P)
+     || P <- Params,
+        maps:get(visibility, P) =/= undefined
+    ],
+    bind_promoted(PromotedNames, Params, EvalArgs, Obj, Ctx).
+
+-spec bind_promoted(
+    [binary()],
+    [pinchpi_struct:struct_map()],
+    [{binary() | undefined, term()}],
+    pinchpi_struct:struct_map(),
+    pinchpi_context:ctx()
+) -> pinchpi_context:ctx().
+bind_promoted([], _Params, _EvalArgs, _Obj, Ctx) ->
+    Ctx;
+bind_promoted(Names, Params, EvalArgs, Obj, Ctx) ->
+    %% Resolve parameter values cleanly by evaluating defaults in a temp frame
+    {Vals, Ctx1} = resolve_param_values(Params, EvalArgs, Ctx),
+    lists:foldl(
+        fun(Name, AccCtx) ->
+            Val = maps:get(Name, Vals, undefined),
+            {_, NextCtx} = set_prop(Obj, Name, Val, AccCtx),
+            NextCtx
+        end,
+        Ctx1,
+        Names
+    ).
+
+-spec resolve_param_values(
+    [pinchpi_struct:struct_map()],
+    [{binary() | undefined, term()}],
+    pinchpi_context:ctx()
+) -> {#{binary() => term()}, pinchpi_context:ctx()}.
+resolve_param_values(Params, EvalArgs, Ctx) ->
+    {Pos, Named} = lists:foldr(
+        fun
+            ({undefined, V}, {P, N}) -> {[V | P], N};
+            ({K, V}, {P, N}) -> {P, N#{K => V}}
+        end,
+        {[], #{}},
+        EvalArgs
+    ),
+    resolve_plist(Params, Pos, Named, #{}, Ctx).
+
+-spec resolve_plist(
+    [pinchpi_struct:struct_map()],
+    [term()],
+    #{binary() => term()},
+    #{binary() => term()},
+    pinchpi_context:ctx()
+) -> {#{binary() => term()}, pinchpi_context:ctx()}.
+resolve_plist([], _Pos, _Named, Acc, Ctx) ->
+    {Acc, Ctx};
+resolve_plist([#{name := Name, default := Def} | Rest], Pos, Named, Acc, Ctx) ->
+    case maps:find(Name, Named) of
+        {ok, V} ->
+            resolve_plist(Rest, Pos, Named, Acc#{Name => V}, Ctx);
+        error ->
+            case Pos of
+                [V | PosRest] ->
+                    resolve_plist(Rest, PosRest, Named, Acc#{Name => V}, Ctx);
+                [] when Def =/= undefined ->
+                    {V, Ctx1} = pinchpi_eval:eval_expr(Def, Ctx),
+                    resolve_plist(Rest, [], Named, Acc#{Name => V}, Ctx1);
+                [] ->
+                    resolve_plist(Rest, [], Named, Acc#{Name => undefined}, Ctx)
+            end
+    end.
+
+-spec find_method(binary(), binary(), pinchpi_context:ctx()) ->
+    {ok, pinchpi_struct:struct_map()} | error.
+find_method(ClassName, MethodName, Ctx) ->
+    Target = string:lowercase(MethodName),
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{
+            '__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := Members, extends := Parent
+        }} ->
+            case find_in_members(Members, Target) of
+                {ok, _} = Hit ->
+                    Hit;
+                error when Parent =/= undefined ->
+                    find_method(Parent, MethodName, Ctx);
+                error ->
+                    error
+            end;
+        _ ->
+            error
+    end.
+
+-spec find_in_members([pinchpi_struct:struct_map()], binary()) ->
+    {ok, pinchpi_struct:struct_map()} | error.
+find_in_members([], _Target) ->
+    error;
+find_in_members(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = M | Rest], Target
+) ->
+    case string:lowercase(Name) =:= Target of
+        true -> {ok, M};
+        false -> find_in_members(Rest, Target)
+    end;
+find_in_members([_ | Rest], Target) ->
+    find_in_members(Rest, Target).
+
+-spec resolve_enum_case(binary(), binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+resolve_enum_case(EnumName, CaseName, [], _Ctx) ->
+    erlang:error({undefined_enum_case, EnumName, CaseName});
+resolve_enum_case(
+    EnumName,
+    CaseName,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.EnumCase', name := CaseName, value := ValExpr} | _],
+    Ctx
+) ->
+    {Val, Ctx1} =
+        case ValExpr of
+            undefined -> {undefined, Ctx};
+            _ -> pinchpi_eval:eval_expr(ValExpr, Ctx)
+        end,
+    Obj = pinchpi_struct:runtime(object, #{
+        class => EnumName,
+        properties => #{<<"name">> => CaseName, <<"value">> => Val},
+        id => 0
+    }),
+    {Obj, Ctx1};
+resolve_enum_case(EnumName, CaseName, [_ | Rest], Ctx) ->
+    resolve_enum_case(EnumName, CaseName, Rest, Ctx).
+
+-spec is_subclass_or_impl(binary(), binary(), pinchpi_context:ctx()) -> boolean().
+is_subclass_or_impl(ClassName, Target, Ctx) ->
+    LowerTarget = string:lowercase(Target),
+    case string:lowercase(ClassName) =:= LowerTarget of
+        true ->
+            true;
+        false ->
+            case pinchpi_context:get_class(Ctx, ClassName) of
+                {ok, #{extends := Parent, implements := Impls}} ->
+                    lists:any(fun(I) -> string:lowercase(I) =:= LowerTarget end, Impls) orelse
+                        (Parent =/= undefined andalso is_subclass_or_impl(Parent, Target, Ctx));
+                error ->
+                    false
+            end
+    end.
+
+-spec read_props(pinchpi_struct:struct_map() | map(), pinchpi_context:ctx()) -> map().
+read_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, M} -> M;
+        error -> #{}
+    end;
+read_props(M, _Ctx) when is_map(M) ->
+    M.

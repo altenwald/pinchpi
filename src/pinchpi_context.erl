@@ -14,6 +14,11 @@
     current_frame/1,
     register_func/3,
     get_func/2,
+    register_class/3,
+    get_class/2,
+    alloc_heap/2,
+    read_heap/2,
+    write_heap/3,
     define_const/3,
     get_const/2,
     write_output/2,
@@ -26,6 +31,7 @@
     heap :: pinchpi_mem:heap(),
     frames = [#{}] :: [#{binary() => term()}],
     functions = #{} :: #{binary() => pinchpi_struct:struct_map()},
+    classes = #{} :: #{binary() => pinchpi_struct:struct_map()},
     constants = #{} :: #{binary() => term()},
     output = [] :: [binary()]
 }).
@@ -99,6 +105,26 @@ register_func(#ctx{functions = Funcs} = Ctx, Name, FnDef) when is_binary(Name) -
 -spec get_func(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
 get_func(#ctx{functions = Funcs}, Name) when is_binary(Name) ->
     maps:find(string:lowercase(Name), Funcs).
+
+-spec register_class(ctx(), binary(), pinchpi_struct:struct_map()) -> ctx().
+register_class(#ctx{classes = Classes} = Ctx, Name, Def) when is_binary(Name) ->
+    Ctx#ctx{classes = Classes#{string:lowercase(Name) => Def}}.
+
+-spec get_class(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
+get_class(#ctx{classes = Classes}, Name) when is_binary(Name) ->
+    maps:find(string:lowercase(Name), Classes).
+
+-spec alloc_heap(ctx(), term()) -> pinchpi_struct:struct_map().
+alloc_heap(#ctx{heap = Heap}, Val) ->
+    pinchpi_mem:alloc(Heap, Val).
+
+-spec read_heap(ctx(), pinchpi_struct:struct_map()) -> {ok, term()} | error.
+read_heap(#ctx{heap = Heap}, Ref) ->
+    pinchpi_mem:read(Heap, Ref).
+
+-spec write_heap(ctx(), pinchpi_struct:struct_map(), term()) -> ok.
+write_heap(#ctx{heap = Heap}, Ref, Val) ->
+    pinchpi_mem:write(Heap, Ref, Val).
 
 -spec define_const(ctx(), binary(), term()) -> ctx().
 define_const(#ctx{constants = Consts} = Ctx, Name, Value) ->

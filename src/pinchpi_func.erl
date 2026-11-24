@@ -3,7 +3,9 @@
 -export([
     make_closure/2,
     make_arrow/2,
-    call/3
+    call/3,
+    eval_args/2,
+    invoke_body/5
 ]).
 
 -spec make_closure(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
