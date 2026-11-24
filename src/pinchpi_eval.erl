@@ -102,6 +102,26 @@ eval_node(
 ) ->
     {_, Ctx1} = eval_stmts(Init, Ctx),
     eval_for(Cond, Step, Body, Ctx1);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ForeachStmt',
+        expr := Expr,
+        key := KeyNode,
+        value := ValNode,
+        body := Body
+    },
+    Ctx
+) ->
+    {ArrVal, Ctx1} = eval_node(Expr, Ctx),
+    eval_foreach(ArrVal, KeyNode, ValNode, Body, Ctx1);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items}, Ctx) ->
+    eval_array_lit(Items, pinchpi_array:new(), Ctx);
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx}, Ctx
+) ->
+    {Arr, Ctx1} = eval_node(Target, Ctx),
+    {Key, Ctx2} = eval_node(Idx, Ctx1),
+    {pinchpi_array:get(Arr, Key), Ctx2};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
         {ok, Val} -> {Val, Ctx};
@@ -114,15 +134,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
     {pinchpi_context:get_var(Ctx, Name), Ctx};
 eval_node(
-    #{
-        '__struct__' := 'Elixir.PinchPi.AST.Assign',
-        var := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name},
-        expr := Expr
-    },
+    #{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Target, expr := Expr},
     Ctx
 ) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
-    {Val, pinchpi_context:set_var(Ctx1, Name, Val)};
+    assign_target(Target, Val, Ctx1);
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.Ternary',
@@ -196,6 +212,121 @@ eval_for(Conds, Step, Body, Ctx) ->
     {term(), pinchpi_context:ctx()}.
 eval_for_cond([], Ctx) -> {true, Ctx};
 eval_for_cond(Conds, Ctx) -> eval_stmts(Conds, Ctx).
+
+-spec eval_foreach(
+    pinchpi_array:php_array(),
+    pinchpi_struct:struct_map() | undefined,
+    pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+eval_foreach(Arr, KeyNode, ValNode, Body, Ctx) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    eval_foreach_pairs(Pairs, KeyNode, ValNode, Body, Ctx).
+
+-spec eval_foreach_pairs(
+    [{pinchpi_array:array_key(), term()}],
+    pinchpi_struct:struct_map() | undefined,
+    pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+eval_foreach_pairs([], _KeyNode, _ValNode, _Body, Ctx) ->
+    {undefined, Ctx};
+eval_foreach_pairs([{K, V} | Rest], KeyNode, ValNode, Body, Ctx) ->
+    Ctx1 =
+        case KeyNode of
+            undefined -> Ctx;
+            _ -> element(2, assign_target(KeyNode, K, Ctx))
+        end,
+    {_, Ctx2} = assign_target(ValNode, V, Ctx1),
+    case eval_node(Body, Ctx2) of
+        {{return, _} = Sig, Ctx3} -> {Sig, Ctx3};
+        {{throw, _} = Sig, Ctx3} -> {Sig, Ctx3};
+        {_, Ctx3} -> eval_foreach_pairs(Rest, KeyNode, ValNode, Body, Ctx3)
+    end.
+
+-spec eval_array_lit(
+    [pinchpi_struct:struct_map()], pinchpi_array:php_array(), pinchpi_context:ctx()
+) ->
+    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+eval_array_lit([], Arr, Ctx) ->
+    {Arr, Ctx};
+eval_array_lit(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', unpack := true, value := Expr} | Rest],
+    Arr,
+    Ctx
+) ->
+    {SpreadArr, Ctx1} = eval_node(Expr, Ctx),
+    Arr1 = lists:foldl(
+        fun
+            ({K, V}, Acc) when is_integer(K) -> pinchpi_array:append(Acc, V);
+            ({K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
+        end,
+        Arr,
+        pinchpi_array:to_list(SpreadArr)
+    ),
+    eval_array_lit(Rest, Arr1, Ctx1);
+eval_array_lit(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', key := undefined, value := Expr} | Rest],
+    Arr,
+    Ctx
+) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    eval_array_lit(Rest, pinchpi_array:append(Arr, Val), Ctx1);
+eval_array_lit(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', key := KeyExpr, value := Expr} | Rest],
+    Arr,
+    Ctx
+) ->
+    {Key, Ctx1} = eval_node(KeyExpr, Ctx),
+    {Val, Ctx2} = eval_node(Expr, Ctx1),
+    eval_array_lit(Rest, pinchpi_array:put(Arr, Key, Val), Ctx2).
+
+-spec assign_target(pinchpi_struct:struct_map(), term(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Val, Ctx) ->
+    {Val, pinchpi_context:set_var(Ctx, Name, Val)};
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr},
+    Val,
+    Ctx
+) ->
+    {CurTarget, Ctx1} = eval_or_empty_array(Target, Ctx),
+    Arr0 =
+        case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
+            true -> CurTarget;
+            false -> pinchpi_array:new()
+        end,
+    {Arr1, Ctx2} =
+        case IdxExpr of
+            undefined ->
+                {pinchpi_array:append(Arr0, Val), Ctx1};
+            _ ->
+                {Key, CtxK} = eval_node(IdxExpr, Ctx1),
+                {pinchpi_array:put(Arr0, Key, Val), CtxK}
+        end,
+    {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
+    {Val, Ctx3}.
+
+-spec eval_or_empty_array(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_or_empty_array(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
+    case pinchpi_context:get_var(Ctx, Name) of
+        undefined -> {pinchpi_array:new(), Ctx};
+        Val -> {Val, Ctx}
+    end;
+eval_or_empty_array(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx}, Ctx
+) ->
+    {Arr, Ctx1} = eval_or_empty_array(Target, Ctx),
+    {Key, Ctx2} = eval_node(Idx, Ctx1),
+    case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Array') of
+        true -> {pinchpi_array:get(Arr, Key), Ctx2};
+        false -> {pinchpi_array:new(), Ctx2}
+    end;
+eval_or_empty_array(Node, Ctx) ->
+    eval_node(Node, Ctx).
 
 -spec handle_try_catch(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

@@ -231,7 +231,7 @@ schemas() ->
         },
         'Elixir.PinchPi.AST.EnumCase' => #{name => <<>>, value => undefined, line => 1},
         'Elixir.PinchPi.AST.Attribute' => #{name => <<>>, args => [], line => 1},
-        'Elixir.PinchPi.Runtime.Array' => #{elements => #{}, next_index => 0},
+        'Elixir.PinchPi.Runtime.Array' => #{elements => #{}, order => [], next_index => 0},
         'Elixir.PinchPi.Runtime.Object' => #{class => <<>>, properties => #{}, id => 0},
         'Elixir.PinchPi.Runtime.MemRef' => #{id => 0},
         'Elixir.PinchPi.Runtime.Closure' => #{

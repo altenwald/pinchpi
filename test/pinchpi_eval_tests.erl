@@ -59,3 +59,18 @@ eval_extra_operators_and_coercions_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"2.5|ab1|7|655|1|1|">>, Out).
+
+eval_arrays_and_foreach_test() ->
+    Code =
+        <<
+            "<?php "
+            "$a = [10, 'k' => 20]; "
+            "$a[] = 30; "
+            "$b = [0, ...$a]; "
+            "$a['nested']['x'] = 99; "
+            "$out = ''; "
+            "foreach ($b as $k => $v) { $out .= $k . ':' . $v . ','; } "
+            "echo $out, $a['nested']['x'];"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"0:0,1:10,k:20,2:30,99">>, Out).
