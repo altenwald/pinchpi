@@ -8,7 +8,7 @@
 
 main(_Args) ->
     io:format("PinchPi Memory Benchmark (OTP ~s)~n", [erlang:system_info(otp_release)]),
-    io:format("Strategies: pdict | ets | map~n~n", []),
+    io:format("Strategies: pdict | ets | map | hybrid~n~n", []),
     Scenarios = [
         {500, flat, small_100b},
         {500, arrays, small_100b},
@@ -34,7 +34,7 @@ main(_Args) ->
     lists:foreach(fun run_scenario/1, Scenarios).
 
 run_scenario({N, Depth, ValKind}) ->
-    Strategies = [pdict, ets, map],
+    Strategies = [pdict, ets, map, hybrid],
     lists:foreach(
         fun(Strategy) ->
             {WriteMs, ReadMs, MutMs, MemBytes} = run_isolated(Strategy, N, Depth, ValKind),
@@ -129,7 +129,13 @@ populate(ets, N, Depth, ValKind, Small, Med, Large, Stride) ->
     populate_ets(1, N, Depth, ValKind, Small, Med, Large, Stride, T),
     T;
 populate(map, N, Depth, ValKind, Small, Med, Large, Stride) ->
-    populate_map(1, N, Depth, ValKind, Small, Med, Large, Stride, #{}).
+    populate_map(1, N, Depth, ValKind, Small, Med, Large, Stride, #{});
+populate(hybrid, N, flat, ValKind, Small, Med, Large, Stride) when N =< 500 ->
+    {map_only, populate_map(1, N, flat, ValKind, Small, Med, Large, Stride, #{})};
+populate(hybrid, N, Depth, ValKind, Small, Med, Large, Stride) ->
+    T = ets:new(pinchpi_hybrid_heap, [set, private]),
+    populate_ets(1, N, Depth, ValKind, Small, Med, Large, Stride, T),
+    {hybrid_ets, #{heap => T}, T}.
 
 populate_pdict(I, N, _D, _VK, _S, _M, _L, _St) when I > N ->
     ok;
@@ -159,7 +165,13 @@ read_sample(ets, T, N, Depth, Stride) ->
     T;
 read_sample(map, Map, N, Depth, Stride) ->
     read_map(1, N, Depth, Stride, Map),
-    Map.
+    Map;
+read_sample(hybrid, {map_only, Map}, N, Depth, Stride) ->
+    read_map(1, N, Depth, Stride, Map),
+    {map_only, Map};
+read_sample(hybrid, {hybrid_ets, #{heap := T} = Frame, T}, N, Depth, Stride) ->
+    read_ets(1, N, Depth, Stride, T),
+    {hybrid_ets, Frame, T}.
 
 read_pdict(I, N, _D, _St) when I > N ->
     ok;
@@ -188,7 +200,12 @@ mutate_sample(ets, T, N, Depth, Stride, Val) ->
     mut_ets(1, N, Depth, Stride, T, Val),
     T;
 mutate_sample(map, Map, N, Depth, Stride, Val) ->
-    mut_map(1, N, Depth, Stride, Map, Val).
+    mut_map(1, N, Depth, Stride, Map, Val);
+mutate_sample(hybrid, {map_only, Map}, N, Depth, Stride, Val) ->
+    {map_only, mut_map(1, N, Depth, Stride, Map, Val)};
+mutate_sample(hybrid, {hybrid_ets, #{heap := T} = Frame, T}, N, Depth, Stride, Val) ->
+    mut_ets(1, N, Depth, Stride, T, Val),
+    {hybrid_ets, Frame, T}.
 
 mut_pdict(I, N, _D, _St, _Val) when I > N ->
     ok;
@@ -210,6 +227,15 @@ mut_map(I, N, D, St, Map, Val) ->
 
 %% Memory & cleanup
 
+measure_mem(hybrid, undefined) ->
+    {memory, ProcMem} = process_info(self(), memory),
+    ProcMem + erlang:memory(binary);
+measure_mem(hybrid, {map_only, _}) ->
+    {memory, ProcMem} = process_info(self(), memory),
+    ProcMem + erlang:memory(binary);
+measure_mem(hybrid, {hybrid_ets, _, T}) ->
+    {memory, ProcMem} = process_info(self(), memory),
+    ProcMem + ets:info(T, memory) * erlang:system_info(wordsize) + erlang:memory(binary);
 measure_mem(ets, undefined) ->
     erlang:memory(ets) + erlang:memory(binary);
 measure_mem(ets, T) ->
@@ -224,4 +250,8 @@ cleanup(pdict, _) ->
     erase(),
     ok;
 cleanup(map, _) ->
-    ok.
+    ok;
+cleanup(hybrid, {map_only, _}) ->
+    ok;
+cleanup(hybrid, {hybrid_ets, _, T}) ->
+    ets:delete(T).
