@@ -1,5 +1,6 @@
 -module(pinchpi_mem_tests).
 
+-include_lib("proper/include/proper.hrl").
 -include_lib("eunit/include/eunit.hrl").
 
 heap_alloc_read_write_delete_test() ->
@@ -53,3 +54,32 @@ context_references_and_globals_test() ->
     ?assertEqual({ok, <<"prod">>}, pinchpi_context:get_const(Ctx8, <<"APP_ENV">>)),
     ?assertEqual(error, pinchpi_context:get_const(Ctx8, <<"MISSING">>)),
     ok = pinchpi_context:destroy(Ctx8).
+
+context_frame_isolation_and_ref_prop_test() ->
+    ?assert(proper:quickcheck(prop_context_frames(), [{numtests, 100}, {to_file, user}])).
+
+prop_context_frames() ->
+    ?FORALL(
+        {OuterVal, InnerVal, RefVal},
+        {proper_types:integer(), proper_types:integer(), proper_types:integer()},
+        check_context_prop(OuterVal, InnerVal, RefVal)
+    ).
+
+check_context_prop(OuterVal, InnerVal, RefVal) ->
+    Ctx0 = pinchpi_context:new(),
+    try
+        Ctx1 = pinchpi_context:set_var(Ctx0, <<"x">>, OuterVal),
+        Ctx2 = pinchpi_context:push_frame(Ctx1),
+        Ctx3 = pinchpi_context:set_var(Ctx2, <<"x">>, InnerVal),
+        InnerOk = pinchpi_context:get_var(Ctx3, <<"x">>) =:= InnerVal,
+        Ctx4 = pinchpi_context:pop_frame(Ctx3),
+        OuterOk = pinchpi_context:get_var(Ctx4, <<"x">>) =:= OuterVal,
+        Ctx5 = pinchpi_context:bind_ref(Ctx4, <<"alias">>, <<"x">>),
+        Ctx6 = pinchpi_context:set_var(Ctx5, <<"alias">>, RefVal),
+        RefOk =
+            pinchpi_context:get_var(Ctx6, <<"x">>) =:= RefVal andalso
+                pinchpi_context:get_var(Ctx6, <<"alias">>) =:= RefVal,
+        InnerOk andalso OuterOk andalso RefOk
+    after
+        pinchpi_context:destroy(Ctx0)
+    end.

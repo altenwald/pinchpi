@@ -1,5 +1,6 @@
 -module(pinchpi_array_tests).
 
+-include_lib("proper/include/proper.hrl").
 -include_lib("eunit/include/eunit.hrl").
 
 new_and_append_test() ->
@@ -45,3 +46,48 @@ delete_and_merge_test() ->
     B = pinchpi_array:from_list([{<<"k">>, 2}, {10, <<"c">>}]),
     Merged = pinchpi_array:merge(A1, B),
     ?assertEqual([{<<"k">>, 2}, {0, <<"b">>}, {1, <<"c">>}], pinchpi_array:to_list(Merged)).
+
+array_invariants_prop_test() ->
+    ?assert(proper:quickcheck(prop_array_invariants(), [{numtests, 150}, {to_file, user}])).
+
+prop_array_invariants() ->
+    ?FORALL(
+        Ops,
+        proper_types:list(
+            proper_types:oneof([
+                {append, proper_types:integer()},
+                {put,
+                    proper_types:oneof([proper_types:integer(-5, 10), <<"a">>, <<"b">>, <<"01">>]),
+                    proper_types:integer()},
+                {delete, proper_types:oneof([0, 1, <<"a">>, <<"b">>])}
+            ])
+        ),
+        check_array_ops(Ops)
+    ).
+
+check_array_ops(Ops) ->
+    Arr = lists:foldl(fun apply_array_op/2, pinchpi_array:new(), Ops),
+    Keys = pinchpi_array:keys(Arr),
+    Vals = pinchpi_array:values(Arr),
+    Pairs = pinchpi_array:to_list(Arr),
+    Sz = pinchpi_array:size(Arr),
+    Sz =:= length(Keys) andalso
+        Sz =:= length(Vals) andalso
+        Pairs =:= lists:zip(Keys, Vals) andalso
+        length(lists:usort(Keys)) =:= Sz.
+
+apply_array_op({append, V}, Arr) ->
+    pinchpi_array:append(Arr, V);
+apply_array_op({put, K, V}, Arr) ->
+    Arr1 = pinchpi_array:put(Arr, K, V),
+    case pinchpi_array:exists(Arr, K) of
+        true ->
+            true = (pinchpi_array:keys(Arr1) =:= pinchpi_array:keys(Arr)),
+            Arr1;
+        false ->
+            Arr1
+    end;
+apply_array_op({delete, K}, Arr) ->
+    Arr1 = pinchpi_array:delete(Arr, K),
+    false = pinchpi_array:exists(Arr1, K),
+    Arr1.
