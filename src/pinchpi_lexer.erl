@@ -144,6 +144,11 @@ scan_scripting(<<"}", Rest/binary>>, #lex{stack = [{interpolation, 0} | S], line
 scan_scripting(<<"}", Rest/binary>>, #lex{stack = [{interpolation, D} | S], line = Line} = Lex) ->
     Lex1 = emit({'}', Line}, Lex#lex{stack = [{interpolation, D - 1} | S]}),
     scan(Rest, Lex1);
+scan_scripting(<<"(", Rest/binary>>, #lex{line = Line} = Lex) ->
+    case try_cast(skip_horiz_ws(Rest)) of
+        {ok, Type, Rem} -> scan(Rem, emit({t_cast, Line, Type}, Lex));
+        error -> scan(Rest, emit({'(', Line}, Lex))
+    end;
 scan_scripting(<<C, D, _/binary>> = Bin, #lex{line = Line} = Lex) when
     (C >= $0 andalso C =< $9) orelse (C =:= $. andalso D >= $0 andalso D =< $9)
 ->
@@ -457,6 +462,30 @@ skip_to_newline(<<$\n, Rest/binary>>) -> Rest;
 skip_to_newline(<<$\r, $\n, Rest/binary>>) -> Rest;
 skip_to_newline(<<_, Rest/binary>>) -> skip_to_newline(Rest);
 skip_to_newline(<<>>) -> <<>>.
+
+-spec try_cast(binary()) -> {ok, atom(), binary()} | error.
+try_cast(Bin) ->
+    case take_ident(Bin) of
+        {<<>>, _} ->
+            error;
+        {Ident, Rem} ->
+            case skip_horiz_ws(Rem) of
+                <<")", After/binary>> -> cast_type(string:lowercase(Ident), After);
+                _ -> error
+            end
+    end.
+
+-spec cast_type(binary(), binary()) -> {ok, atom(), binary()} | error.
+cast_type(<<"int">>, After) -> {ok, int, After};
+cast_type(<<"integer">>, After) -> {ok, int, After};
+cast_type(<<"bool">>, After) -> {ok, bool, After};
+cast_type(<<"boolean">>, After) -> {ok, bool, After};
+cast_type(<<"float">>, After) -> {ok, float, After};
+cast_type(<<"double">>, After) -> {ok, float, After};
+cast_type(<<"string">>, After) -> {ok, string, After};
+cast_type(<<"array">>, After) -> {ok, array, After};
+cast_type(<<"object">>, After) -> {ok, object, After};
+cast_type(_, _) -> error.
 
 -spec emit(token(), lex()) -> lex().
 emit(Token, #lex{tokens = Tokens} = Lex) ->

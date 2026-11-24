@@ -181,6 +181,55 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterpString', parts := Parts}, 
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.MatchExpr', subject := Subj, arms := Arms}, Ctx) ->
     {SubjVal, Ctx1} = eval_node(Subj, Ctx),
     eval_match_arms(SubjVal, Arms, Ctx1);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.StaticCall',
+        class := Class,
+        method := Method,
+        args := Args
+    },
+    Ctx
+) ->
+    pinchpi_object:call_static(Class, Method, Args, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GlobalStmt', vars := Vars}, Ctx) ->
+    Ctx1 = lists:foldl(fun(V, Acc) -> pinchpi_context:bind_global(Acc, V) end, Ctx, Vars),
+    {undefined, Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) ->
+    Ctx1 = lists:foldl(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, Acc) ->
+                pinchpi_context:unset_var(Acc, N);
+            (_, Acc) ->
+                Acc
+        end,
+        Ctx,
+        Vars
+    ),
+    {undefined, Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := Name, value := ValExpr}, Ctx) ->
+    {Val, Ctx1} = eval_node(ValExpr, Ctx),
+    {undefined, pinchpi_context:define_const(Ctx1, Name, Val)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := Type, expr := Expr}, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {eval_cast(Type, Val), Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx) ->
+    {AllSet, Ctx1} = lists:foldl(
+        fun
+            (_, {false, AccCtx}) ->
+                {false, AccCtx};
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, {true, AccCtx}) ->
+                {pinchpi_context:isset_var(AccCtx, N), AccCtx};
+            (E, {true, AccCtx}) ->
+                {V, NextCtx} = eval_node(E, AccCtx),
+                {V =/= undefined, NextCtx}
+        end,
+        {true, Ctx},
+        Exprs
+    ),
+    {AllSet, Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EmptyExpr', expr := Expr}, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {not to_php_bool(Val), Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
         {ok, Val} -> {Val, Ctx};
@@ -593,3 +642,25 @@ match_any_cond(Subj, [Cond | Rest], Ctx) ->
         true -> {true, Ctx1};
         false -> match_any_cond(Subj, Rest, Ctx1)
     end.
+
+-spec eval_cast(atom(), term()) -> term().
+eval_cast(int, Val) ->
+    to_php_int(Val);
+eval_cast(float, Val) ->
+    float(to_php_num(Val));
+eval_cast(bool, Val) ->
+    to_php_bool(Val);
+eval_cast(string, Val) ->
+    to_php_string(Val);
+eval_cast(array, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    Arr;
+eval_cast(array, undefined) ->
+    pinchpi_array:new();
+eval_cast(array, Val) ->
+    pinchpi_array:append(pinchpi_array:new(), Val);
+eval_cast(object, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj) ->
+    Obj;
+eval_cast(object, Val) ->
+    pinchpi_struct:runtime(object, #{
+        class => <<"stdClass">>, properties => #{<<"scalar">> => Val}, id => 0
+    }).

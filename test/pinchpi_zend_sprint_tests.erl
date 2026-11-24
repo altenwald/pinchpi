@@ -38,3 +38,40 @@ builtin_stdclass_exception_and_str_repeat_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"10|oops:7|ababab">>, Out).
+
+casts_isset_empty_unset_print_const_test() ->
+    Code =
+        <<
+            "<?php "
+            "declare(strict_types=1); "
+            "const PI_INT = 3; "
+            "$a = (int) '42'; "
+            "$b = (string) 99; "
+            "$c = (bool) 0; "
+            "$x = 1; "
+            "$is1 = isset($x); "
+            "unset($x); "
+            "$is2 = isset($x); "
+            "$emp = empty($x); "
+            "print PI_INT . '|' . $a . '|' . $b . '|' . ($c ? '1' : '0') . '|' . "
+            "($is1 ? '1' : '0') . ($is2 ? '1' : '0') . ($emp ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"3|42|99|0|101">>, Out).
+
+global_and_class_props_static_test() ->
+    Code =
+        <<
+            "<?php "
+            "$g = 10; "
+            "function bump() { global $g; $g += 5; } "
+            "bump(); "
+            "class Counter { "
+            "  public int $val = 7; "
+            "  public static function double(int $n): int { return $n * 2; } "
+            "} "
+            "$c = new Counter(); "
+            "echo $g, '|', $c->val, '|', Counter::double(6);"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"15|7|12">>, Out).

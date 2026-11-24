@@ -12,15 +12,16 @@ Nonterminals
     opt_extends opt_implements name_list
     match_arms match_arm_list match_arm match_conds
     encapsed_parts encapsed_part
-    name close_echo.
+    name close_echo var_list declare_list declare_item.
 
 Terminals
     t_inline_html t_open_tag t_open_tag_with_echo t_close_tag
     t_lnumber t_dnumber t_constant_encapsed_string t_encapsed_and_whitespace
     t_start_heredoc t_end_heredoc t_curly_open
-    t_variable t_string t_ns_separator t_attribute
-    t_echo t_return t_if t_elseif t_else t_while t_for t_foreach t_as
+    t_variable t_string t_ns_separator t_attribute t_cast
+    t_echo t_print t_return t_if t_elseif t_else t_while t_for t_foreach t_as
     t_try t_catch t_finally t_throw
+    t_declare t_global t_unset t_isset t_empty t_const t_var
     t_function t_fn t_use t_match t_new t_class t_extends t_implements
     t_enum t_case t_default t_array t_public t_protected t_private t_static t_readonly
     t_is_identical t_is_not_identical t_spaceship t_ellipsis
@@ -36,12 +37,13 @@ Terminals
 
 Rootsymbol program.
 
-Expect 2.
+Expect 6.
 
 Right 50 t_double_arrow.
 Left 100 t_logical_or.
 Left 200 t_logical_xor.
 Left 300 t_logical_and.
+Right 350 t_print.
 Right 400 '=' t_plus_equal t_minus_equal t_mul_equal t_div_equal t_mod_equal
       t_concat_equal t_and_equal t_or_equal t_xor_equal t_sl_equal t_sr_equal
       t_pow_equal t_coalesce_equal.
@@ -57,7 +59,7 @@ Nonassoc 1300 '<' t_is_smaller_or_equal '>' t_is_greater_or_equal.
 Left 1400 t_sl t_sr.
 Left 1500 '+' '-' '.'.
 Left 1600 '*' '/' '%'.
-Right 1700 '!' '~' '@' t_throw.
+Right 1700 '!' '~' '@' t_throw t_cast.
 Nonassoc 1800 t_instanceof.
 Right 1900 t_pow.
 Left 2000 t_inc t_dec '[' '(' t_object_operator t_nullsafe_object_operator.
@@ -86,6 +88,11 @@ stmt -> ';' : [].
 stmt -> block : '$1'.
 stmt -> expr ';' : '$1'.
 stmt -> t_echo expr_list ';' : ast(echo_stmt, #{exprs => '$2', line => line('$1')}).
+stmt -> t_declare '(' declare_list ')' ';' : [].
+stmt -> t_global var_list ';' : ast(global_stmt, #{vars => '$2', line => line('$1')}).
+stmt -> t_unset '(' expr_list ')' ';' : ast(unset_stmt, #{vars => '$3', line => line('$1')}).
+stmt -> t_const t_string '=' expr ';' :
+    ast(const_def, #{name => val('$2'), value => '$4', line => line('$1')}).
 stmt -> t_return ';' : ast(return_stmt, #{expr => undefined, line => line('$1')}).
 stmt -> t_return expr ';' : ast(return_stmt, #{expr => '$2', line => line('$1')}).
 stmt -> t_if '(' expr ')' stmt else_if_list opt_else :
@@ -187,6 +194,8 @@ expr -> t_fn '(' param_list ')' opt_return_type t_double_arrow expr :
     ast(arrow_fn, #{params => '$3', return_type => '$5', expr => '$7', static => false, line => line('$1')}).
 expr -> t_static t_fn '(' param_list ')' opt_return_type t_double_arrow expr :
     ast(arrow_fn, #{params => '$4', return_type => '$6', expr => '$8', static => true, line => line('$2')}).
+expr -> t_cast expr : ast(cast_expr, #{type => val('$1'), expr => '$2', line => line('$1')}).
+expr -> t_print expr : ast(echo_stmt, #{exprs => ['$2'], line => line('$1')}).
 expr -> t_throw expr : ast(throw_expr, #{expr => '$2', line => line('$1')}).
 expr -> expr '=' expr : ast(assign, #{var => '$1', expr => '$3', line => line('$2')}).
 expr -> expr t_plus_equal expr : compound_assign('+', '$1', '$3', line('$2')).
@@ -256,10 +265,16 @@ primary -> t_constant_encapsed_string : ast(literal, #{value => val('$1'), kind 
 primary -> t_variable : ast(variable, #{name => val('$1'), line => line('$1')}).
 primary -> name : ident_or_const('$1', 1).
 primary -> name '(' arg_list ')' : ast(call, #{name => '$1', args => '$3', line => line('$2')}).
+primary -> name t_paamayim_nekudotayim t_string '(' arg_list ')' :
+    ast(static_call, #{class => '$1', method => val('$3'), args => '$5', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_string :
     ast(static_access, #{class => '$1', member => val('$3'), line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => '$1', member => <<"class">>, line => line('$2')}).
+primary -> t_isset '(' expr_list ')' :
+    ast(isset_expr, #{exprs => '$3', line => line('$1')}).
+primary -> t_empty '(' expr ')' :
+    ast(empty_expr, #{expr => '$3', line => line('$1')}).
 primary -> '[' array_items ']' : ast(array_lit, #{items => '$2', line => line('$1')}).
 primary -> t_array '(' array_items ')' : ast(array_lit, #{items => '$3', line => line('$1')}).
 primary -> t_new name : ast(new_expr, #{class => '$2', args => [], line => line('$1')}).
@@ -367,8 +382,32 @@ class_members -> class_members class_member : '$1' ++ ['$2'].
 
 class_member -> opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', line => line('$2')}).
+class_member -> opt_visibility t_static t_function t_string '(' param_list ')' opt_return_type block :
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
+class_member -> t_static opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
 class_member -> attr_list opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
+class_member -> opt_visibility opt_readonly opt_type t_variable opt_default ';' :
+    ast(prop_def, #{
+        name => val('$4'),
+        type => '$3',
+        default => '$5',
+        visibility => default_pub('$1'),
+        readonly => '$2',
+        line => line('$4')
+    }).
+class_member -> t_var t_variable opt_default ';' :
+    ast(prop_def, #{name => val('$2'), default => '$3', visibility => public, line => line('$2')}).
+class_member -> opt_visibility t_const t_string '=' expr ';' :
+    ast(const_def, #{name => val('$3'), value => '$5', line => line('$2')}).
+
+var_list -> t_variable : [val('$1')].
+var_list -> var_list ',' t_variable : '$1' ++ [val('$3')].
+
+declare_list -> declare_item : ['$1'].
+declare_list -> declare_list ',' declare_item : '$1' ++ ['$3'].
+declare_item -> t_string '=' expr : {val('$1'), '$3'}.
 
 enum_members -> '$empty' : [].
 enum_members -> enum_members enum_member : '$1' ++ ['$2'].
@@ -453,3 +492,6 @@ build_foreach(Expr, {Key, Val, ByRef}, Body, Line) ->
 
 is_enum_case(#{'__struct__' := 'Elixir.PinchPi.AST.EnumCase'}) -> true;
 is_enum_case(_) -> false.
+
+default_pub(undefined) -> public;
+default_pub(Vis) -> Vis.

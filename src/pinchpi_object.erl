@@ -5,6 +5,7 @@
     get_prop/4,
     set_prop/4,
     call_method/5,
+    call_static/4,
     static_access/3,
     instance_of/3
 ]).
@@ -13,14 +14,20 @@
     {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
 new_instance(ClassName, ArgNodes, Ctx) ->
     case pinchpi_context:get_class(Ctx, ClassName) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := CanonName} = ClassDef} ->
-            Ref = pinchpi_context:alloc_heap(Ctx, #{}),
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
+                name := CanonName,
+                members := Members
+            } = ClassDef} ->
+            {InitProps, Ctx0} = init_prop_defaults(Members, #{}, Ctx),
+            Ref = pinchpi_context:alloc_heap(Ctx0, InitProps),
             Obj = pinchpi_struct:runtime(object, #{
                 class => CanonName,
                 properties => Ref,
                 id => maps:get(id, Ref)
             }),
-            run_constructor(ClassDef, Obj, ArgNodes, Ctx);
+            run_constructor(ClassDef, Obj, ArgNodes, Ctx0);
         error ->
             erlang:error({undefined_class, ClassName})
     end.
@@ -67,6 +74,17 @@ call_method(
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
             pinchpi_func:invoke_body(Params, #{<<"this">> => Obj}, Body, EvalArgs, Ctx1);
+        error ->
+            erlang:error({undefined_method, ClassName, MethodName})
+    end.
+
+-spec call_static(binary(), binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+call_static(ClassName, MethodName, ArgNodes, Ctx) ->
+    case find_method(ClassName, MethodName, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+            pinchpi_func:invoke_body(Params, #{}, Body, EvalArgs, Ctx1);
         error ->
             erlang:error({undefined_method, ClassName, MethodName})
     end.
@@ -234,11 +252,7 @@ resolve_enum_case(
     [#{'__struct__' := 'Elixir.PinchPi.AST.EnumCase', name := CaseName, value := ValExpr} | _],
     Ctx
 ) ->
-    {Val, Ctx1} =
-        case ValExpr of
-            undefined -> {undefined, Ctx};
-            _ -> pinchpi_eval:eval_expr(ValExpr, Ctx)
-        end,
+    {Val, Ctx1} = eval_opt_expr(ValExpr, Ctx),
     Obj = pinchpi_struct:runtime(object, #{
         class => EnumName,
         properties => #{<<"name">> => CaseName, <<"value">> => Val},
@@ -272,3 +286,22 @@ read_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
     end;
 read_props(M, _Ctx) when is_map(M) ->
     M.
+
+-spec init_prop_defaults([pinchpi_struct:struct_map()], map(), pinchpi_context:ctx()) ->
+    {map(), pinchpi_context:ctx()}.
+init_prop_defaults([], Acc, Ctx) ->
+    {Acc, Ctx};
+init_prop_defaults(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := Name, default := Def} | Rest],
+    Acc,
+    Ctx
+) ->
+    {Val, Ctx1} = eval_opt_expr(Def, Ctx),
+    init_prop_defaults(Rest, Acc#{Name => Val}, Ctx1);
+init_prop_defaults([_ | Rest], Acc, Ctx) ->
+    init_prop_defaults(Rest, Acc, Ctx).
+
+-spec eval_opt_expr(pinchpi_struct:struct_map() | undefined, pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_opt_expr(undefined, Ctx) -> {undefined, Ctx};
+eval_opt_expr(Expr, Ctx) -> pinchpi_eval:eval_expr(Expr, Ctx).

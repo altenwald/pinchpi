@@ -101,6 +101,14 @@ ast_struct_name(array_access) -> 'Elixir.PinchPi.AST.ArrayAccess';
 ast_struct_name(prop_access) -> 'Elixir.PinchPi.AST.PropAccess';
 ast_struct_name(method_call) -> 'Elixir.PinchPi.AST.MethodCall';
 ast_struct_name(static_access) -> 'Elixir.PinchPi.AST.StaticAccess';
+ast_struct_name(static_call) -> 'Elixir.PinchPi.AST.StaticCall';
+ast_struct_name(prop_def) -> 'Elixir.PinchPi.AST.PropDef';
+ast_struct_name(cast_expr) -> 'Elixir.PinchPi.AST.CastExpr';
+ast_struct_name(global_stmt) -> 'Elixir.PinchPi.AST.GlobalStmt';
+ast_struct_name(unset_stmt) -> 'Elixir.PinchPi.AST.UnsetStmt';
+ast_struct_name(isset_expr) -> 'Elixir.PinchPi.AST.IssetExpr';
+ast_struct_name(empty_expr) -> 'Elixir.PinchPi.AST.EmptyExpr';
+ast_struct_name(const_def) -> 'Elixir.PinchPi.AST.ConstDef';
 ast_struct_name(new_expr) -> 'Elixir.PinchPi.AST.NewExpr';
 ast_struct_name(ternary) -> 'Elixir.PinchPi.AST.Ternary';
 ast_struct_name(match_expr) -> 'Elixir.PinchPi.AST.MatchExpr';
@@ -172,6 +180,24 @@ schemas() ->
             target => undefined, method => <<>>, args => [], nullsafe => false, line => 1
         },
         'Elixir.PinchPi.AST.StaticAccess' => #{class => <<>>, member => undefined, line => 1},
+        'Elixir.PinchPi.AST.StaticCall' => #{
+            class => <<>>, method => <<>>, args => [], line => 1
+        },
+        'Elixir.PinchPi.AST.PropDef' => #{
+            name => <<>>,
+            type => undefined,
+            default => undefined,
+            visibility => public,
+            readonly => false,
+            static => false,
+            line => 1
+        },
+        'Elixir.PinchPi.AST.CastExpr' => #{type => int, expr => undefined, line => 1},
+        'Elixir.PinchPi.AST.GlobalStmt' => #{vars => [], line => 1},
+        'Elixir.PinchPi.AST.UnsetStmt' => #{vars => [], line => 1},
+        'Elixir.PinchPi.AST.IssetExpr' => #{exprs => [], line => 1},
+        'Elixir.PinchPi.AST.EmptyExpr' => #{expr => undefined, line => 1},
+        'Elixir.PinchPi.AST.ConstDef' => #{name => <<>>, value => undefined, line => 1},
         'Elixir.PinchPi.AST.NewExpr' => #{class => <<>>, args => [], line => 1},
         'Elixir.PinchPi.AST.Ternary' => #{
             'cond' => undefined, then_expr => undefined, else_expr => undefined, line => 1
