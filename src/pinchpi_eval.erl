@@ -168,6 +168,19 @@ eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
 ) ->
     pinchpi_object:static_access(Class, Member, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterpString', parts := Parts}, Ctx) ->
+    {RevBins, Ctx1} = lists:foldl(
+        fun(Part, {Acc, CurCtx}) ->
+            {Val, NextCtx} = eval_node(Part, CurCtx),
+            {[to_php_string(Val) | Acc], NextCtx}
+        end,
+        {[], Ctx},
+        Parts
+    ),
+    {iolist_to_binary(lists:reverse(RevBins)), Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.MatchExpr', subject := Subj, arms := Arms}, Ctx) ->
+    {SubjVal, Ctx1} = eval_node(Subj, Ctx),
+    eval_match_arms(SubjVal, Arms, Ctx1);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
         {ok, Val} -> {Val, Ctx};
@@ -557,3 +570,26 @@ to_php_string(undefined) -> <<>>.
 -spec unwrap_val(term()) -> term().
 unwrap_val({return, V}) -> V;
 unwrap_val(V) -> V.
+
+-spec eval_match_arms(term(), [{term(), pinchpi_struct:struct_map()}], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_match_arms(_Subj, [], _Ctx) ->
+    erlang:error(unhandled_match_error);
+eval_match_arms(_Subj, [{default, BodyExpr} | _], Ctx) ->
+    eval_node(BodyExpr, Ctx);
+eval_match_arms(Subj, [{Conds, BodyExpr} | Rest], Ctx) ->
+    case match_any_cond(Subj, Conds, Ctx) of
+        {true, Ctx1} -> eval_node(BodyExpr, Ctx1);
+        {false, Ctx1} -> eval_match_arms(Subj, Rest, Ctx1)
+    end.
+
+-spec match_any_cond(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {boolean(), pinchpi_context:ctx()}.
+match_any_cond(_Subj, [], Ctx) ->
+    {false, Ctx};
+match_any_cond(Subj, [Cond | Rest], Ctx) ->
+    {Val, Ctx1} = eval_node(Cond, Ctx),
+    case Subj =:= Val of
+        true -> {true, Ctx1};
+        false -> match_any_cond(Subj, Rest, Ctx1)
+    end.
