@@ -18,6 +18,7 @@
     get_class/2,
     set_current_class/2,
     get_current_class/1,
+    set_current_ns/2,
     alloc_heap/2,
     read_heap/2,
     write_heap/3,
@@ -35,6 +36,7 @@
     functions = #{} :: #{binary() => pinchpi_struct:struct_map()},
     classes = #{} :: #{binary() => pinchpi_struct:struct_map()},
     current_class = undefined :: binary() | undefined,
+    current_ns = <<>> :: binary(),
     constants = #{} :: #{binary() => term()},
     output = [] :: [binary()]
 }).
@@ -102,21 +104,48 @@ current_frame(#ctx{heap = Heap, frames = [Frame | _]}) ->
     maps:map(fun(_K, Val) -> deref(Heap, Val) end, Frame).
 
 -spec register_func(ctx(), binary(), pinchpi_struct:struct_map()) -> ctx().
-register_func(#ctx{functions = Funcs} = Ctx, Name, FnDef) when is_binary(Name) ->
-    Key = string:lowercase(Name),
-    Ctx#ctx{functions = Funcs#{Key => FnDef}}.
+register_func(#ctx{functions = Funcs, current_ns = Ns} = Ctx, Name, FnDef) when is_binary(Name) ->
+    Full = qualify_ns(Ns, Name),
+    Ctx#ctx{functions = Funcs#{string:lowercase(Full) => FnDef}}.
 
 -spec get_func(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
-get_func(#ctx{functions = Funcs}, Name) when is_binary(Name) ->
-    maps:find(string:lowercase(Name), Funcs).
+get_func(#ctx{functions = Funcs, current_ns = Ns}, Name) when is_binary(Name) ->
+    lookup_namespaced(Name, Ns, Funcs).
 
 -spec register_class(ctx(), binary(), pinchpi_struct:struct_map()) -> ctx().
-register_class(#ctx{classes = Classes} = Ctx, Name, Def) when is_binary(Name) ->
-    Ctx#ctx{classes = Classes#{string:lowercase(Name) => Def}}.
+register_class(#ctx{classes = Classes, current_ns = Ns} = Ctx, Name, Def) when is_binary(Name) ->
+    Full = qualify_ns(Ns, Name),
+    Def1 = Def#{name := Full},
+    Ctx#ctx{classes = Classes#{string:lowercase(Full) => Def1}}.
 
 -spec get_class(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
-get_class(#ctx{classes = Classes}, Name) when is_binary(Name) ->
-    maps:find(string:lowercase(Name), Classes).
+get_class(#ctx{classes = Classes, current_ns = Ns}, Name) when is_binary(Name) ->
+    lookup_namespaced(Name, Ns, Classes).
+
+-spec set_current_ns(ctx(), binary()) -> ctx().
+set_current_ns(Ctx, Ns) when is_binary(Ns) ->
+    Trimmed = string:trim(Ns, leading, [$\\]),
+    Ctx#ctx{current_ns = Trimmed}.
+
+-spec qualify_ns(binary(), binary()) -> binary().
+qualify_ns(<<>>, Name) ->
+    string:trim(Name, leading, [$\\]);
+qualify_ns(_Ns, <<"\\", Rest/binary>>) ->
+    Rest;
+qualify_ns(Ns, Name) ->
+    <<Ns/binary, "\\", Name/binary>>.
+
+-spec lookup_namespaced(binary(), binary(), #{binary() => V}) -> {ok, V} | error.
+lookup_namespaced(<<"\\", Rest/binary>>, _Ns, Map) ->
+    maps:find(string:lowercase(Rest), Map);
+lookup_namespaced(Name, <<>>, Map) ->
+    maps:find(string:lowercase(Name), Map);
+lookup_namespaced(Name, Ns, Map) ->
+    Qualified = string:lowercase(<<Ns/binary, "\\", Name/binary>>),
+    case maps:find(Qualified, Map) of
+        {ok, _} = Hit -> Hit;
+        error -> maps:find(string:lowercase(Name), Map)
+    end.
 
 -spec set_current_class(ctx(), binary() | undefined) -> ctx().
 set_current_class(Ctx, ClassName) ->

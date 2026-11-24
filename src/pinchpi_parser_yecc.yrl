@@ -114,6 +114,8 @@ stmt -> t_break t_lnumber ';' : ast(break_stmt, #{level => val('$2'), line => li
 stmt -> t_continue ';' : ast(continue_stmt, #{level => 1, line => line('$1')}).
 stmt -> t_continue t_lnumber ';' : ast(continue_stmt, #{level => val('$2'), line => line('$1')}).
 stmt -> t_namespace name ';' : ast(namespace_stmt, #{name => '$2', line => line('$1')}).
+stmt -> t_namespace name block : [ast(namespace_stmt, #{name => '$2', line => line('$1')}), '$3'].
+stmt -> t_namespace block : [ast(namespace_stmt, #{name => <<>>, line => line('$1')}), '$2'].
 stmt -> t_use name_list ';' : [].
 stmt -> t_for '(' opt_expr_list ';' opt_expr_list ';' opt_expr_list ')' stmt :
     ast(for_stmt, #{init => '$3', 'cond' => '$5', step => '$7', body => '$9', line => line('$1')}).
@@ -123,6 +125,8 @@ stmt -> t_try block catch_list opt_finally :
     ast(try_stmt, #{body => '$2', catches => '$3', finally_body => '$4', line => line('$1')}).
 stmt -> t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$2'), params => '$4', return_type => '$6', body => '$7', line => line('$1')}).
+stmt -> t_function '&' t_string '(' param_list ')' opt_return_type block :
+    ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', line => line('$1')}).
 stmt -> attr_list t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', line => line('$2')}).
 stmt -> t_class t_string opt_extends opt_implements '{' class_members '}' :
@@ -318,6 +322,8 @@ primary -> t_static t_paamayim_nekudotayim t_string :
     ast(static_access, #{class => <<"static">>, member => val('$3'), line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => '$1', member => <<"class">>, line => line('$2')}).
+primary -> t_variable t_paamayim_nekudotayim t_class :
+    ast(static_access, #{class => ast(variable, #{name => val('$1'), line => line('$1')}), member => <<"class">>, line => line('$2')}).
 primary -> t_static t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => <<"static">>, member => <<"class">>, line => line('$2')}).
 primary -> t_line : ast(literal, #{value => line('$1'), kind => int, line => line('$1')}).
@@ -466,6 +472,8 @@ class_members -> class_members class_member : '$1' ++ ['$2'].
 
 class_member -> opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', line => line('$2')}).
+class_member -> opt_visibility t_function '&' t_string '(' param_list ')' opt_return_type block :
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$2')}).
 class_member -> opt_visibility t_static t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
 class_member -> t_static opt_visibility t_function t_string '(' param_list ')' opt_return_type block :

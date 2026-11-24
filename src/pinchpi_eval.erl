@@ -106,8 +106,8 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BreakStmt', level := Lvl}, Ctx) 
     {{break, Lvl}, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ContinueStmt', level := Lvl}, Ctx) ->
     {{continue, Lvl}, Ctx};
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.NamespaceStmt'}, Ctx) ->
-    {undefined, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.NamespaceStmt', name := NS}, Ctx) ->
+    {undefined, pinchpi_context:set_current_ns(Ctx, NS)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', name := Name} = Def, Ctx) ->
     {undefined, pinchpi_context:register_class(Ctx, Name, Def)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.TraitDef', name := Name} = Def, Ctx) ->
@@ -122,6 +122,12 @@ eval_node(
 ) ->
     Ctx1 = pinchpi_context:bind_ref(Ctx, TargetName, SourceName),
     {pinchpi_context:get_var(Ctx1, TargetName), Ctx1};
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target, expr := Expr},
+    Ctx
+) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    assign_target(Target, Val, Ctx1);
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ForStmt',

@@ -48,6 +48,15 @@ try_stateless([Fun | Rest], Name, Args) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"print_r">>, [Val], Ctx) ->
+    Out = pinchpi_lib_misc:format_print_r(Val, 0),
+    {ok, true, pinchpi_context:write_output(Ctx, Out)};
+dispatch_ctx(<<"print_r">>, [Val, Ret], Ctx) ->
+    Out = pinchpi_lib_misc:format_print_r(Val, 0),
+    case to_bool(Ret) of
+        true -> {ok, Out, Ctx};
+        false -> {ok, true, pinchpi_context:write_output(Ctx, Out)}
+    end;
 dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     Bin = pinchpi_lib_string:sprintf(Fmt, Args),
     {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
@@ -75,6 +84,7 @@ dispatch_ctx(_, _, _) ->
 has_builtin(Name) when is_binary(Name) ->
     lists:member(string:lowercase(Name), [
         <<"var_dump">>,
+        <<"print_r">>,
         <<"printf">>,
         <<"sprintf">>,
         <<"class_exists">>,
@@ -107,6 +117,10 @@ has_builtin(Name) when is_binary(Name) ->
         <<"gettype">>,
         <<"preg_match">>,
         <<"error_reporting">>,
+        <<"ini_set">>,
+        <<"ini_get">>,
+        <<"set_error_handler">>,
+        <<"restore_error_handler">>,
         <<"assert">>,
         <<"count">>,
         <<"in_array">>,

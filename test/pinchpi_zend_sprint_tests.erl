@@ -138,3 +138,24 @@ batch5_variadic_destructure_clone_sprintf_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"6|30|3|1:99|B|Box-5|1">>, Out).
+
+batch6_obj_class_byref_ns_assignref_builtins_test() ->
+    Code =
+        <<
+            "<?php "
+            "namespace Foo\\Bar { "
+            "  class Item { public function &getSelf() { return $this; } } "
+            "} "
+            "namespace { "
+            "  function &idRef($v) { return $v; } "
+            "  $it = new \\Foo\\Bar\\Item(); "
+            "  $arr = [10, 20]; "
+            "  $x = &$arr[1]; "
+            "  ini_set('display_errors', '1'); "
+            "  $s = print_r([1, 2], true); "
+            "  echo $it::class, '|', $x, '|', idRef(7), '|', "
+            "  (str_contains($s, 'Array') ? '1' : '0');"
+            "}"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"Foo\\Bar\\Item|20|7|1">>, Out).

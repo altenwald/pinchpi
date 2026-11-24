@@ -1,6 +1,6 @@
 -module(pinchpi_lib_misc).
 
--export([dispatch/2, var_dump/2]).
+-export([dispatch/2, var_dump/2, format_print_r/2]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"is_null">>, [V]) ->
@@ -25,6 +25,14 @@ dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binar
     {ok, preg_match(Pattern, Subject)};
 dispatch(<<"error_reporting">>, _) ->
     {ok, 32767};
+dispatch(<<"ini_set">>, _) ->
+    {ok, <<>>};
+dispatch(<<"ini_get">>, _) ->
+    {ok, <<>>};
+dispatch(<<"set_error_handler">>, _) ->
+    {ok, undefined};
+dispatch(<<"restore_error_handler">>, _) ->
+    {ok, true};
 dispatch(<<"assert">>, [Cond | _]) ->
     {ok, is_truthy(Cond)};
 dispatch(_, _) ->
@@ -135,7 +143,7 @@ format_dump(
 format_entries(Header, Pairs, Indent, Ctx) ->
     Pad = indent_pad(Indent),
     Body = [
-        [indent_pad(Indent + 2), format_key(K), <<"=>\n">>, format_dump(V, Indent + 2, Ctx)]
+        [indent_pad(Indent + 2), format_key(K, true), <<"=>\n">>, format_dump(V, Indent + 2, Ctx)]
      || {K, V} <- Pairs
     ],
     [Pad, Header, Body, Pad, <<"}\n">>].
@@ -144,11 +152,13 @@ format_entries(Header, Pairs, Indent, Ctx) ->
 indent_pad(N) ->
     binary:copy(<<" ">>, N).
 
--spec format_key(pinchpi_array:array_key()) -> iodata().
-format_key(K) when is_integer(K) ->
+-spec format_key(pinchpi_array:array_key(), boolean()) -> iodata().
+format_key(K, _Quoted) when is_integer(K) ->
     [<<"[">>, integer_to_binary(K), <<"]">>];
-format_key(K) when is_binary(K) ->
-    [<<"[\"">>, K, <<"\"]">>].
+format_key(K, true) when is_binary(K) ->
+    [<<"[\"">>, K, <<"\"]">>];
+format_key(K, false) when is_binary(K) ->
+    [<<"[">>, K, <<"]">>].
 
 -spec read_props(pinchpi_struct:struct_map() | map(), pinchpi_context:ctx()) -> map().
 read_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
@@ -158,3 +168,33 @@ read_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
     end;
 read_props(M, _Ctx) when is_map(M) ->
     M.
+
+-spec format_print_r(term(), non_neg_integer()) -> binary().
+format_print_r(Val, Indent) ->
+    iolist_to_binary(print_r_io(Val, Indent)).
+
+-spec print_r_io(term(), non_neg_integer()) -> iodata().
+print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Indent) ->
+    Pad = indent_pad(Indent),
+    InnerPad = indent_pad(Indent + 4),
+    Body = [
+        [InnerPad, format_key(K, false), <<" => ">>, print_r_io(V, Indent + 8), <<"\n">>]
+     || {K, V} <- pinchpi_array:to_list(Arr)
+    ],
+    [<<"Array\n">>, Pad, <<"(\n">>, Body, Pad, <<")\n">>];
+print_r_io(undefined, _Indent) ->
+    <<>>;
+print_r_io(true, _Indent) ->
+    <<"1">>;
+print_r_io(false, _Indent) ->
+    <<>>;
+print_r_io(V, _Indent) when is_integer(V) ->
+    integer_to_binary(V);
+print_r_io(V, _Indent) when is_float(V) ->
+    float_to_binary(V, [compact, {decimals, 12}]);
+print_r_io(V, _Indent) when is_binary(V) ->
+    V;
+print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, _Indent) ->
+    [Cls, <<" Object\n(\n)\n">>];
+print_r_io(_, _Indent) ->
+    <<>>.

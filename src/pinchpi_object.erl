@@ -126,13 +126,24 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
             erlang:error({undefined_method, ClassName, MethodName})
     end.
 
--spec static_access(binary(), binary(), pinchpi_context:ctx()) ->
-    {term(), pinchpi_context:ctx()}.
-static_access(RawClassName, <<"class">>, Ctx) ->
+-spec static_access(
+    binary() | pinchpi_struct:struct_map(),
+    binary(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+static_access(RawClassName, <<"class">>, Ctx) when is_binary(RawClassName) ->
     ClassName = resolve_class_ref(RawClassName, Ctx),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{name := CanonName}} -> {CanonName, Ctx};
         error -> {ClassName, Ctx}
+    end;
+static_access(ClassExpr, <<"class">>, Ctx) ->
+    {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
+    case Target of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} ->
+            {ClassName, Ctx1};
+        Bin when is_binary(Bin) ->
+            static_access(Bin, <<"class">>, Ctx1)
     end;
 static_access(RawEnumName, CaseName, Ctx) ->
     EnumName = resolve_class_ref(RawEnumName, Ctx),
