@@ -1,0 +1,127 @@
+-module(pinchpi_context).
+
+-export([
+    new/0,
+    destroy/1,
+    get_var/2,
+    set_var/3,
+    unset_var/2,
+    isset_var/2,
+    bind_ref/3,
+    bind_global/2,
+    push_frame/1,
+    pop_frame/1,
+    define_const/3,
+    get_const/2,
+    write_output/2,
+    get_output/1
+]).
+
+-export_type([ctx/0]).
+
+-record(ctx, {
+    heap :: pinchpi_mem:heap(),
+    frames = [#{}] :: [#{binary() => term()}],
+    constants = #{} :: #{binary() => term()},
+    output = [] :: [binary()]
+}).
+
+-opaque ctx() :: #ctx{}.
+
+-spec new() -> ctx().
+new() ->
+    #ctx{heap = pinchpi_mem:new()}.
+
+-spec destroy(ctx()) -> ok.
+destroy(#ctx{heap = Heap}) ->
+    pinchpi_mem:destroy(Heap).
+
+-spec get_var(ctx(), binary()) -> term().
+get_var(#ctx{heap = Heap, frames = [Frame | _]}, Name) ->
+    case maps:find(Name, Frame) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+            case pinchpi_mem:read(Heap, Ref) of
+                {ok, Val} -> Val;
+                error -> undefined
+            end;
+        {ok, Val} ->
+            Val;
+        error ->
+            undefined
+    end.
+
+-spec set_var(ctx(), binary(), term()) -> ctx().
+set_var(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name, Value) ->
+    case maps:find(Name, Frame) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+            ok = pinchpi_mem:write(Heap, Ref, Value),
+            Ctx;
+        _ ->
+            Ctx#ctx{frames = [Frame#{Name => Value} | Rest]}
+    end.
+
+-spec unset_var(ctx(), binary()) -> ctx().
+unset_var(#ctx{frames = [Frame | Rest]} = Ctx, Name) ->
+    Ctx#ctx{frames = [maps:remove(Name, Frame) | Rest]}.
+
+-spec isset_var(ctx(), binary()) -> boolean().
+isset_var(Ctx, Name) ->
+    get_var(Ctx, Name) =/= undefined.
+
+-spec bind_ref(ctx(), binary(), binary()) -> ctx().
+bind_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, TargetName, SourceName) ->
+    {Ref, Frame1} = ensure_ref(Heap, Frame, SourceName),
+    Ctx#ctx{frames = [Frame1#{TargetName => Ref} | Rest]}.
+
+-spec bind_global(ctx(), binary()) -> ctx().
+bind_global(#ctx{frames = [_Only]} = Ctx, _Name) ->
+    Ctx;
+bind_global(#ctx{heap = Heap, frames = [Top | Middle]} = Ctx, Name) ->
+    GlobalFrame = lists:last(Middle),
+    {Ref, NewGlobal} = ensure_ref(Heap, GlobalFrame, Name),
+    NewMiddle = replace_last(Middle, NewGlobal),
+    Ctx#ctx{frames = [Top#{Name => Ref} | NewMiddle]}.
+
+-spec push_frame(ctx()) -> ctx().
+push_frame(#ctx{frames = Frames} = Ctx) ->
+    Ctx#ctx{frames = [#{} | Frames]}.
+
+-spec pop_frame(ctx()) -> ctx().
+pop_frame(#ctx{frames = [_Top | Rest]} = Ctx) when Rest =/= [] ->
+    Ctx#ctx{frames = Rest}.
+
+-spec define_const(ctx(), binary(), term()) -> ctx().
+define_const(#ctx{constants = Consts} = Ctx, Name, Value) ->
+    Ctx#ctx{constants = Consts#{Name => Value}}.
+
+-spec get_const(ctx(), binary()) -> {ok, term()} | error.
+get_const(#ctx{constants = Consts}, Name) ->
+    maps:find(Name, Consts).
+
+-spec write_output(ctx(), binary()) -> ctx().
+write_output(#ctx{output = Out} = Ctx, Bin) when is_binary(Bin) ->
+    Ctx#ctx{output = [Bin | Out]}.
+
+-spec get_output(ctx()) -> binary().
+get_output(#ctx{output = Out}) ->
+    iolist_to_binary(lists:reverse(Out)).
+
+%% Internal helpers
+
+-spec ensure_ref(pinchpi_mem:heap(), #{binary() => term()}, binary()) ->
+    {pinchpi_struct:struct_map(), #{binary() => term()}}.
+ensure_ref(Heap, Frame, Name) ->
+    case maps:find(Name, Frame) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+            {Ref, Frame};
+        {ok, Val} ->
+            Ref = pinchpi_mem:alloc(Heap, Val),
+            {Ref, Frame#{Name => Ref}};
+        error ->
+            Ref = pinchpi_mem:alloc(Heap, undefined),
+            {Ref, Frame#{Name => Ref}}
+    end.
+
+-spec replace_last([map()], map()) -> [map()].
+replace_last([_], NewLast) -> [NewLast];
+replace_last([H | T], NewLast) -> [H | replace_last(T, NewLast)].

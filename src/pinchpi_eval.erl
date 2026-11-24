@@ -1,0 +1,371 @@
+-module(pinchpi_eval).
+
+-export([run/1, eval_ast/2]).
+
+-spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
+run(Source) when is_binary(Source) ->
+    case pinchpi_parser:parse(Source) of
+        {ok, AST} ->
+            Ctx0 = pinchpi_context:new(),
+            try
+                {Result, Ctx1} = eval_stmts(AST, Ctx0),
+                Output = pinchpi_context:get_output(Ctx1),
+                {ok, Output, unwrap_val(Result)}
+            after
+                pinchpi_context:destroy(Ctx0)
+            end;
+        {error, _} = Err ->
+            Err
+    end.
+
+-spec eval_ast([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_ast(AST, Ctx) ->
+    eval_stmts(AST, Ctx).
+
+%% Statement evaluation
+
+-spec eval_stmts([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_stmts([], Ctx) ->
+    {undefined, Ctx};
+eval_stmts([Stmt | Rest], Ctx) ->
+    case eval_node(Stmt, Ctx) of
+        {{return, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} when Rest =:= [] -> {Val, Ctx1};
+        {_Val, Ctx1} -> eval_stmts(Rest, Ctx1)
+    end.
+
+-spec eval_node(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InlineHtml', text := Text}, Ctx) ->
+    {undefined, pinchpi_context:write_output(Ctx, Text)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EchoStmt', exprs := Exprs}, Ctx) ->
+    Ctx1 = lists:foldl(
+        fun(Expr, AccCtx) ->
+            {Val, NextCtx} = eval_node(Expr, AccCtx),
+            pinchpi_context:write_output(NextCtx, to_php_string(Val))
+        end,
+        Ctx,
+        Exprs
+    ),
+    {undefined, Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Block', stmts := Stmts}, Ctx) ->
+    eval_stmts(Stmts, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := undefined}, Ctx) ->
+    {{return, undefined}, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr}, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {{return, Val}, Ctx1};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr}, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {{throw, Val}, Ctx1};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.TryStmt',
+        body := Body,
+        catches := Catches,
+        finally_body := Fin
+    },
+    Ctx
+) ->
+    {Res1, Ctx1} = eval_node(Body, Ctx),
+    {Res2, Ctx2} = handle_try_catch(Res1, Catches, Ctx1),
+    run_finally(Fin, Res2, Ctx2);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.IfStmt',
+        'cond' := Cond,
+        then_branch := Then,
+        else_branch := Else
+    },
+    Ctx
+) ->
+    {CondVal, Ctx1} = eval_node(Cond, Ctx),
+    case to_php_bool(CondVal) of
+        true -> eval_node(Then, Ctx1);
+        false when Else =/= undefined -> eval_node(Else, Ctx1);
+        false -> {undefined, Ctx1}
+    end;
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.WhileStmt', 'cond' := Cond, body := Body}, Ctx) ->
+    eval_while(Cond, Body, Ctx);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ForStmt',
+        init := Init,
+        'cond' := Cond,
+        step := Step,
+        body := Body
+    },
+    Ctx
+) ->
+    {_, Ctx1} = eval_stmts(Init, Ctx),
+    eval_for(Cond, Step, Body, Ctx1);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
+    case pinchpi_context:get_const(Ctx, Name) of
+        {ok, Val} -> {Val, Ctx};
+        error -> {Name, Ctx}
+    end;
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := null}, Ctx) ->
+    {undefined, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
+    {Val, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
+    {pinchpi_context:get_var(Ctx, Name), Ctx};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Assign',
+        var := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name},
+        expr := Expr
+    },
+    Ctx
+) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {Val, pinchpi_context:set_var(Ctx1, Name, Val)};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Ternary',
+        'cond' := Cond,
+        then_expr := Then,
+        else_expr := Else
+    },
+    Ctx
+) ->
+    {CondVal, Ctx1} = eval_node(Cond, Ctx),
+    case to_php_bool(CondVal) of
+        true -> eval_node(Then, Ctx1);
+        false -> eval_node(Else, Ctx1)
+    end;
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := '??', left := L, right := R}, Ctx
+) ->
+    {LVal, Ctx1} = eval_node(L, Ctx),
+    case LVal of
+        undefined -> eval_node(R, Ctx1);
+        _ -> {LVal, Ctx1}
+    end;
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
+    {LVal, Ctx1} = eval_node(L, Ctx),
+    {RVal, Ctx2} = eval_node(R, Ctx1),
+    {eval_binop(Op, LVal, RVal), Ctx2};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := Op, expr := Expr}, Ctx) ->
+    eval_unary(Op, Expr, Ctx).
+
+%% Loops & try/catch
+
+-spec eval_while(pinchpi_struct:struct_map(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_while(Cond, Body, Ctx) ->
+    {CondVal, Ctx1} = eval_node(Cond, Ctx),
+    case to_php_bool(CondVal) of
+        true ->
+            case eval_node(Body, Ctx1) of
+                {{return, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {_, Ctx2} -> eval_while(Cond, Body, Ctx2)
+            end;
+        false ->
+            {undefined, Ctx1}
+    end.
+
+-spec eval_for(
+    [pinchpi_struct:struct_map()],
+    [pinchpi_struct:struct_map()],
+    pinchpi_struct:struct_map(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+eval_for(Conds, Step, Body, Ctx) ->
+    {CondVal, Ctx1} = eval_for_cond(Conds, Ctx),
+    case to_php_bool(CondVal) of
+        true ->
+            case eval_node(Body, Ctx1) of
+                {{return, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {{throw, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {_, Ctx2} ->
+                    {_, Ctx3} = eval_stmts(Step, Ctx2),
+                    eval_for(Conds, Step, Body, Ctx3)
+            end;
+        false ->
+            {undefined, Ctx1}
+    end.
+
+-spec eval_for_cond([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_for_cond([], Ctx) -> {true, Ctx};
+eval_for_cond(Conds, Ctx) -> eval_stmts(Conds, Ctx).
+
+-spec handle_try_catch(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+handle_try_catch(
+    {throw, ErrVal},
+    [#{'__struct__' := 'Elixir.PinchPi.AST.CatchClause', var := VarNode, body := CatchBody} | _],
+    Ctx
+) ->
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName} = VarNode,
+    Ctx1 = pinchpi_context:set_var(Ctx, VarName, ErrVal),
+    eval_node(CatchBody, Ctx1);
+handle_try_catch(Res, _Catches, Ctx) ->
+    {Res, Ctx}.
+
+-spec run_finally(pinchpi_struct:struct_map() | undefined, term(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+run_finally(undefined, Res, Ctx) ->
+    {Res, Ctx};
+run_finally(FinBody, Res, Ctx) ->
+    {_, Ctx1} = eval_node(FinBody, Ctx),
+    {Res, Ctx1}.
+
+%% Operators & PHP coercions
+
+-spec eval_unary(atom(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_unary(Op, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) when
+    Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
+->
+    Old = to_php_num(pinchpi_context:get_var(Ctx, Name)),
+    New =
+        case Op of
+            pre_inc -> Old + 1;
+            post_inc -> Old + 1;
+            pre_dec -> Old - 1;
+            post_dec -> Old - 1
+        end,
+    Ctx1 = pinchpi_context:set_var(Ctx, Name, New),
+    Ret =
+        case Op of
+            pre_inc -> New;
+            pre_dec -> New;
+            _ -> Old
+        end,
+    {Ret, Ctx1};
+eval_unary(Op, Expr, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    Res =
+        case Op of
+            '!' -> not to_php_bool(Val);
+            '-' -> -to_php_num(Val);
+            '+' -> to_php_num(Val);
+            '~' -> bnot to_php_int(Val);
+            '@' -> Val
+        end,
+    {Res, Ctx1}.
+
+-spec eval_binop(atom(), term(), term()) -> term().
+eval_binop('+', L, R) ->
+    to_php_num(L) + to_php_num(R);
+eval_binop('-', L, R) ->
+    to_php_num(L) - to_php_num(R);
+eval_binop('*', L, R) ->
+    to_php_num(L) * to_php_num(R);
+eval_binop('/', L, R) ->
+    to_php_num(L) / to_php_num(R);
+eval_binop('%', L, R) ->
+    to_php_int(L) rem to_php_int(R);
+eval_binop('**', L, R) ->
+    trunc(math:pow(to_php_num(L), to_php_num(R)));
+eval_binop('.', L, R) ->
+    <<(to_php_string(L))/binary, (to_php_string(R))/binary>>;
+eval_binop('===', L, R) ->
+    L =:= R;
+eval_binop('!==', L, R) ->
+    L =/= R;
+eval_binop('==', L, R) ->
+    loose_eq(L, R);
+eval_binop('!=', L, R) ->
+    not loose_eq(L, R);
+eval_binop('<', L, R) ->
+    to_php_num(L) < to_php_num(R);
+eval_binop('<=', L, R) ->
+    to_php_num(L) =< to_php_num(R);
+eval_binop('>', L, R) ->
+    to_php_num(L) > to_php_num(R);
+eval_binop('>=', L, R) ->
+    to_php_num(L) >= to_php_num(R);
+eval_binop('<=>', L, R) ->
+    LN = to_php_num(L),
+    RN = to_php_num(R),
+    case {LN < RN, LN > RN} of
+        {true, _} -> -1;
+        {_, true} -> 1;
+        _ -> 0
+    end;
+eval_binop('&&', L, R) ->
+    to_php_bool(L) andalso to_php_bool(R);
+eval_binop('||', L, R) ->
+    to_php_bool(L) orelse to_php_bool(R);
+eval_binop('and', L, R) ->
+    to_php_bool(L) andalso to_php_bool(R);
+eval_binop('or', L, R) ->
+    to_php_bool(L) orelse to_php_bool(R);
+eval_binop('xor', L, R) ->
+    to_php_bool(L) xor to_php_bool(R);
+eval_binop('&', L, R) ->
+    to_php_int(L) band to_php_int(R);
+eval_binop('|', L, R) ->
+    to_php_int(L) bor to_php_int(R);
+eval_binop('^', L, R) ->
+    to_php_int(L) bxor to_php_int(R);
+eval_binop('<<', L, R) ->
+    to_php_int(L) bsl to_php_int(R);
+eval_binop('>>', L, R) ->
+    to_php_int(L) bsr to_php_int(R).
+
+-spec loose_eq(term(), term()) -> boolean().
+loose_eq(L, R) when is_number(L) andalso is_binary(R) -> L == to_php_num(R);
+loose_eq(L, R) when is_binary(L) andalso is_number(R) -> to_php_num(L) == R;
+loose_eq(L, R) -> L == R.
+
+-spec to_php_bool(term()) -> boolean().
+to_php_bool(false) -> false;
+to_php_bool(undefined) -> false;
+to_php_bool(0) -> false;
+to_php_bool(<<>>) -> false;
+to_php_bool(<<"0">>) -> false;
+to_php_bool(_) -> true.
+
+-spec to_php_int(term()) -> integer().
+to_php_int(N) when is_integer(N) -> N;
+to_php_int(F) when is_float(F) -> trunc(F);
+to_php_int(true) ->
+    1;
+to_php_int(false) ->
+    0;
+to_php_int(undefined) ->
+    0;
+to_php_int(Bin) when is_binary(Bin) ->
+    try
+        binary_to_integer(Bin)
+    catch
+        error:badarg -> 0
+    end.
+
+-spec to_php_num(term()) -> number().
+to_php_num(N) when is_number(N) -> N;
+to_php_num(Bin) when is_binary(Bin) ->
+    try
+        binary_to_integer(Bin)
+    catch
+        error:badarg ->
+            try
+                binary_to_float(Bin)
+            catch
+                error:badarg -> 0
+            end
+    end;
+to_php_num(Other) ->
+    to_php_int(Other).
+
+-spec to_php_string(term()) -> binary().
+to_php_string(Bin) when is_binary(Bin) -> Bin;
+to_php_string(N) when is_integer(N) -> integer_to_binary(N);
+to_php_string(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
+to_php_string(true) -> <<"1">>;
+to_php_string(false) -> <<>>;
+to_php_string(undefined) -> <<>>.
+
+-spec unwrap_val(term()) -> term().
+unwrap_val({return, V}) -> V;
+unwrap_val(V) -> V.
