@@ -4,6 +4,7 @@
     make_closure/2,
     make_arrow/2,
     call/3,
+    invoke_callable/3,
     eval_args/2,
     invoke_body/5
 ]).

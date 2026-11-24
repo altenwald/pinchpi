@@ -1,0 +1,87 @@
+-module(pinchpi_lib_string).
+
+-export([
+    dispatch/2,
+    explode/2,
+    implode/2
+]).
+
+-spec dispatch(binary(), [term()]) -> {ok, term()} | error.
+dispatch(<<"strlen">>, [S]) when is_binary(S) ->
+    {ok, byte_size(S)};
+dispatch(<<"strtolower">>, [S]) when is_binary(S) ->
+    {ok, string:lowercase(S)};
+dispatch(<<"strtoupper">>, [S]) when is_binary(S) ->
+    {ok, string:uppercase(S)};
+dispatch(<<"trim">>, [S]) when is_binary(S) ->
+    {ok, string:trim(S)};
+dispatch(<<"substr">>, [S, Offset]) when is_binary(S) andalso is_integer(Offset) ->
+    {ok, php_substr(S, Offset, undefined)};
+dispatch(<<"substr">>, [S, Offset, Len]) when
+    is_binary(S) andalso is_integer(Offset) andalso is_integer(Len)
+->
+    {ok, php_substr(S, Offset, Len)};
+dispatch(<<"str_contains">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, Needle =:= <<>> orelse binary:match(Hay, Needle) =/= nomatch};
+dispatch(<<"str_starts_with">>, [Hay, Prefix]) when is_binary(Hay) andalso is_binary(Prefix) ->
+    Sz = byte_size(Prefix),
+    {ok, byte_size(Hay) >= Sz andalso binary:part(Hay, 0, Sz) =:= Prefix};
+dispatch(<<"str_ends_with">>, [Hay, Suffix]) when is_binary(Hay) andalso is_binary(Suffix) ->
+    HaySz = byte_size(Hay),
+    SufSz = byte_size(Suffix),
+    {ok, HaySz >= SufSz andalso binary:part(Hay, HaySz - SufSz, SufSz) =:= Suffix};
+dispatch(<<"str_replace">>, [Search, Replace, Subject]) when
+    is_binary(Search) andalso is_binary(Replace) andalso is_binary(Subject)
+->
+    {ok, binary:replace(Subject, Search, Replace, [global])};
+dispatch(<<"explode">>, [Sep, S]) when is_binary(Sep) andalso is_binary(S) ->
+    {ok, explode(Sep, S)};
+dispatch(<<"implode">>, [Sep, Arr]) when is_binary(Sep) ->
+    {ok, implode(Sep, Arr)};
+dispatch(_, _) ->
+    error.
+
+-spec explode(binary(), binary()) -> pinchpi_array:php_array().
+explode(Sep, S) ->
+    Parts = binary:split(S, Sep, [global]),
+    lists:foldl(fun(P, Acc) -> pinchpi_array:append(Acc, P) end, pinchpi_array:new(), Parts).
+
+-spec implode(binary(), pinchpi_array:php_array()) -> binary().
+implode(Sep, Arr) ->
+    Vals = [to_bin(V) || V <- pinchpi_array:values(Arr)],
+    iolist_to_binary(lists:join(Sep, Vals)).
+
+%% Internal helpers
+
+-spec php_substr(binary(), integer(), integer() | undefined) -> binary().
+php_substr(S, Offset, Len) ->
+    Total = byte_size(S),
+    Start =
+        case Offset < 0 of
+            true -> max(0, Total + Offset);
+            false -> Offset
+        end,
+    case Start >= Total of
+        true ->
+            <<>>;
+        false ->
+            Avail = Total - Start,
+            Take = compute_len(Avail, Len),
+            binary:part(S, Start, Take)
+    end.
+
+-spec compute_len(non_neg_integer(), integer() | undefined) -> non_neg_integer().
+compute_len(Avail, undefined) ->
+    Avail;
+compute_len(Avail, Len) when Len >= 0 ->
+    min(Avail, Len);
+compute_len(Avail, Len) ->
+    max(0, Avail + Len).
+
+-spec to_bin(term()) -> binary().
+to_bin(B) when is_binary(B) -> B;
+to_bin(I) when is_integer(I) -> integer_to_binary(I);
+to_bin(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
+to_bin(true) -> <<"1">>;
+to_bin(false) -> <<>>;
+to_bin(undefined) -> <<>>.
