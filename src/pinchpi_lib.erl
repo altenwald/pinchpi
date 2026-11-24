@@ -11,7 +11,7 @@ call(Name, Args, Ctx) when is_binary(Name) ->
 -spec dispatch_chain(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_chain(Name, Args, Ctx) ->
-    case dispatch_json(Name, Args, Ctx) of
+    case dispatch_ctx(Name, Args, Ctx) of
         {ok, _, _} = Hit -> Hit;
         error -> dispatch_stateless(Name, Args, Ctx)
     end.
@@ -44,17 +44,19 @@ try_stateless([Fun | Rest], Name, Args) ->
         error -> try_stateless(Rest, Name, Args)
     end.
 
--spec dispatch_json(binary(), [term()], pinchpi_context:ctx()) ->
+-spec dispatch_ctx(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
-dispatch_json(<<"json_encode">>, [Val], Ctx) ->
+dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
+    pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"json_encode">>, [Val], Ctx) ->
     {ok, pinchpi_lib_json:encode(Val, Ctx), Ctx};
-dispatch_json(<<"json_decode">>, [Bin], Ctx) ->
+dispatch_ctx(<<"json_decode">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:decode(Bin, false, Ctx), Ctx};
-dispatch_json(<<"json_decode">>, [Bin, Assoc], Ctx) ->
+dispatch_ctx(<<"json_decode">>, [Bin, Assoc], Ctx) ->
     {ok, pinchpi_lib_json:decode(Bin, to_bool(Assoc), Ctx), Ctx};
-dispatch_json(<<"json_validate">>, [Bin], Ctx) ->
+dispatch_ctx(<<"json_validate">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:validate(Bin), Ctx};
-dispatch_json(_, _, _) ->
+dispatch_ctx(_, _, _) ->
     error.
 
 -spec to_bool(term()) -> boolean().

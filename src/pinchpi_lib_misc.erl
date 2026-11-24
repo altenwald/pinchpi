@@ -1,6 +1,6 @@
 -module(pinchpi_lib_misc).
 
--export([dispatch/2]).
+-export([dispatch/2, var_dump/2]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"is_null">>, [V]) ->
@@ -65,3 +65,82 @@ pcre_opts(<<$s, R/binary>>, Acc) -> pcre_opts(R, [dotall | Acc]);
 pcre_opts(<<$u, R/binary>>, Acc) -> pcre_opts(R, [unicode | Acc]);
 pcre_opts(<<_, R/binary>>, Acc) -> pcre_opts(R, Acc);
 pcre_opts(<<>>, Acc) -> Acc.
+
+-spec var_dump([term()], pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
+var_dump(Args, Ctx) ->
+    Out = iolist_to_binary([format_dump(Arg, 0, Ctx) || Arg <- Args]),
+    {ok, undefined, pinchpi_context:write_output(Ctx, Out)}.
+
+-spec format_dump(term(), non_neg_integer(), pinchpi_context:ctx()) -> iodata().
+format_dump(undefined, Indent, _Ctx) ->
+    [indent_pad(Indent), <<"NULL\n">>];
+format_dump(true, Indent, _Ctx) ->
+    [indent_pad(Indent), <<"bool(true)\n">>];
+format_dump(false, Indent, _Ctx) ->
+    [indent_pad(Indent), <<"bool(false)\n">>];
+format_dump(N, Indent, _Ctx) when is_integer(N) ->
+    [indent_pad(Indent), <<"int(">>, integer_to_binary(N), <<")\n">>];
+format_dump(F, Indent, _Ctx) when is_float(F) ->
+    [indent_pad(Indent), <<"float(">>, float_to_binary(F, [compact, {decimals, 12}]), <<")\n">>];
+format_dump(B, Indent, _Ctx) when is_binary(B) ->
+    [
+        indent_pad(Indent),
+        <<"string(">>,
+        integer_to_binary(byte_size(B)),
+        <<") \"">>,
+        B,
+        <<"\"\n">>
+    ];
+format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Indent, Ctx) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    Header = [<<"array(">>, integer_to_binary(length(Pairs)), <<") {\n">>],
+    format_entries(Header, Pairs, Indent, Ctx);
+format_dump(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Props, id := Id},
+    Indent,
+    Ctx
+) ->
+    PropMap = read_props(Props, Ctx),
+    Header = [
+        <<"object(">>,
+        Cls,
+        <<")#">>,
+        integer_to_binary(Id),
+        <<" (">>,
+        integer_to_binary(maps:size(PropMap)),
+        <<") {\n">>
+    ],
+    format_entries(Header, lists:sort(maps:to_list(PropMap)), Indent, Ctx).
+
+-spec format_entries(
+    iodata(),
+    [{pinchpi_array:array_key(), term()}],
+    non_neg_integer(),
+    pinchpi_context:ctx()
+) -> iodata().
+format_entries(Header, Pairs, Indent, Ctx) ->
+    Pad = indent_pad(Indent),
+    Body = [
+        [indent_pad(Indent + 2), format_key(K), <<"=>\n">>, format_dump(V, Indent + 2, Ctx)]
+     || {K, V} <- Pairs
+    ],
+    [Pad, Header, Body, Pad, <<"}\n">>].
+
+-spec indent_pad(non_neg_integer()) -> binary().
+indent_pad(N) ->
+    binary:copy(<<" ">>, N).
+
+-spec format_key(pinchpi_array:array_key()) -> iodata().
+format_key(K) when is_integer(K) ->
+    [<<"[">>, integer_to_binary(K), <<"]">>];
+format_key(K) when is_binary(K) ->
+    [<<"[\"">>, K, <<"\"]">>].
+
+-spec read_props(pinchpi_struct:struct_map() | map(), pinchpi_context:ctx()) -> map().
+read_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, M} -> M;
+        error -> #{}
+    end;
+read_props(M, _Ctx) when is_map(M) ->
+    M.

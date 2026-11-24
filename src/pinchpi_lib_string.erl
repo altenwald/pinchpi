@@ -38,6 +38,10 @@ dispatch(<<"explode">>, [Sep, S]) when is_binary(Sep) andalso is_binary(S) ->
     {ok, explode(Sep, S)};
 dispatch(<<"implode">>, [Sep, Arr]) when is_binary(Sep) ->
     {ok, implode(Sep, Arr)};
+dispatch(<<"str_repeat">>, [S, Times]) when
+    is_binary(S) andalso is_integer(Times) andalso Times >= 0
+->
+    {ok, binary:copy(S, Times)};
 dispatch(_, _) ->
     error.
 

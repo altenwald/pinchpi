@@ -40,7 +40,8 @@
 
 -spec new() -> ctx().
 new() ->
-    #ctx{heap = pinchpi_mem:new()}.
+    Ctx0 = #ctx{heap = pinchpi_mem:new()},
+    register_builtins(Ctx0).
 
 -spec destroy(ctx()) -> ok.
 destroy(#ctx{heap = Heap}) ->
@@ -170,3 +171,22 @@ ensure_ref(Heap, Frame, Name) ->
 -spec replace_last([map()], map()) -> [map()].
 replace_last([_], NewLast) -> [NewLast];
 replace_last([H | T], NewLast) -> [H | replace_last(T, NewLast)].
+
+-spec register_builtins(ctx()) -> ctx().
+register_builtins(Ctx) ->
+    StdClass = pinchpi_struct:ast(class_def, #{name => <<"stdClass">>}),
+    ExcClass = exception_class_def(),
+    Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
+    register_class(Ctx1, <<"Exception">>, ExcClass).
+
+-spec exception_class_def() -> pinchpi_struct:struct_map().
+exception_class_def() ->
+    {ok, Members} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "function __construct(public string $message = '', public int $code = 0) {} "
+            "function getMessage(): string { return $this->message; } "
+            "function getCode(): int { return $this->code; }"
+        >>
+    ),
+    pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => Members}).

@@ -162,13 +162,13 @@ unescape_double(<<>>, Acc) ->
 -spec parse_number(binary()) -> {{t_lnumber, integer()} | {t_dnumber, float()}, binary()}.
 parse_number(<<"0", Prefix, Rest/binary>>) when Prefix =:= $x; Prefix =:= $X ->
     {Digits, Rem} = take_digits(Rest, fun is_hex/1),
-    {{t_lnumber, binary_to_integer(strip_underscores(Digits), 16)}, Rem};
+    safe_base_int(Digits, 16, Rem);
 parse_number(<<"0", Prefix, Rest/binary>>) when Prefix =:= $b; Prefix =:= $B ->
     {Digits, Rem} = take_digits(Rest, fun is_bin/1),
-    {{t_lnumber, binary_to_integer(strip_underscores(Digits), 2)}, Rem};
+    safe_base_int(Digits, 2, Rem);
 parse_number(<<"0", Prefix, Rest/binary>>) when Prefix =:= $o; Prefix =:= $O ->
     {Digits, Rem} = take_digits(Rest, fun is_oct/1),
-    {{t_lnumber, binary_to_integer(strip_underscores(Digits), 8)}, Rem};
+    safe_base_int(Digits, 8, Rem);
 parse_number(<<".", Rest/binary>>) ->
     {Frac, Rem1} = take_digits(Rest, fun is_dec/1),
     {Exp, Rem2} = take_exponent(Rem1),
@@ -177,6 +177,12 @@ parse_number(<<".", Rest/binary>>) ->
 parse_number(Bin) ->
     {IntPart, Rem1} = take_digits(Bin, fun is_dec/1),
     parse_dec_or_float(strip_underscores(IntPart), Rem1).
+
+-spec safe_base_int(binary(), pos_integer(), binary()) -> {{t_lnumber, integer()}, binary()}.
+safe_base_int(<<>>, _Base, Rem) ->
+    {{t_lnumber, 0}, Rem};
+safe_base_int(Digits, Base, Rem) ->
+    {{t_lnumber, binary_to_integer(strip_underscores(Digits), Base)}, Rem}.
 
 -spec parse_dec_or_float(binary(), binary()) ->
     {{t_lnumber, integer()} | {t_dnumber, float()}, binary()}.
