@@ -89,7 +89,11 @@ invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
             invoke_body(Params, #{}, Body, EvalArgs, Ctx);
         error ->
-            erlang:error({undefined_function, Name})
+            {PosArgs, _Named} = split_args(EvalArgs),
+            case pinchpi_lib:call(Name, PosArgs, Ctx) of
+                {ok, Res, Ctx1} -> {Res, Ctx1};
+                error -> erlang:error({undefined_function, Name})
+            end
     end.
 
 -spec invoke_body(
