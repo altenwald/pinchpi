@@ -654,22 +654,15 @@ run_finally(FinBody, Res, Ctx) ->
 eval_unary(Op, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) when
     Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
 ->
-    Old = to_php_num(pinchpi_context:get_var(Ctx, Name)),
-    New =
-        case Op of
-            pre_inc -> Old + 1;
-            post_inc -> Old + 1;
-            pre_dec -> Old - 1;
-            post_dec -> Old - 1
-        end,
-    Ctx1 = pinchpi_context:set_var(Ctx, Name, New),
-    Ret =
-        case Op of
-            pre_inc -> New;
-            pre_dec -> New;
-            _ -> Old
-        end,
-    {Ret, Ctx1};
+    {New, Ret} = apply_inc_dec(Op, to_php_num(pinchpi_context:get_var(Ctx, Name))),
+    {Ret, pinchpi_context:set_var(Ctx, Name, New)};
+eval_unary(Op, Expr, Ctx) when
+    Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
+->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {New, Ret} = apply_inc_dec(Op, to_php_num(Val)),
+    {_, Ctx2} = assign_target(Expr, New, Ctx1),
+    {Ret, Ctx2};
 eval_unary(clone, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     pinchpi_object:clone_instance(Val, Ctx1);
@@ -684,6 +677,12 @@ eval_unary(Op, Expr, Ctx) ->
             '@' -> Val
         end,
     {Res, Ctx1}.
+
+-spec apply_inc_dec(atom(), number()) -> {number(), number()}.
+apply_inc_dec(pre_inc, Old) -> {Old + 1, Old + 1};
+apply_inc_dec(post_inc, Old) -> {Old + 1, Old};
+apply_inc_dec(pre_dec, Old) -> {Old - 1, Old - 1};
+apply_inc_dec(post_dec, Old) -> {Old - 1, Old}.
 
 -spec eval_binop(atom(), term(), term()) -> term().
 eval_binop('+', L, R) ->

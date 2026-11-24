@@ -35,6 +35,14 @@ dispatch(<<"str_replace">>, [Search, Replace, Subject]) when
     is_binary(Search) andalso is_binary(Replace) andalso is_binary(Subject)
 ->
     {ok, binary:replace(Subject, Search, Replace, [global])};
+dispatch(<<"str_replace">>, [Search, Replace, Subject]) when is_binary(Subject) ->
+    Searches = [to_bin(V) || V <- pinchpi_array:values(Search)],
+    Replaces =
+        case pinchpi_struct:is_struct(Replace, 'Elixir.PinchPi.Runtime.Array') of
+            true -> [to_bin(V) || V <- pinchpi_array:values(Replace)];
+            false -> lists:duplicate(length(Searches), to_bin(Replace))
+        end,
+    {ok, apply_str_replace(Searches, Replaces, Subject)};
 dispatch(<<"explode">>, [Sep, S]) when is_binary(Sep) andalso is_binary(S) ->
     {ok, explode(Sep, S)};
 dispatch(<<"implode">>, [Sep, Arr]) when is_binary(Sep) ->
@@ -125,6 +133,24 @@ to_int(B) when is_binary(B) ->
 to_float_val(F) when is_float(F) -> F;
 to_float_val(I) when is_integer(I) -> float(I);
 to_float_val(_) -> 0.0.
+
+-spec apply_str_replace([binary()], [binary()], binary()) -> binary().
+apply_str_replace([], _Replaces, Subj) ->
+    Subj;
+apply_str_replace([S | Ss], [R | Rs], Subj) ->
+    Subj1 =
+        case S of
+            <<>> -> Subj;
+            _ -> binary:replace(Subj, S, R, [global])
+        end,
+    apply_str_replace(Ss, Rs, Subj1);
+apply_str_replace([S | Ss], [], Subj) ->
+    Subj1 =
+        case S of
+            <<>> -> Subj;
+            _ -> binary:replace(Subj, S, <<>>, [global])
+        end,
+    apply_str_replace(Ss, [], Subj1).
 
 %% Internal helpers
 

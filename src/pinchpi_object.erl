@@ -48,7 +48,7 @@ get_prop(
 get_prop(_, _Prop, _Nullsafe, Ctx) ->
     {undefined, Ctx}.
 
--spec set_prop(pinchpi_struct:struct_map(), binary(), term(), pinchpi_context:ctx()) ->
+-spec set_prop(term(), binary(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 set_prop(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
@@ -58,6 +58,8 @@ set_prop(
 ) when is_map(Ref) ->
     PropMap = read_props(Ref, Ctx),
     ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
+    {Val, Ctx};
+set_prop(_, _Prop, Val, Ctx) ->
     {Val, Ctx}.
 
 -spec call_method(

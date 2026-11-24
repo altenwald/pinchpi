@@ -29,6 +29,23 @@ dispatch(<<"key">>, [Arr], Ctx) ->
             [] -> undefined
         end,
     {ok, Res, Ctx};
+dispatch(<<"array_slice">>, [Arr, Offset], Ctx) when is_integer(Offset) ->
+    {ok, array_slice(Arr, Offset, undefined), Ctx};
+dispatch(<<"array_slice">>, [Arr, Offset, Len], Ctx) when is_integer(Offset) ->
+    {ok, array_slice(Arr, Offset, Len), Ctx};
+dispatch(<<"array_unique">>, [Arr], Ctx) ->
+    {ok, array_unique(Arr), Ctx};
+dispatch(<<"array_search">>, [Needle, Arr], Ctx) ->
+    {ok, array_search(Needle, Arr, false), Ctx};
+dispatch(<<"array_search">>, [Needle, Arr, Strict], Ctx) ->
+    {ok, array_search(Needle, Arr, is_truthy(Strict)), Ctx};
+dispatch(<<"array_flip">>, [Arr], Ctx) ->
+    Res = lists:foldl(
+        fun({K, V}, Acc) -> pinchpi_array:put(Acc, V, K) end,
+        pinchpi_array:new(),
+        pinchpi_array:to_list(Arr)
+    ),
+    {ok, Res, Ctx};
 dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
@@ -63,6 +80,67 @@ dispatch(_, _, _) ->
 -spec first_or_false([term()]) -> term().
 first_or_false([V | _]) -> V;
 first_or_false([]) -> false.
+
+-spec array_slice(pinchpi_array:php_array(), integer(), integer() | undefined) ->
+    pinchpi_array:php_array().
+array_slice(Arr, Offset, Len) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    Total = length(Pairs),
+    Start =
+        case Offset < 0 of
+            true -> max(0, Total + Offset);
+            false -> min(Total, Offset)
+        end,
+    Tail = lists:nthtail(Start, Pairs),
+    Sliced =
+        case Len of
+            undefined -> Tail;
+            N when is_integer(N), N >= 0 -> lists:sublist(Tail, N);
+            N when is_integer(N), N < 0 -> lists:sublist(Tail, max(0, length(Tail) + N));
+            _ -> Tail
+        end,
+    lists:foldl(
+        fun
+            ({K, V}, Acc) when is_integer(K) -> pinchpi_array:append(Acc, V);
+            ({K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
+        end,
+        pinchpi_array:new(),
+        Sliced
+    ).
+
+-spec array_unique(pinchpi_array:php_array()) -> pinchpi_array:php_array().
+array_unique(Arr) ->
+    {_, Res} = lists:foldl(
+        fun({K, V}, {Seen, Acc}) ->
+            case sets:is_element(V, Seen) of
+                true -> {Seen, Acc};
+                false -> {sets:add_element(V, Seen), pinchpi_array:put(Acc, K, V)}
+            end
+        end,
+        {sets:new([{version, 2}]), pinchpi_array:new()},
+        pinchpi_array:to_list(Arr)
+    ),
+    Res.
+
+-spec array_search(term(), pinchpi_array:php_array(), boolean()) ->
+    pinchpi_array:array_key() | false.
+array_search(Needle, Arr, Strict) ->
+    search_pairs(Needle, pinchpi_array:to_list(Arr), Strict).
+
+-spec search_pairs(term(), [{pinchpi_array:array_key(), term()}], boolean()) ->
+    pinchpi_array:array_key() | false.
+search_pairs(_Needle, [], _Strict) ->
+    false;
+search_pairs(Needle, [{K, V} | Rest], true) ->
+    case Needle =:= V of
+        true -> K;
+        false -> search_pairs(Needle, Rest, true)
+    end;
+search_pairs(Needle, [{K, V} | Rest], false) ->
+    case Needle == V of
+        true -> K;
+        false -> search_pairs(Needle, Rest, false)
+    end.
 
 -spec php_range(term(), term(), term()) -> pinchpi_array:php_array().
 php_range(Start, End, Step) when is_integer(Start), is_integer(End), is_integer(Step), Step > 0 ->

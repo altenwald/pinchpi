@@ -215,9 +215,29 @@ replace_last([H | T], NewLast) -> [H | replace_last(T, NewLast)].
 -spec register_builtins(ctx()) -> ctx().
 register_builtins(Ctx) ->
     StdClass = pinchpi_struct:ast(class_def, #{name => <<"stdClass">>}),
+    Throwable = pinchpi_struct:ast(interface_def, #{name => <<"Throwable">>}),
     ExcClass = exception_class_def(),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
-    register_class(Ctx1, <<"Exception">>, ExcClass).
+    Ctx2 = register_class(Ctx1, <<"Throwable">>, Throwable),
+    ExcNames = [
+        <<"Exception">>,
+        <<"Error">>,
+        <<"TypeError">>,
+        <<"ValueError">>,
+        <<"ArithmeticError">>,
+        <<"DivisionByZeroError">>,
+        <<"LogicException">>,
+        <<"RuntimeException">>,
+        <<"InvalidArgumentException">>,
+        <<"OutOfBoundsException">>,
+        <<"RangeException">>,
+        <<"BadMethodCallException">>
+    ],
+    lists:foldl(
+        fun(N, Acc) -> register_class(Acc, N, ExcClass#{name := N}) end,
+        Ctx2,
+        ExcNames
+    ).
 
 -spec exception_class_def() -> pinchpi_struct:struct_map().
 exception_class_def() ->

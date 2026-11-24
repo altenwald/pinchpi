@@ -200,3 +200,20 @@ batch8_foreach_ref_static_typed_prop_func_args_ptr_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"10:30|3:y:3|10:30:10|3">>, Out).
+
+batch9_exceptions_target_inc_array_str_test() ->
+    Code =
+        <<
+            "<?php "
+            "try { throw new ValueError('bad val', 7); } "
+            "catch (ValueError $e) { echo $e->getMessage(), ':', $e->getCode(), '|'; } "
+            "$arr = [10, 20, 20, 30]; "
+            "$arr[0]++; "
+            "$u = array_values(array_unique($arr)); "
+            "$sl = array_slice($u, 1, 2); "
+            "$idx = array_search(30, $u); "
+            "$s = str_replace(['a', 'b'], ['X', 'Y'], 'abca'); "
+            "echo $arr[0], '|', count($u), '|', $sl[0], ':', $sl[1], '|', $idx, '|', $s;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"bad val:7|11|3|20:30|2|XYcX">>, Out).

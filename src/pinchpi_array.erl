@@ -106,9 +106,11 @@ keys(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', order := Order}) ->
 values(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems, order := Order}) ->
     [maps:get(K, Elems) || K <- lists:reverse(Order)].
 
--spec to_list(php_array()) -> [{array_key(), term()}].
+-spec to_list(term()) -> [{array_key(), term()}].
 to_list(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems, order := Order}) ->
-    [{K, maps:get(K, Elems)} || K <- lists:reverse(Order)].
+    [{K, maps:get(K, Elems)} || K <- lists:reverse(Order)];
+to_list(_) ->
+    [].
 
 -spec merge(php_array(), php_array()) -> php_array().
 merge(Arr1, Arr2) ->
