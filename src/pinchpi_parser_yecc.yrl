@@ -25,7 +25,7 @@ Terminals
     t_echo t_print t_return t_if t_elseif t_else t_while t_do t_for t_foreach t_as
     t_switch t_break t_continue
     t_try t_catch t_finally t_throw
-    t_declare t_global t_unset t_isset t_empty t_const t_var
+    t_declare t_global t_unset t_isset t_empty t_const t_var t_list t_clone
     t_function t_fn t_use t_match t_new t_class t_interface t_trait t_abstract t_final
     t_namespace t_extends t_implements
     t_enum t_case t_default t_array t_callable t_public t_protected t_private t_static t_readonly
@@ -65,7 +65,7 @@ Nonassoc 1300 '<' t_is_smaller_or_equal '>' t_is_greater_or_equal.
 Left 1400 t_sl t_sr.
 Left 1500 '+' '-' '.'.
 Left 1600 '*' '/' '%'.
-Right 1700 '!' '~' '@' t_throw t_cast.
+Right 1700 '!' '~' '@' t_throw t_cast t_clone.
 Nonassoc 1800 t_instanceof.
 Right 1900 t_pow.
 Left 2000 t_inc t_dec '[' '(' t_object_operator t_nullsafe_object_operator.
@@ -286,6 +286,7 @@ expr -> '~' expr : ast(unary_op, #{op => '~', expr => '$2', line => line('$1')})
 expr -> '-' expr : ast(unary_op, #{op => '-', expr => '$2', line => line('$1')}).
 expr -> '+' expr : ast(unary_op, #{op => '+', expr => '$2', line => line('$1')}).
 expr -> '@' expr : ast(unary_op, #{op => '@', expr => '$2', line => line('$1')}).
+expr -> t_clone expr : ast(unary_op, #{op => clone, expr => '$2', line => line('$1')}).
 expr -> t_inc expr : ast(unary_op, #{op => pre_inc, expr => '$2', line => line('$1')}).
 expr -> t_dec expr : ast(unary_op, #{op => pre_dec, expr => '$2', line => line('$1')}).
 expr -> expr t_inc : ast(unary_op, #{op => post_inc, expr => '$1', line => line('$2')}).
@@ -307,6 +308,8 @@ primary -> name : ident_or_const('$1', 1).
 primary -> name '(' arg_list ')' : ast(call, #{name => '$1', args => '$3', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_string '(' arg_list ')' :
     ast(static_call, #{class => '$1', method => val('$3'), args => '$5', line => line('$2')}).
+primary -> t_variable t_paamayim_nekudotayim t_string '(' arg_list ')' :
+    ast(static_call, #{class => ast(variable, #{name => val('$1'), line => line('$1')}), method => val('$3'), args => '$5', line => line('$2')}).
 primary -> t_static t_paamayim_nekudotayim t_string '(' arg_list ')' :
     ast(static_call, #{class => <<"static">>, method => val('$3'), args => '$5', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_string :
@@ -331,6 +334,7 @@ primary -> t_empty '(' expr ')' :
     ast(empty_expr, #{expr => '$3', line => line('$1')}).
 primary -> '[' array_items ']' : ast(array_lit, #{items => '$2', line => line('$1')}).
 primary -> t_array '(' array_items ')' : ast(array_lit, #{items => '$3', line => line('$1')}).
+primary -> t_list '(' array_items ')' : ast(array_lit, #{items => '$3', line => line('$1')}).
 primary -> t_new name : ast(new_expr, #{class => '$2', args => [], line => line('$1')}).
 primary -> t_new name '(' arg_list ')' : ast(new_expr, #{class => '$2', args => '$4', line => line('$1')}).
 primary -> t_match '(' expr ')' '{' match_arms '}' :
@@ -377,6 +381,15 @@ param_list -> param_nonempty ',' : '$1'.
 param_nonempty -> param : ['$1'].
 param_nonempty -> param_nonempty ',' param : '$1' ++ ['$3'].
 
+param -> opt_visibility opt_readonly opt_type t_ellipsis t_variable :
+    ast(param, #{
+        name => val('$5'),
+        type => '$3',
+        variadic => true,
+        visibility => '$1',
+        readonly => '$2',
+        line => line('$5')
+    }).
 param -> opt_visibility opt_readonly opt_type '&' t_variable opt_default :
     ast(param, #{
         name => val('$5'),

@@ -527,7 +527,47 @@ assign_target(
                 {pinchpi_array:put(Arr0, Key, Val), CtxK}
         end,
     {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
-    {Val, Ctx3}.
+    {Val, Ctx3};
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items},
+    Val,
+    Ctx
+) ->
+    {_, Ctx1} = destructure_items(Items, 0, Val, Ctx),
+    {Val, Ctx1}.
+
+-spec destructure_items(
+    [pinchpi_struct:struct_map()],
+    integer(),
+    term(),
+    pinchpi_context:ctx()
+) -> {integer(), pinchpi_context:ctx()}.
+destructure_items([], Idx, _Arr, Ctx) ->
+    {Idx, Ctx};
+destructure_items(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', key := KeyNode, value := Target} | Rest],
+    Idx,
+    Arr,
+    Ctx
+) when
+    KeyNode =/= undefined
+->
+    {Key, Ctx1} = eval_node(KeyNode, Ctx),
+    ItemVal = get_array_elem(Arr, Key),
+    {_, Ctx2} = assign_target(Target, ItemVal, Ctx1),
+    destructure_items(Rest, Idx, Arr, Ctx2);
+destructure_items(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := Target} | Rest], Idx, Arr, Ctx
+) ->
+    ItemVal = get_array_elem(Arr, Idx),
+    {_, Ctx1} = assign_target(Target, ItemVal, Ctx),
+    destructure_items(Rest, Idx + 1, Arr, Ctx1).
+
+-spec get_array_elem(term(), term()) -> term().
+get_array_elem(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key) ->
+    pinchpi_array:get(Arr, Key);
+get_array_elem(_, _) ->
+    undefined.
 
 -spec eval_or_empty_array(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
@@ -592,6 +632,9 @@ eval_unary(Op, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, C
             _ -> Old
         end,
     {Ret, Ctx1};
+eval_unary(clone, Expr, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    pinchpi_object:clone_instance(Val, Ctx1);
 eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =

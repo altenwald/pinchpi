@@ -1,6 +1,6 @@
 -module(pinchpi_lib).
 
--export([call/3]).
+-export([call/3, has_builtin/1]).
 
 -spec call(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -48,6 +48,14 @@ try_stateless([Fun | Rest], Name, Args) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
+    Bin = pinchpi_lib_string:sprintf(Fmt, Args),
+    {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
+dispatch_ctx(<<"class_exists">>, [Name | _], Ctx) when is_binary(Name) ->
+    {ok, pinchpi_context:get_class(Ctx, Name) =/= error, Ctx};
+dispatch_ctx(<<"function_exists">>, [Name], Ctx) when is_binary(Name) ->
+    Exists = pinchpi_context:get_func(Ctx, Name) =/= error orelse has_builtin(Name),
+    {ok, Exists, Ctx};
 dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
@@ -62,6 +70,67 @@ dispatch_ctx(<<"json_validate">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:validate(Bin), Ctx};
 dispatch_ctx(_, _, _) ->
     error.
+
+-spec has_builtin(binary()) -> boolean().
+has_builtin(Name) when is_binary(Name) ->
+    lists:member(string:lowercase(Name), [
+        <<"var_dump">>,
+        <<"printf">>,
+        <<"sprintf">>,
+        <<"class_exists">>,
+        <<"function_exists">>,
+        <<"define">>,
+        <<"defined">>,
+        <<"json_encode">>,
+        <<"json_decode">>,
+        <<"json_validate">>,
+        <<"strlen">>,
+        <<"strtolower">>,
+        <<"strtoupper">>,
+        <<"trim">>,
+        <<"substr">>,
+        <<"str_contains">>,
+        <<"str_starts_with">>,
+        <<"str_ends_with">>,
+        <<"str_replace">>,
+        <<"explode">>,
+        <<"implode">>,
+        <<"str_repeat">>,
+        <<"is_null">>,
+        <<"is_bool">>,
+        <<"is_int">>,
+        <<"is_float">>,
+        <<"is_string">>,
+        <<"is_array">>,
+        <<"is_object">>,
+        <<"get_class">>,
+        <<"gettype">>,
+        <<"preg_match">>,
+        <<"error_reporting">>,
+        <<"assert">>,
+        <<"count">>,
+        <<"in_array">>,
+        <<"array_key_exists">>,
+        <<"array_keys">>,
+        <<"array_values">>,
+        <<"array_merge">>,
+        <<"array_push">>,
+        <<"array_pop">>,
+        <<"array_shift">>,
+        <<"array_reverse">>,
+        <<"array_map">>,
+        <<"array_filter">>,
+        <<"sort">>,
+        <<"abs">>,
+        <<"min">>,
+        <<"max">>,
+        <<"round">>,
+        <<"floor">>,
+        <<"ceil">>,
+        <<"pow">>,
+        <<"sqrt">>,
+        <<"intdiv">>
+    ]).
 
 -spec to_bool(term()) -> boolean().
 to_bool(false) -> false;

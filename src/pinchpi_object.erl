@@ -6,6 +6,7 @@
     set_prop/4,
     call_method/5,
     call_static/4,
+    clone_instance/2,
     static_access/3,
     instance_of/3
 ]).
@@ -72,11 +73,39 @@ call_method(
 ) ->
     invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx).
 
--spec call_static(binary(), binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
-    {term(), pinchpi_context:ctx()}.
-call_static(RawClassName, MethodName, ArgNodes, Ctx) ->
-    ClassName = resolve_class_ref(RawClassName, Ctx),
-    invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx).
+-spec clone_instance(term(), pinchpi_context:ctx()) ->
+    {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+clone_instance(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Props},
+    Ctx
+) ->
+    PropMap = read_props(Props, Ctx),
+    Ref = pinchpi_context:alloc_heap(Ctx, PropMap),
+    Obj = pinchpi_struct:runtime(object, #{
+        class => ClassName,
+        properties => Ref,
+        id => maps:get(id, Ref)
+    }),
+    {Obj, Ctx}.
+
+-spec call_static(
+    binary() | pinchpi_struct:struct_map(),
+    binary(),
+    [pinchpi_struct:struct_map()],
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) ->
+    ClassName = resolve_class_ref(RawClassRef, Ctx),
+    invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx);
+call_static(ClassExpr, MethodName, ArgNodes, Ctx) ->
+    {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
+    case Target of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} ->
+            invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx1);
+        Bin when is_binary(Bin) ->
+            ClassName = resolve_class_ref(Bin, Ctx1),
+            invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx1)
+    end.
 
 -spec invoke_in_class(
     binary(),

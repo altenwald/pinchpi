@@ -182,6 +182,14 @@ split_args(EvalArgs) ->
 bind_param_list([], _Pos, _Named, Ctx) ->
     Ctx;
 bind_param_list(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.Param', name := Name, variadic := true} | Rest],
+    Pos,
+    Named,
+    Ctx
+) ->
+    Arr = lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Pos),
+    bind_param_list(Rest, [], Named, pinchpi_context:set_var(Ctx, Name, Arr));
+bind_param_list(
     [#{'__struct__' := 'Elixir.PinchPi.AST.Param', name := Name, default := Default} | Rest],
     Pos,
     Named,

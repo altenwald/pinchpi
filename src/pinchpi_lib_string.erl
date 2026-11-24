@@ -3,7 +3,8 @@
 -export([
     dispatch/2,
     explode/2,
-    implode/2
+    implode/2,
+    sprintf/2
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
@@ -42,6 +43,8 @@ dispatch(<<"str_repeat">>, [S, Times]) when
     is_binary(S) andalso is_integer(Times) andalso Times >= 0
 ->
     {ok, binary:copy(S, Times)};
+dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->
+    {ok, sprintf(Fmt, Args)};
 dispatch(_, _) ->
     error.
 
@@ -54,6 +57,68 @@ explode(Sep, S) ->
 implode(Sep, Arr) ->
     Vals = [to_bin(V) || V <- pinchpi_array:values(Arr)],
     iolist_to_binary(lists:join(Sep, Vals)).
+
+-spec sprintf(binary(), [term()]) -> binary().
+sprintf(Fmt, Args) ->
+    sprintf_loop(Fmt, Args, <<>>).
+
+-spec sprintf_loop(binary(), [term()], binary()) -> binary().
+sprintf_loop(<<>>, _Args, Acc) ->
+    Acc;
+sprintf_loop(<<$%, $%, Rest/binary>>, Args, Acc) ->
+    sprintf_loop(Rest, Args, <<Acc/binary, $%>>);
+sprintf_loop(<<$%, Rest/binary>>, [Arg | Args], Acc) ->
+    {Formatted, Rest1} = format_spec(Rest, Arg),
+    sprintf_loop(Rest1, Args, <<Acc/binary, Formatted/binary>>);
+sprintf_loop(<<C, Rest/binary>>, Args, Acc) ->
+    sprintf_loop(Rest, Args, <<Acc/binary, C>>).
+
+-spec format_spec(binary(), term()) -> {binary(), binary()}.
+format_spec(<<$s, Rest/binary>>, Arg) ->
+    {to_bin(Arg), Rest};
+format_spec(<<$d, Rest/binary>>, Arg) ->
+    {integer_to_binary(to_int(Arg)), Rest};
+format_spec(<<$i, Rest/binary>>, Arg) ->
+    {integer_to_binary(to_int(Arg)), Rest};
+format_spec(<<$f, Rest/binary>>, Arg) ->
+    {iolist_to_binary(io_lib:format("~.6f", [to_float_val(Arg)])), Rest};
+format_spec(<<$., D, $f, Rest/binary>>, Arg) when D >= $0 andalso D =< $9 ->
+    Prec = D - $0,
+    {float_to_binary(to_float_val(Arg), [{decimals, Prec}]), Rest};
+format_spec(<<$x, Rest/binary>>, Arg) ->
+    {string:lowercase(integer_to_binary(to_int(Arg), 16)), Rest};
+format_spec(<<$X, Rest/binary>>, Arg) ->
+    {integer_to_binary(to_int(Arg), 16), Rest};
+format_spec(<<$o, Rest/binary>>, Arg) ->
+    {integer_to_binary(to_int(Arg), 8), Rest};
+format_spec(<<$b, Rest/binary>>, Arg) ->
+    {integer_to_binary(to_int(Arg), 2), Rest};
+format_spec(<<$c, Rest/binary>>, Arg) ->
+    {<<(to_int(Arg) band 255)>>, Rest};
+format_spec(<<C, Rest/binary>>, Arg) ->
+    {<<(to_bin(Arg))/binary, C>>, Rest};
+format_spec(<<>>, _Arg) ->
+    {<<>>, <<>>}.
+
+-spec to_int(term()) -> integer().
+to_int(I) when is_integer(I) -> I;
+to_int(F) when is_float(F) -> trunc(F);
+to_int(true) ->
+    1;
+to_int(false) ->
+    0;
+to_int(undefined) ->
+    0;
+to_int(B) when is_binary(B) ->
+    case string:to_integer(B) of
+        {I, _} when is_integer(I) -> I;
+        _ -> 0
+    end.
+
+-spec to_float_val(term()) -> float().
+to_float_val(F) when is_float(F) -> F;
+to_float_val(I) when is_integer(I) -> float(I);
+to_float_val(_) -> 0.0.
 
 %% Internal helpers
 

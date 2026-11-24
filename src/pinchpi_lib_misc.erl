@@ -17,6 +17,8 @@ dispatch(<<"is_array">>, [V]) ->
     {ok, pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Array')};
 dispatch(<<"is_object">>, [V]) ->
     {ok, pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Object')};
+dispatch(<<"get_class">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}]) ->
+    {ok, Cls};
 dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
 dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binary(Subject) ->

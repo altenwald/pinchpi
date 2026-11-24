@@ -118,3 +118,23 @@ batch4_self_static_union_magic_str_offset_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"yo|Base:Sub|b|9|1">>, Out).
+
+batch5_variadic_destructure_clone_sprintf_test() ->
+    Code =
+        <<
+            "<?php "
+            "function sum(int ...$nums): int { "
+            "  $t = 0; foreach ($nums as $n) { $t += $n; } return $t; "
+            "} "
+            "[$a, $b] = [10, 20]; "
+            "list($x, $y) = [1, 2]; "
+            "class Box { public int $v = 1; public static function tag(): string { return 'B'; } } "
+            "$b1 = new Box(); "
+            "$b2 = clone $b1; "
+            "$b2->v = 99; "
+            "echo sum(1, 2, 3), '|', $a + $b, '|', $x + $y, '|', $b1->v, ':', $b2->v, '|', "
+            "$b1::tag(), '|', sprintf('%s-%d', get_class($b1), 5), '|', "
+            "(class_exists('Box') && function_exists('sum') ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"6|30|3|1:99|B|Box-5|1">>, Out).
