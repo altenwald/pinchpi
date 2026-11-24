@@ -6,6 +6,10 @@
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch(<<"count">>, [Arr], Ctx) ->
     {ok, pinchpi_array:size(Arr), Ctx};
+dispatch(<<"range">>, [Start, End], Ctx) ->
+    {ok, php_range(Start, End, 1), Ctx};
+dispatch(<<"range">>, [Start, End, Step], Ctx) ->
+    {ok, php_range(Start, End, Step), Ctx};
 dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
@@ -36,6 +40,24 @@ dispatch(_, _, _) ->
     error.
 
 %% Internal helpers
+
+-spec php_range(term(), term(), term()) -> pinchpi_array:php_array().
+php_range(Start, End, Step) when is_integer(Start), is_integer(End), is_integer(Step), Step > 0 ->
+    Vals =
+        case Start =< End of
+            true -> lists:seq(Start, End, Step);
+            false -> lists:seq(Start, End, -Step)
+        end,
+    from_values(Vals);
+php_range(<<S, _/binary>>, <<E, _/binary>>, Step) when is_integer(Step), Step > 0 ->
+    Vals =
+        case S =< E of
+            true -> [<<C>> || C <- lists:seq(S, E, Step)];
+            false -> [<<C>> || C <- lists:seq(S, E, -Step)]
+        end,
+    from_values(Vals);
+php_range(_, _, _) ->
+    pinchpi_array:new().
 
 -spec fold_arr(
     term(),

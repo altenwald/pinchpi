@@ -65,6 +65,39 @@ dispatch_ctx(<<"class_exists">>, [Name | _], Ctx) when is_binary(Name) ->
 dispatch_ctx(<<"function_exists">>, [Name], Ctx) when is_binary(Name) ->
     Exists = pinchpi_context:get_func(Ctx, Name) =/= error orelse has_builtin(Name),
     {ok, Exists, Ctx};
+dispatch_ctx(<<"interface_exists">>, [Name | _], Ctx) when is_binary(Name) ->
+    Exists =
+        case pinchpi_context:get_class(Ctx, Name) of
+            {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'}} -> true;
+            _ -> false
+        end,
+    {ok, Exists, Ctx};
+dispatch_ctx(<<"trait_exists">>, [Name | _], Ctx) when is_binary(Name) ->
+    Exists =
+        case pinchpi_context:get_class(Ctx, Name) of
+            {ok, #{'__struct__' := 'Elixir.PinchPi.AST.TraitDef'}} -> true;
+            _ -> false
+        end,
+    {ok, Exists, Ctx};
+dispatch_ctx(<<"get_parent_class">>, [Arg], Ctx) ->
+    {ok, parent_class_of(Arg, Ctx), Ctx};
+dispatch_ctx(<<"call_user_func">>, [Fn | Args], Ctx) ->
+    invoke_user_func(Fn, Args, Ctx);
+dispatch_ctx(<<"call_user_func_array">>, [Fn, Arr], Ctx) ->
+    invoke_user_func(Fn, pinchpi_array:values(Arr), Ctx);
+dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
+    case pinchpi_parser:parse(<<"<?php ", Code/binary>>) of
+        {ok, AST} ->
+            {Res, Ctx1} = pinchpi_eval:eval_ast(AST, Ctx),
+            Val =
+                case Res of
+                    {return, V} -> V;
+                    _ -> undefined
+                end,
+            {ok, Val, Ctx1};
+        {error, _} ->
+            {ok, false, Ctx}
+    end;
 dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
@@ -88,7 +121,13 @@ has_builtin(Name) when is_binary(Name) ->
         <<"printf">>,
         <<"sprintf">>,
         <<"class_exists">>,
+        <<"interface_exists">>,
+        <<"trait_exists">>,
+        <<"get_parent_class">>,
         <<"function_exists">>,
+        <<"call_user_func">>,
+        <<"call_user_func_array">>,
+        <<"eval">>,
         <<"define">>,
         <<"defined">>,
         <<"json_encode">>,
@@ -106,6 +145,9 @@ has_builtin(Name) when is_binary(Name) ->
         <<"explode">>,
         <<"implode">>,
         <<"str_repeat">>,
+        <<"chr">>,
+        <<"ord">>,
+        <<"range">>,
         <<"is_null">>,
         <<"is_bool">>,
         <<"is_int">>,
@@ -121,6 +163,7 @@ has_builtin(Name) when is_binary(Name) ->
         <<"ini_get">>,
         <<"set_error_handler">>,
         <<"restore_error_handler">>,
+        <<"gc_collect_cycles">>,
         <<"assert">>,
         <<"count">>,
         <<"in_array">>,
@@ -145,6 +188,23 @@ has_builtin(Name) when is_binary(Name) ->
         <<"sqrt">>,
         <<"intdiv">>
     ]).
+
+-spec invoke_user_func(term(), [term()], pinchpi_context:ctx()) ->
+    {ok, term(), pinchpi_context:ctx()}.
+invoke_user_func(Fn, Args, Ctx) ->
+    {Res, Ctx1} = pinchpi_func:invoke_callable(Fn, [{undefined, A} || A <- Args], Ctx),
+    {ok, Res, Ctx1}.
+
+-spec parent_class_of(term(), pinchpi_context:ctx()) -> binary() | false.
+parent_class_of(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Ctx) ->
+    parent_class_of(Cls, Ctx);
+parent_class_of(Cls, Ctx) when is_binary(Cls) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{extends := Ext}} when is_binary(Ext) -> Ext;
+        _ -> false
+    end;
+parent_class_of(_, _) ->
+    false.
 
 -spec to_bool(term()) -> boolean().
 to_bool(false) -> false;

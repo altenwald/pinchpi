@@ -44,7 +44,9 @@ get_prop(
     Ctx
 ) ->
     PropMap = read_props(Props, Ctx),
-    {maps:get(Prop, PropMap, undefined), Ctx}.
+    {maps:get(Prop, PropMap, undefined), Ctx};
+get_prop(_, _Prop, _Nullsafe, Ctx) ->
+    {undefined, Ctx}.
 
 -spec set_prop(pinchpi_struct:struct_map(), binary(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

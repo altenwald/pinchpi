@@ -159,3 +159,27 @@ batch6_obj_class_byref_ns_assignref_builtins_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"Foo\\Bar\\Item|20|7|1">>, Out).
+
+batch7_nullable_types_call_user_func_range_eval_test() ->
+    Code =
+        <<
+            "<?php "
+            "interface Marker {} "
+            "class ParentC implements Marker {} "
+            "class ChildC extends ParentC {} "
+            "function maybeInt(?int $v): ?int { return $v; } "
+            "function add2(int $a, int $b): int { return $a + $b; } "
+            "$c = new ChildC(); "
+            "$r = range(1, 4); "
+            "eval('$ev = 42;'); "
+            "echo (maybeInt(null) === null ? 'N' : 'X'), '|', "
+            "call_user_func('add2', 3, 4), '|', "
+            "call_user_func_array('add2', [10, 5]), '|', "
+            "count($r), ':', $r[3], '|', "
+            "chr(65), ord('B'), '|', "
+            "get_parent_class($c), '|', "
+            "(interface_exists('Marker') ? '1' : '0'), '|', "
+            "gc_collect_cycles(), '|', $ev;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"N|7|15|4:4|A66|ParentC|1|0|42">>, Out).

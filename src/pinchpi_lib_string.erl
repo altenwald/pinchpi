@@ -45,6 +45,12 @@ dispatch(<<"str_repeat">>, [S, Times]) when
     {ok, binary:copy(S, Times)};
 dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->
     {ok, sprintf(Fmt, Args)};
+dispatch(<<"chr">>, [Code]) when is_integer(Code) ->
+    {ok, <<(Code band 255)>>};
+dispatch(<<"ord">>, [<<C, _/binary>>]) ->
+    {ok, C};
+dispatch(<<"ord">>, [<<>>]) ->
+    {ok, 0};
 dispatch(_, _) ->
     error.
 

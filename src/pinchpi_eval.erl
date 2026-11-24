@@ -740,7 +740,9 @@ to_php_int(Bin) when is_binary(Bin) ->
         binary_to_integer(Bin)
     catch
         error:badarg -> 0
-    end.
+    end;
+to_php_int(_) ->
+    0.
 
 -spec to_php_num(term()) -> number().
 to_php_num(N) when is_number(N) -> N;
@@ -764,7 +766,9 @@ to_php_string(N) when is_integer(N) -> integer_to_binary(N);
 to_php_string(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
 to_php_string(true) -> <<"1">>;
 to_php_string(false) -> <<>>;
-to_php_string(undefined) -> <<>>.
+to_php_string(undefined) -> <<>>;
+to_php_string(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"Array">>;
+to_php_string(_) -> <<>>.
 
 -spec unwrap_val(term()) -> term().
 unwrap_val({return, V}) -> V;

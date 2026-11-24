@@ -33,6 +33,8 @@ dispatch(<<"set_error_handler">>, _) ->
     {ok, undefined};
 dispatch(<<"restore_error_handler">>, _) ->
     {ok, true};
+dispatch(<<"gc_collect_cycles">>, _) ->
+    {ok, 0};
 dispatch(<<"assert">>, [Cond | _]) ->
     {ok, is_truthy(Cond)};
 dispatch(_, _) ->
