@@ -6,7 +6,7 @@ To choose the right foundation for `pinchpi_mem` and `pinchpi_context`, we bench
 
 1. **`pdict`** — Process dictionary (`erlang:put/2`, `erlang:get/1`).
 2. **`ets`** — Private ETS table (`ets:new(..., [set, private])`).
-3. **`luerl_map`** — Purely functional Erlang map threaded through the evaluator state (Luerl style).
+3. **`map`** — Purely functional Erlang map threaded through the evaluator state (Luerl style).
 
 ---
 
@@ -26,7 +26,7 @@ Each strategy was executed in an isolated spawned process across combinations of
 
 ## Results Summary (OTP 29)
 
-| Count | Depth / Value | `pdict` (W / R / M ms) | `ets` (W / R / M ms) | `luerl_map` (W / R / M ms) |
+| Count | Depth / Value | `pdict` (W / R / M ms) | `ets` (W / R / M ms) | `map` (W / R / M ms) |
 | :--- | :--- | ---: | ---: | ---: |
 | **500** | `flat` / `100B` | 0.17 / 0.01 / 0.01 | 0.23 / 0.08 / 0.11 | 0.18 / 0.02 / 0.14 |
 | **500** | `deep` / `1MB` (cap) | 88.58 / 0.01 / 16.88 | 28.97 / 0.36 / 4.24 | 25.24 / 0.05 / 5.28 |
@@ -45,7 +45,7 @@ Each strategy was executed in an isolated spawned process across combinations of
 
 - **Small scopes (< 500 keys):** All three strategies complete in under 0.3 ms. A plain Erlang map is effortless to pass, snapshot, and discard on function return.
 - **Large / deep writes (50k–5M keys):**
-  - `luerl_map` degrades sharply (`36–68 s` at 5M) because every insertion allocates new HAMT nodes and triggers repeated full-heap GC sweeps.
+  - `map` degrades sharply (`36–68 s` at 5M) because every insertion allocates new HAMT nodes and triggers repeated full-heap GC sweeps.
   - `pdict` avoids term-copying on reads (`0.18–0.72 ms` for 50k reads at 5M), but still pays significant GC overhead on bulk composite-key writes (`17–19 s`) and couples state to the calling process.
   - `ets` (`private`) maintains steady write throughput (`3.6–5.2 s` at 5M) with **zero process GC pressure**, and frees all memory deterministically via `ets:delete/1`. Its trade-off is term copying on `ets:lookup/2`.
 
@@ -53,7 +53,7 @@ Each strategy was executed in an isolated spawned process across combinations of
 
 ## Hybrid Design Decision
 
-PinchPi combines the strengths of both `luerl_map` and `ets`:
+PinchPi combines the strengths of both `map` and `ets`:
 
 1. **Local Call Frames (`map`):** Function/method local variables (typically a handful of bindings) live in a lightweight Erlang map inside the execution context. Creating and unwinding stack frames is O(1) with no cleanup needed.
 2. **Mutable Heap (`private` ETS):** References (`MemRef`), object instances (`Object`), global/static storage, and large arrays live in a per-context `private` ETS table. This gives PHP-style in-place mutability without GC pauses or process-dictionary leaks, and tears down cleanly when the context finishes.

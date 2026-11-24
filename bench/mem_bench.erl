@@ -8,7 +8,7 @@
 
 main(_Args) ->
     io:format("PinchPi Memory Benchmark (OTP ~s)~n", [erlang:system_info(otp_release)]),
-    io:format("Strategies: pdict | ets | luerl_map~n~n", []),
+    io:format("Strategies: pdict | ets | map~n~n", []),
     Scenarios = [
         {500, flat, small_100b},
         {500, arrays, small_100b},
@@ -34,7 +34,7 @@ main(_Args) ->
     lists:foreach(fun run_scenario/1, Scenarios).
 
 run_scenario({N, Depth, ValKind}) ->
-    Strategies = [pdict, ets, luerl_map],
+    Strategies = [pdict, ets, map],
     lists:foreach(
         fun(Strategy) ->
             {WriteMs, ReadMs, MutMs, MemBytes} = run_isolated(Strategy, N, Depth, ValKind),
@@ -128,7 +128,7 @@ populate(ets, N, Depth, ValKind, Small, Med, Large, Stride) ->
     T = ets:new(pinchpi_bench, [set, private]),
     populate_ets(1, N, Depth, ValKind, Small, Med, Large, Stride, T),
     T;
-populate(luerl_map, N, Depth, ValKind, Small, Med, Large, Stride) ->
+populate(map, N, Depth, ValKind, Small, Med, Large, Stride) ->
     populate_map(1, N, Depth, ValKind, Small, Med, Large, Stride, #{}).
 
 populate_pdict(I, N, _D, _VK, _S, _M, _L, _St) when I > N ->
@@ -157,7 +157,7 @@ read_sample(pdict, Handle, N, Depth, Stride) ->
 read_sample(ets, T, N, Depth, Stride) ->
     read_ets(1, N, Depth, Stride, T),
     T;
-read_sample(luerl_map, Map, N, Depth, Stride) ->
+read_sample(map, Map, N, Depth, Stride) ->
     read_map(1, N, Depth, Stride, Map),
     Map.
 
@@ -187,7 +187,7 @@ mutate_sample(pdict, Handle, N, Depth, Stride, Val) ->
 mutate_sample(ets, T, N, Depth, Stride, Val) ->
     mut_ets(1, N, Depth, Stride, T, Val),
     T;
-mutate_sample(luerl_map, Map, N, Depth, Stride, Val) ->
+mutate_sample(map, Map, N, Depth, Stride, Val) ->
     mut_map(1, N, Depth, Stride, Map, Val).
 
 mut_pdict(I, N, _D, _St, _Val) when I > N ->
@@ -223,5 +223,5 @@ cleanup(ets, T) ->
 cleanup(pdict, _) ->
     erase(),
     ok;
-cleanup(luerl_map, _) ->
+cleanup(map, _) ->
     ok.
