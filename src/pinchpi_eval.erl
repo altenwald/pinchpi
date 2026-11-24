@@ -172,12 +172,29 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr'} = ClosureNode, Ctx
     {pinchpi_func:make_closure(ClosureNode, Ctx), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn'} = ArrowNode, Ctx) ->
     {pinchpi_func:make_arrow(ArrowNode, Ctx), Ctx};
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := first_class_callable},
+    Ctx
+) ->
+    {make_fcc(fun(Args) -> pinchpi_struct:ast(call, #{name => Name, args => Args}) end, #{}), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args}, Ctx) ->
     pinchpi_func:call(Name, Args, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name} = ClassDef, Ctx) ->
     {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := Name} = EnumDef, Ctx) ->
     {undefined, pinchpi_context:register_class(Ctx, Name, EnumDef)};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.NewExpr',
+        class := #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef'} = Def,
+        args := Args
+    },
+    Ctx
+) ->
+    AnonName =
+        <<"class@anonymous_", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
+    Ctx1 = pinchpi_context:register_class(Ctx, AnonName, Def#{name := AnonName}),
+    pinchpi_object:new_instance(AnonName, Args, Ctx1);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.NewExpr', class := ClassName, args := Args}, Ctx) ->
     pinchpi_object:new_instance(ClassName, Args, Ctx);
 eval_node(
@@ -191,6 +208,24 @@ eval_node(
 ) ->
     {Obj, Ctx1} = eval_node(Target, Ctx),
     pinchpi_object:get_prop(Obj, Prop, NS, Ctx1);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
+        target := Target,
+        method := Method,
+        args := first_class_callable
+    },
+    Ctx
+) ->
+    {Obj, Ctx1} = eval_node(Target, Ctx),
+    TargetVar = pinchpi_struct:ast(variable, #{name => <<"__fcc_obj">>}),
+    Closure = make_fcc(
+        fun(Args) ->
+            pinchpi_struct:ast(method_call, #{target => TargetVar, method => Method, args => Args})
+        end,
+        #{<<"__fcc_obj">> => Obj}
+    ),
+    {Closure, Ctx1};
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
@@ -220,6 +255,22 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterpString', parts := Parts}, 
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.MatchExpr', subject := Subj, arms := Arms}, Ctx) ->
     {SubjVal, Ctx1} = eval_node(Subj, Ctx),
     eval_match_arms(SubjVal, Arms, Ctx1);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.StaticCall',
+        class := Class,
+        method := Method,
+        args := first_class_callable
+    },
+    Ctx
+) ->
+    Closure = make_fcc(
+        fun(Args) ->
+            pinchpi_struct:ast(static_call, #{class => Class, method => Method, args => Args})
+        end,
+        #{}
+    ),
+    {Closure, Ctx};
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.StaticCall',
@@ -800,6 +851,19 @@ to_php_string(false) -> <<>>;
 to_php_string(undefined) -> <<>>;
 to_php_string(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"Array">>;
 to_php_string(_) -> <<>>.
+
+-spec make_fcc(fun(([pinchpi_struct:struct_map()]) -> pinchpi_struct:struct_map()), map()) ->
+    pinchpi_struct:struct_map().
+make_fcc(BuildCall, Env) ->
+    Param = pinchpi_struct:ast(param, #{name => <<"__fcc_args">>, variadic => true}),
+    SpreadArg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(variable, #{name => <<"__fcc_args">>}),
+        unpack => true
+    }),
+    Body = pinchpi_struct:ast(block, #{
+        stmts => [pinchpi_struct:ast(return_stmt, #{expr => BuildCall([SpreadArg])})]
+    }),
+    pinchpi_struct:runtime(closure, #{params => [Param], env => Env, body => Body}).
 
 -spec unwrap_val(term()) -> term().
 unwrap_val({return, V}) -> V;

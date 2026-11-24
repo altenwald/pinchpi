@@ -43,7 +43,7 @@ Terminals
 
 Rootsymbol program.
 
-Expect 10.
+Expect 13.
 
 Right 50 t_double_arrow.
 Left 100 t_logical_or.
@@ -157,6 +157,15 @@ stmt -> t_abstract t_class t_string opt_extends opt_implements '{' class_members
         line => line('$2')
     }).
 stmt -> t_final t_class t_string opt_extends opt_implements '{' class_members '}' :
+    ast(class_def, #{
+        name => val('$3'),
+        extends => '$4',
+        implements => '$5',
+        members => '$7',
+        attributes => [],
+        line => line('$2')
+    }).
+stmt -> t_readonly t_class t_string opt_extends opt_implements '{' class_members '}' :
     ast(class_def, #{
         name => val('$3'),
         extends => '$4',
@@ -349,6 +358,18 @@ primary -> t_array '(' array_items ')' : ast(array_lit, #{items => '$3', line =>
 primary -> t_list '(' array_items ')' : ast(array_lit, #{items => '$3', line => line('$1')}).
 primary -> t_new name : ast(new_expr, #{class => '$2', args => [], line => line('$1')}).
 primary -> t_new name '(' arg_list ')' : ast(new_expr, #{class => '$2', args => '$4', line => line('$1')}).
+primary -> t_new t_class opt_extends opt_implements '{' class_members '}' :
+    ast(new_expr, #{
+        class => ast(class_def, #{name => <<"anonymous">>, extends => '$3', implements => '$4', members => '$6', attributes => [], line => line('$2')}),
+        args => [],
+        line => line('$1')
+    }).
+primary -> t_new t_class '(' arg_list ')' opt_extends opt_implements '{' class_members '}' :
+    ast(new_expr, #{
+        class => ast(class_def, #{name => <<"anonymous">>, extends => '$6', implements => '$7', members => '$9', attributes => [], line => line('$2')}),
+        args => '$4',
+        line => line('$1')
+    }).
 primary -> t_match '(' expr ')' '{' match_arms '}' :
     ast(match_expr, #{subject => '$3', arms => '$6', line => line('$1')}).
 primary -> t_function '(' param_list ')' opt_use opt_return_type block :
@@ -374,6 +395,7 @@ array_item -> expr t_double_arrow expr : ast(array_item, #{key => '$1', value =>
 array_item -> t_ellipsis expr : ast(array_item, #{value => '$2', unpack => true, line => line('$1')}).
 
 arg_list -> '$empty' : [].
+arg_list -> t_ellipsis : first_class_callable.
 arg_list -> arg_nonempty : '$1'.
 arg_list -> arg_nonempty ',' : '$1'.
 
@@ -509,6 +531,8 @@ class_member -> t_var t_variable opt_default ';' :
     ast(prop_def, #{name => val('$2'), default => '$3', visibility => public, line => line('$2')}).
 class_member -> opt_visibility t_const t_string '=' expr ';' :
     ast(const_def, #{name => val('$3'), value => '$5', line => line('$2')}).
+class_member -> attr_list opt_visibility t_const t_string '=' expr ';' :
+    ast(const_def, #{name => val('$4'), value => '$6', line => line('$3')}).
 class_member -> t_use name_list ';' :
     ast(trait_use, #{traits => '$2', line => line('$1')}).
 class_member -> t_abstract opt_visibility t_function t_string '(' param_list ')' opt_return_type ';' :

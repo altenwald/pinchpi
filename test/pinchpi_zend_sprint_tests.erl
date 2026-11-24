@@ -217,3 +217,23 @@ batch9_exceptions_target_inc_array_str_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"bad val:7|11|3|20:30|2|XYcX">>, Out).
+
+batch10_anon_class_first_class_callable_const_attr_test() ->
+    Code =
+        <<
+            "<?php "
+            "#[Attribute] class Tag { public const VER = 2; } "
+            "class BaseA { public function mul(int $x): int { return $x * 2; } } "
+            "$obj = new class(5) extends BaseA { "
+            "  #[Tag] public const FACTOR = 3; "
+            "  public function __construct(public int $n) {} "
+            "  public function calc(): int { return $this->n * self::FACTOR; } "
+            "}; "
+            "$fn = strtoupper(...); "
+            "$m = $obj->mul(...); "
+            "$mapped = array_map($fn, ['a', 'b']); "
+            "$comb = array_combine(['x', 'y'], [1, 2]); "
+            "echo $obj->calc(), '|', $m(4), '|', $mapped[0], $mapped[1], '|', $comb['y'];"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"15|8|AB|2">>, Out).

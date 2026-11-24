@@ -173,6 +173,18 @@ static_access(RawEnumName, CaseName, Ctx) ->
     case pinchpi_context:get_class(Ctx, EnumName) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := CanonName, cases := Cases}} ->
             resolve_enum_case(CanonName, CaseName, Cases, Ctx);
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := Members}} ->
+            case
+                [
+                    ValExpr
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N, value := ValExpr} <-
+                        Members,
+                    N =:= CaseName
+                ]
+            of
+                [ValExpr | _] -> pinchpi_eval:eval_expr(ValExpr, Ctx);
+                [] -> erlang:error({undefined_class_constant, EnumName, CaseName})
+            end;
         _ ->
             erlang:error({undefined_class_constant, EnumName, CaseName})
     end.

@@ -46,6 +46,24 @@ dispatch(<<"array_flip">>, [Arr], Ctx) ->
         pinchpi_array:to_list(Arr)
     ),
     {ok, Res, Ctx};
+dispatch(<<"array_combine">>, [Keys, Vals], Ctx) ->
+    Res = lists:foldl(
+        fun({K, V}, Acc) -> pinchpi_array:put(Acc, K, V) end,
+        pinchpi_array:new(),
+        lists:zip(pinchpi_array:values(Keys), pinchpi_array:values(Vals))
+    ),
+    {ok, Res, Ctx};
+dispatch(<<"array_chunk">>, [Arr, Size], Ctx) when is_integer(Size), Size > 0 ->
+    {ok, from_values(chunk_vals(pinchpi_array:values(Arr), Size)), Ctx};
+dispatch(<<"array_fill">>, [Start, Num, Val], Ctx) when
+    is_integer(Start), is_integer(Num), Num >= 0
+->
+    Res = lists:foldl(
+        fun(I, Acc) -> pinchpi_array:put(Acc, Start + I, Val) end,
+        pinchpi_array:new(),
+        lists:seq(0, Num - 1)
+    ),
+    {ok, Res, Ctx};
 dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
@@ -80,6 +98,15 @@ dispatch(_, _, _) ->
 -spec first_or_false([term()]) -> term().
 first_or_false([V | _]) -> V;
 first_or_false([]) -> false.
+
+-spec chunk_vals([term()], pos_integer()) -> [pinchpi_array:php_array()].
+chunk_vals([], _Size) ->
+    [];
+chunk_vals(Vals, Size) when length(Vals) =< Size ->
+    [from_values(Vals)];
+chunk_vals(Vals, Size) ->
+    {Chunk, Rest} = lists:split(Size, Vals),
+    [from_values(Chunk) | chunk_vals(Rest, Size)].
 
 -spec array_slice(pinchpi_array:php_array(), integer(), integer() | undefined) ->
     pinchpi_array:php_array().

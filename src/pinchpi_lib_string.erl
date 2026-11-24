@@ -59,6 +59,16 @@ dispatch(<<"ord">>, [<<C, _/binary>>]) ->
     {ok, C};
 dispatch(<<"ord">>, [<<>>]) ->
     {ok, 0};
+dispatch(<<"substr_count">>, [Hay, Needle]) when
+    is_binary(Hay) andalso is_binary(Needle) andalso Needle =/= <<>>
+->
+    {ok, length(binary:matches(Hay, Needle))};
+dispatch(<<"str_pad">>, [S, Len]) when is_binary(S) andalso is_integer(Len) ->
+    {ok, php_str_pad(S, Len, <<" ">>)};
+dispatch(<<"str_pad">>, [S, Len, Pad]) when
+    is_binary(S) andalso is_integer(Len) andalso is_binary(Pad) andalso Pad =/= <<>>
+->
+    {ok, php_str_pad(S, Len, Pad)};
 dispatch(_, _) ->
     error.
 
@@ -151,6 +161,18 @@ apply_str_replace([S | Ss], [], Subj) ->
             _ -> binary:replace(Subj, S, <<>>, [global])
         end,
     apply_str_replace(Ss, [], Subj1).
+
+-spec php_str_pad(binary(), integer(), binary()) -> binary().
+php_str_pad(S, Len, Pad) ->
+    Need = Len - byte_size(S),
+    case Need =< 0 of
+        true ->
+            S;
+        false ->
+            Reps = (Need div byte_size(Pad)) + 1,
+            Extra = binary:part(binary:copy(Pad, Reps), 0, Need),
+            <<S/binary, Extra/binary>>
+    end.
 
 %% Internal helpers
 
