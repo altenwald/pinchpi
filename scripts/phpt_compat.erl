@@ -1,0 +1,199 @@
+#!/usr/bin/env escript
+%%! -pa _build/default/lib/pinchpi/ebin
+
+-mode(compile).
+
+main(Args) ->
+    Root =
+        case Args of
+            [Dir | _] -> Dir;
+            [] -> "test/phpt/php_src"
+        end,
+    Files = lists:sort(filelib:wildcard(filename:join([Root, "**", "*.phpt"]))),
+    io:format("Running ~p .phpt files from ~s...~n", [length(Files), Root]),
+    Results = lists:map(fun run_one/1, Files),
+    summarize(Results).
+
+run_one(Path) ->
+    Suite = suite_of(Path),
+    {ok, Bin} = file:read_file(Path),
+    Sections = parse_phpt(Bin),
+    Code = maps:get(<<"FILE">>, Sections, <<>>),
+    Parent = self(),
+    {Pid, Ref} = spawn_monitor(fun() ->
+        Res =
+            try pinchpi_eval:run(Code) of
+                {ok, Out, _} -> check_expect(Out, Sections);
+                {error, _} -> fail
+            catch
+                _:_ -> fail
+            end,
+        Parent ! {phpt_res, self(), Res}
+    end),
+    Outcome =
+        receive
+            {phpt_res, Pid, R} ->
+                receive
+                    {'DOWN', Ref, process, Pid, _} -> ok
+                end,
+                R;
+            {'DOWN', Ref, process, Pid, _} ->
+                fail
+        after 150 ->
+            exit(Pid, kill),
+            receive
+                {'DOWN', Ref, process, Pid, _} -> ok
+            end,
+            timeout
+        end,
+    {Suite, Outcome}.
+
+suite_of(Path) ->
+    case string:split(Path, "test/phpt/php_src/") of
+        [_, Rel] ->
+            Parts = filename:split(Rel),
+            case Parts of
+                ["ext", "standard", "tests", Sub | _] -> "ext/standard/" ++ Sub;
+                ["ext", Ext | _] -> "ext/" ++ Ext;
+                ["Zend" | _] -> "Zend/tests";
+                ["tests", Sub | _] -> "tests/" ++ Sub;
+                [First | _] -> First
+            end;
+        _ ->
+            Path
+    end.
+
+check_expect(Out, Sections) ->
+    NormOut = trim_nl(normalize_nl(Out)),
+    case maps:find(<<"EXPECT">>, Sections) of
+        {ok, Exp} ->
+            case NormOut =:= trim_nl(normalize_nl(Exp)) of
+                true -> pass;
+                false -> fail
+            end;
+        error ->
+            case maps:find(<<"EXPECTF">>, Sections) of
+                {ok, ExpF} ->
+                    case match_expectf(NormOut, trim_nl(normalize_nl(ExpF))) of
+                        true -> pass;
+                        false -> fail
+                    end;
+                error ->
+                    fail
+            end
+    end.
+
+match_expectf(Out, Pattern) ->
+    Regex = <<"^", (expectf_to_regex(Pattern))/binary, "$">>,
+    try re:run(Out, Regex, [dotall]) of
+        {match, _} -> true;
+        nomatch -> false
+    catch
+        _:_ -> false
+    end.
+
+expectf_to_regex(Bin) ->
+    expectf_to_regex(Bin, <<>>).
+
+expectf_to_regex(<<>>, Acc) ->
+    Acc;
+expectf_to_regex(<<"%%", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "%">>);
+expectf_to_regex(<<"%s", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "[^\\n]*">>);
+expectf_to_regex(<<"%S", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "[^\\n]*">>);
+expectf_to_regex(<<"%a", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, ".*">>);
+expectf_to_regex(<<"%d", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "[+-]?[0-9]+">>);
+expectf_to_regex(<<"%i", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "[+-]?[0-9]+">>);
+expectf_to_regex(<<"%f", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "[+-]?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?">>);
+expectf_to_regex(<<"%x", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "[0-9a-fA-F]+">>);
+expectf_to_regex(<<"%c", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, ".">>);
+expectf_to_regex(<<C, Rest/binary>>, Acc) ->
+    Esc =
+        case lists:member(C, "\\.^$*+?()[]{}|") of
+            true -> <<$\\, C>>;
+            false -> <<C>>
+        end,
+    expectf_to_regex(Rest, <<Acc/binary, Esc/binary>>).
+
+summarize(Results) ->
+    BySuite = lists:foldl(
+        fun({Suite, Outcome}, Acc) ->
+            {P, F, T} = maps:get(Suite, Acc, {0, 0, 0}),
+            New =
+                case Outcome of
+                    pass -> {P + 1, F, T};
+                    fail -> {P, F + 1, T};
+                    timeout -> {P, F, T + 1}
+                end,
+            Acc#{Suite => New}
+        end,
+        #{},
+        Results
+    ),
+    io:format("~n~-24s | ~6s | ~6s | ~6s | ~7s | ~7s~n", [
+        "Suite", "Total", "Pass", "Fail", "Timeout", "Pass %"
+    ]),
+    io:format("~s~n", [lists:duplicate(70, $-)]),
+    {TotP, TotF, TotT} = lists:foldl(
+        fun({Suite, {P, F, T}}, {AP, AF, AT}) ->
+            Tot = P + F + T,
+            Pct =
+                case Tot of
+                    0 -> 0.0;
+                    _ -> (P * 100.0) / Tot
+                end,
+            io:format("~-24s | ~6B | ~6B | ~6B | ~7B | ~6.2f%~n", [
+                Suite, Tot, P, F, T, Pct
+            ]),
+            {AP + P, AF + F, AT + T}
+        end,
+        {0, 0, 0},
+        lists:sort(maps:to_list(BySuite))
+    ),
+    Grand = TotP + TotF + TotT,
+    GrandPct =
+        case Grand of
+            0 -> 0.0;
+            _ -> (TotP * 100.0) / Grand
+        end,
+    io:format("~s~n", [lists:duplicate(70, $-)]),
+    io:format("~-24s | ~6B | ~6B | ~6B | ~7B | ~6.2f%~n", [
+        "TOTAL", Grand, TotP, TotF, TotT, GrandPct
+    ]).
+
+parse_phpt(Bin) ->
+    Lines = binary:split(normalize_nl(Bin), <<"\n">>, [global]),
+    parse_sections(Lines, undefined, [], #{}).
+
+parse_sections([], undefined, _Buf, Acc) ->
+    Acc;
+parse_sections([], CurKey, Buf, Acc) ->
+    Acc#{CurKey => iolist_to_binary(lists:join(<<"\n">>, lists:reverse(Buf)))};
+parse_sections([<<"--", Rest/binary>> | T], CurKey, Buf, Acc) ->
+    case binary:split(Rest, <<"--">>) of
+        [Key, <<>>] when byte_size(Key) > 0 ->
+            Acc1 =
+                case CurKey of
+                    undefined -> Acc;
+                    _ -> Acc#{CurKey => iolist_to_binary(lists:join(<<"\n">>, lists:reverse(Buf)))}
+                end,
+            parse_sections(T, Key, [], Acc1);
+        _ ->
+            parse_sections(T, CurKey, [<<"--", Rest/binary>> | Buf], Acc)
+    end;
+parse_sections([Line | T], CurKey, Buf, Acc) ->
+    parse_sections(T, CurKey, [Line | Buf], Acc).
+
+normalize_nl(Bin) ->
+    binary:replace(Bin, <<"\r\n">>, <<"\n">>, [global]).
+
+trim_nl(Bin) ->
+    string:trim(Bin, trailing, "\n").
