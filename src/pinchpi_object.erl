@@ -183,6 +183,24 @@ invoke_in_class(<<"ReflectionClass">>, MethodName, Env, ArgNodes, Ctx) when
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     Args = [V || {_, V} <- EvalArgs],
     invoke_reflection(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ReflectionFunction">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_refl_fn(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ReflectionProperty">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_refl_prop(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ReflectionAttribute">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_refl_attr(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
 invoke_in_class(<<"Fiber">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
@@ -326,12 +344,7 @@ invoke_reflection(
     MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Args, Ctx
 ) ->
     TargetRaw = maps:get(<<"target">>, read_props(Ref, Ctx), <<>>),
-    TargetCls =
-        case TargetRaw of
-            #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
-            B when is_binary(B) -> B;
-            _ -> <<>>
-        end,
+    TargetCls = extract_class_name(TargetRaw),
     case MethodName of
         <<"getName">> ->
             {TargetCls, Ctx};
@@ -357,26 +370,9 @@ invoke_reflection(
                 end,
             {IsIface, Ctx};
         <<"newInstance">> ->
-            ArgNodes = [
-                pinchpi_struct:ast(arg, #{
-                    value => pinchpi_struct:ast(literal, #{value => V, kind => raw})
-                })
-             || V <- Args
-            ],
-            new_instance(TargetCls, ArgNodes, Ctx);
+            new_instance(TargetCls, raw_arg_nodes(Args), Ctx);
         <<"newInstanceArgs">> ->
-            Vals =
-                case Args of
-                    [A | _] -> pinchpi_array:values(A);
-                    [] -> []
-                end,
-            ArgNodes = [
-                pinchpi_struct:ast(arg, #{
-                    value => pinchpi_struct:ast(literal, #{value => V, kind => raw})
-                })
-             || V <- Vals
-            ],
-            new_instance(TargetCls, ArgNodes, Ctx);
+            new_instance(TargetCls, raw_arg_nodes(first_array_values(Args)), Ctx);
         <<"getParentClass">> ->
             case pinchpi_context:get_class(Ctx, TargetCls) of
                 {ok, #{extends := Ext}} when is_binary(Ext) ->
@@ -387,11 +383,195 @@ invoke_reflection(
                 _ ->
                     {false, Ctx}
             end;
+        <<"getAttributes">> ->
+            Attrs =
+                case pinchpi_context:get_class(Ctx, TargetCls) of
+                    {ok, #{attributes := A}} -> A;
+                    _ -> []
+                end,
+            build_refl_attrs(Attrs, Args, Ctx);
         _ ->
             {undefined, Ctx}
     end;
 invoke_reflection(_, _, _, Ctx) ->
     {undefined, Ctx}.
+
+-spec build_refl_attrs([pinchpi_struct:struct_map()], [term()], pinchpi_context:ctx()) ->
+    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+build_refl_attrs(Attrs, Args, Ctx) ->
+    Filter =
+        case Args of
+            [F | _] when is_binary(F) -> string:lowercase(F);
+            _ -> undefined
+        end,
+    lists:foldl(
+        fun(#{name := AName, args := AArgs}, {Arr, AccCtx}) ->
+            Match = Filter =:= undefined orelse string:lowercase(AName) =:= Filter,
+            case Match of
+                false ->
+                    {Arr, AccCtx};
+                true ->
+                    {EvalA, Ctx1} = pinchpi_func:eval_args(AArgs, AccCtx),
+                    ArgArr = lists:foldl(
+                        fun({_, V}, A) -> pinchpi_array:append(A, V) end,
+                        pinchpi_array:new(),
+                        EvalA
+                    ),
+                    N1 = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{value => AName, kind => string})
+                    }),
+                    N2 = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{value => ArgArr, kind => raw})
+                    }),
+                    {Obj, Ctx2} = new_instance(<<"ReflectionAttribute">>, [N1, N2], Ctx1),
+                    {pinchpi_array:append(Arr, Obj), Ctx2}
+            end
+        end,
+        {pinchpi_array:new(), Ctx},
+        Attrs
+    ).
+
+-spec invoke_refl_fn(binary(), term(), [term()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_refl_fn(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Args, Ctx
+) ->
+    Target = maps:get(<<"target">>, read_props(Ref, Ctx), <<>>),
+    case MethodName of
+        <<"getName">> when is_binary(Target) ->
+            {Target, Ctx};
+        <<"getName">> ->
+            {<<"{closure}">>, Ctx};
+        <<"isClosure">> ->
+            {pinchpi_struct:is_struct(Target, 'Elixir.PinchPi.Runtime.Closure'), Ctx};
+        <<"getNumberOfParameters">> ->
+            {length(refl_fn_params(Target, Ctx)), Ctx};
+        <<"getNumberOfRequiredParameters">> ->
+            Req = [
+                P
+             || #{default := undefined, variadic := false} = P <- refl_fn_params(Target, Ctx)
+            ],
+            {length(Req), Ctx};
+        <<"invoke">> ->
+            pinchpi_func:invoke_callable(Target, [{undefined, A} || A <- Args], Ctx);
+        <<"invokeArgs">> ->
+            pinchpi_func:invoke_callable(
+                Target, [{undefined, V} || V <- first_array_values(Args)], Ctx
+            );
+        <<"getAttributes">> ->
+            {pinchpi_array:new(), Ctx};
+        _ ->
+            {undefined, Ctx}
+    end;
+invoke_refl_fn(_, _, _, Ctx) ->
+    {undefined, Ctx}.
+
+-spec refl_fn_params(term(), pinchpi_context:ctx()) -> [pinchpi_struct:struct_map()].
+refl_fn_params(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure', params := P}, _Ctx) ->
+    P;
+refl_fn_params(Name, Ctx) when is_binary(Name) ->
+    case pinchpi_context:get_func(Ctx, Name) of
+        {ok, #{params := P}} -> P;
+        error -> []
+    end;
+refl_fn_params(_, _) ->
+    [].
+
+-spec invoke_refl_prop(binary(), term(), [term()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_refl_prop(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Args, Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    Cls = extract_class_name(maps:get(<<"class">>, Props, <<>>)),
+    PropName = maps:get(<<"name">>, Props, <<>>),
+    PropDef = find_prop_def(Cls, PropName, Ctx),
+    case MethodName of
+        <<"getName">> ->
+            {PropName, Ctx};
+        <<"getValue">> ->
+            case Args of
+                [Obj | _] when is_map(Obj) -> get_prop(Obj, PropName, false, Ctx);
+                _ -> {undefined, Ctx}
+            end;
+        <<"setValue">> ->
+            case Args of
+                [Obj, Val | _] when is_map(Obj) -> set_prop(Obj, PropName, Val, Ctx);
+                _ -> {undefined, Ctx}
+            end;
+        <<"isPublic">> ->
+            {maps:get(visibility, PropDef, public) =:= public, Ctx};
+        <<"isProtected">> ->
+            {maps:get(visibility, PropDef, public) =:= protected, Ctx};
+        <<"isPrivate">> ->
+            {maps:get(visibility, PropDef, public) =:= private, Ctx};
+        <<"isStatic">> ->
+            {maps:get(static, PropDef, false), Ctx};
+        <<"isReadOnly">> ->
+            {maps:get(readonly, PropDef, false), Ctx};
+        <<"hasDefaultValue">> ->
+            {maps:get(default, PropDef, undefined) =/= undefined, Ctx};
+        _ ->
+            {undefined, Ctx}
+    end;
+invoke_refl_prop(_, _, _, Ctx) ->
+    {undefined, Ctx}.
+
+-spec find_prop_def(binary(), binary(), pinchpi_context:ctx()) -> map().
+find_prop_def(Cls, PropName, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Members}} ->
+            Found = [
+                M
+             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Members,
+                N =:= PropName
+            ],
+            case Found of
+                [H | _] -> H;
+                [] -> #{}
+            end;
+        error ->
+            #{}
+    end.
+
+-spec invoke_refl_attr(binary(), term(), [term()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_refl_attr(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, _Args, Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    Name = maps:get(<<"name">>, Props, <<>>),
+    AttrArgs = maps:get(<<"arguments">>, Props, pinchpi_array:new()),
+    case MethodName of
+        <<"getName">> ->
+            {Name, Ctx};
+        <<"getArguments">> ->
+            {AttrArgs, Ctx};
+        <<"newInstance">> ->
+            new_instance(Name, raw_arg_nodes(pinchpi_array:values(AttrArgs)), Ctx);
+        _ ->
+            {undefined, Ctx}
+    end;
+invoke_refl_attr(_, _, _, Ctx) ->
+    {undefined, Ctx}.
+
+-spec extract_class_name(term()) -> binary().
+extract_class_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C}) -> C;
+extract_class_name(B) when is_binary(B) -> B;
+extract_class_name(_) -> <<>>.
+
+-spec raw_arg_nodes([term()]) -> [pinchpi_struct:struct_map()].
+raw_arg_nodes(Vals) ->
+    [
+        pinchpi_struct:ast(arg, #{value => pinchpi_struct:ast(literal, #{value => V, kind => raw})})
+     || V <- Vals
+    ].
+
+-spec first_array_values([term()]) -> [term()].
+first_array_values([A | _]) ->
+    pinchpi_array:values(A);
+first_array_values([]) ->
+    [].
 
 -spec find_const(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.

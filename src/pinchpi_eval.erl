@@ -52,13 +52,32 @@ eval_stmts([], Ctx) ->
     {undefined, Ctx};
 eval_stmts([Stmt | Rest], Ctx) ->
     case eval_node(Stmt, Ctx) of
-        {{return, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {{break, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {{continue, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{return, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{break, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{continue, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{goto, Label} = Sig, Ctx1} ->
+            case drop_until_label(Rest, Label) of
+                {ok, AfterLabel} -> eval_stmts(AfterLabel, Ctx1);
+                error -> {Sig, Ctx1}
+            end;
         {Val, Ctx1} when Rest =:= [] -> {Val, Ctx1};
-        {_Val, Ctx1} -> eval_stmts(Rest, Ctx1)
+        {_Val, Ctx1} ->
+            eval_stmts(Rest, Ctx1)
     end.
+
+-spec drop_until_label([pinchpi_struct:struct_map()], binary()) ->
+    {ok, [pinchpi_struct:struct_map()]} | error.
+drop_until_label([], _Label) ->
+    error;
+drop_until_label([#{'__struct__' := 'Elixir.PinchPi.AST.LabelStmt', name := L} | Rest], L) ->
+    {ok, Rest};
+drop_until_label([_ | Rest], Label) ->
+    drop_until_label(Rest, Label).
 
 -spec eval_node(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
@@ -66,6 +85,10 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InlineHtml', text := Text}, Ctx)
     {undefined, pinchpi_context:write_output(Ctx, Text)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EchoStmt', exprs := Exprs}, Ctx) ->
     eval_echo_list(Exprs, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GotoStmt', label := Label}, Ctx) ->
+    {{goto, Label}, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.LabelStmt'}, Ctx) ->
+    {undefined, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Block', stmts := Stmts}, Ctx) ->
     eval_stmts(Stmts, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := undefined}, Ctx) ->

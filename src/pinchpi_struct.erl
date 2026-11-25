@@ -135,6 +135,8 @@ ast_struct_name(class_def) -> 'Elixir.PinchPi.AST.ClassDef';
 ast_struct_name(enum_def) -> 'Elixir.PinchPi.AST.EnumDef';
 ast_struct_name(enum_case) -> 'Elixir.PinchPi.AST.EnumCase';
 ast_struct_name(attribute) -> 'Elixir.PinchPi.AST.Attribute';
+ast_struct_name(goto_stmt) -> 'Elixir.PinchPi.AST.GotoStmt';
+ast_struct_name(label_stmt) -> 'Elixir.PinchPi.AST.LabelStmt';
 ast_struct_name(Other) -> Other.
 
 -spec runtime_struct_name(atom()) -> atom().
@@ -294,6 +296,8 @@ schemas() ->
         },
         'Elixir.PinchPi.AST.EnumCase' => #{name => <<>>, value => undefined, line => 1},
         'Elixir.PinchPi.AST.Attribute' => #{name => <<>>, args => [], line => 1},
+        'Elixir.PinchPi.AST.GotoStmt' => #{label => <<>>, line => 1},
+        'Elixir.PinchPi.AST.LabelStmt' => #{name => <<>>, line => 1},
         'Elixir.PinchPi.Runtime.Array' => #{elements => #{}, order => [], next_index => 0},
         'Elixir.PinchPi.Runtime.Object' => #{class => <<>>, properties => #{}, id => 0},
         'Elixir.PinchPi.Runtime.MemRef' => #{id => 0},

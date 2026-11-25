@@ -691,3 +691,25 @@ batch28_io_behaviour_stdin_stdout_stderr_test() ->
         #{stdin => <<"raw_body">>}
     ),
     ?assertEqual(<<"raw_body">>, InputOut).
+
+batch29_reflection_and_goto_test() ->
+    Code =
+        <<
+            "<?php "
+            "#[Attribute] class MyAttr { public function __construct(public string $v) {} } "
+            "#[MyAttr('hi')] class Target { private int $p = 7; } "
+            "function sum2(int $a, int $b = 1) { return $a + $b; } "
+            "$rc = new ReflectionClass('Target'); "
+            "$attrs = $rc->getAttributes(); "
+            "$inst = $attrs[0]->newInstance(); "
+            "$rf = new ReflectionFunction('sum2'); "
+            "$rp = new ReflectionProperty('Target', 'p'); "
+            "goto skip; "
+            "echo 'BAD'; "
+            "skip: "
+            "echo $attrs[0]->getName(), '|', $inst->v, '|', "
+            "$rf->getNumberOfParameters(), '|', $rf->getNumberOfRequiredParameters(), '|', "
+            "$rf->invoke(3, 4), '|', ($rp->isPrivate() ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"MyAttr|hi|2|1|7|1">>, Out).

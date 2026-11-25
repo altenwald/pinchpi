@@ -457,6 +457,25 @@ register_builtins(Ctx) ->
     RcClass = pinchpi_struct:ast(class_def, #{
         name => <<"ReflectionClass">>, members => RcMembers
     }),
+    {ok, RfMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(public mixed $target = '') {}">>
+    ),
+    RfClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionFunction">>, members => RfMembers
+    }),
+    {ok, RpMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(",
+            "public string|object $class = '', public string $name = '') {}">>
+    ),
+    RpClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionProperty">>, members => RpMembers
+    }),
+    {ok, RaMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(public string $name = '', public array $arguments = []) {}">>
+    ),
+    RaClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionAttribute">>, members => RaMembers
+    }),
     {ok, FiberMembers} = pinchpi_parser:parse(
         <<"<?php function __construct(public mixed $callback = null) {}">>
     ),
@@ -493,7 +512,10 @@ register_builtins(Ctx) ->
     WeakMapClass = pinchpi_struct:ast(class_def, #{name => <<"WeakMap">>}),
     Ctx1 = pinchpi_context:register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = pinchpi_context:register_class(Ctx1, <<"ReflectionClass">>, RcClass),
-    Ctx1b = pinchpi_context:register_class(Ctx1a, <<"Fiber">>, FiberClass),
+    Ctx1a1 = pinchpi_context:register_class(Ctx1a, <<"ReflectionFunction">>, RfClass),
+    Ctx1a2 = pinchpi_context:register_class(Ctx1a1, <<"ReflectionProperty">>, RpClass),
+    Ctx1a3 = pinchpi_context:register_class(Ctx1a2, <<"ReflectionAttribute">>, RaClass),
+    Ctx1b = pinchpi_context:register_class(Ctx1a3, <<"Fiber">>, FiberClass),
     Ctx1c = pinchpi_context:register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
     Ctx1d = pinchpi_context:register_class(Ctx1c, <<"WeakMap">>, WeakMapClass),
     Ctx2 = pinchpi_context:register_class(Ctx1d, <<"Throwable">>, Throwable),

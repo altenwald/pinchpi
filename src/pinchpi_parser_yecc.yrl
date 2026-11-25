@@ -23,7 +23,7 @@ Terminals
     t_start_heredoc t_end_heredoc t_curly_open
     t_variable t_string t_ns_separator t_attribute t_cast
     t_echo t_print t_return t_if t_elseif t_else t_while t_do t_for t_foreach t_as
-    t_switch t_break t_continue
+    t_switch t_break t_continue t_goto
     t_try t_catch t_finally t_throw
     t_declare t_global t_unset t_isset t_empty t_const t_var t_list t_clone
     t_include t_include_once t_require t_require_once
@@ -107,6 +107,8 @@ stmt -> t_const const_decls ';' : '$2'.
 stmt -> attr_list t_const const_decls ';' : '$3'.
 stmt -> t_return ';' : ast(return_stmt, #{expr => undefined, line => line('$1')}).
 stmt -> t_return expr ';' : ast(return_stmt, #{expr => '$2', line => line('$1')}).
+stmt -> t_goto t_string ';' : ast(goto_stmt, #{label => val('$2'), line => line('$1')}).
+stmt -> t_string ':' : ast(label_stmt, #{name => val('$1'), line => line('$1')}).
 stmt -> t_if '(' expr ')' stmt else_if_list opt_else :
     build_if('$3', '$5', '$6', '$7', line('$1')).
 stmt -> t_while '(' expr ')' stmt :
