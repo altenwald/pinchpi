@@ -62,6 +62,21 @@ make_arrow(
 
 -spec call(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
+call(<<"array_splice">>, [FirstArg | _] = ArgNodes, Ctx) ->
+    {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
+    {PosArgs, _Named} = split_args(EvalArgs),
+    {Removed, NewArr} = pinchpi_lib_array:array_splice_mut(PosArgs),
+    Ctx2 =
+        case FirstArg of
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.Arg',
+                value := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName}
+            } ->
+                pinchpi_context:set_var(Ctx1, VarName, NewArr);
+            _ ->
+                Ctx1
+        end,
+    {Removed, Ctx2};
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     invoke_callable(Name, EvalArgs, Ctx1);
@@ -92,6 +107,20 @@ invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, EvalAr
      || V <- PosArgs
     ],
     pinchpi_object:call_method(Obj, <<"__invoke">>, ArgNodes, false, Ctx);
+invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, EvalArgs, Ctx) ->
+    {PosArgs, _Named} = split_args(EvalArgs),
+    ArgNodes = [
+        pinchpi_struct:ast(arg, #{value => pinchpi_struct:ast(literal, #{value => V, kind => raw})})
+     || V <- PosArgs
+    ],
+    case pinchpi_array:values(Arr) of
+        [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, Method] when is_binary(Method) ->
+            pinchpi_object:call_method(Obj, Method, ArgNodes, false, Ctx);
+        [Cls, Method] when is_binary(Cls) andalso is_binary(Method) ->
+            pinchpi_object:call_static(Cls, Method, ArgNodes, Ctx);
+        _ ->
+            erlang:error({undefined_function, <<"Array">>})
+    end;
 invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
@@ -117,13 +146,37 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
     Ctx1a = pinchpi_context:set_var(Ctx1, <<"__pinchpi_args__">>, PosArgs),
     Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1a, Env),
     Ctx3 = bind_params(Params, EvalArgs, Ctx2),
-    {Res, Ctx4} = pinchpi_eval:eval_expr(Body, Ctx3),
+    PrevYields = erlang:put(pinchpi_yields, not_generator),
+    {Res, Ctx4} =
+        try
+            pinchpi_eval:eval_expr(Body, Ctx3)
+        after
+            ok
+        end,
+    Yields = erlang:put(pinchpi_yields, PrevYields),
     Ctx5 = pinchpi_context:pop_frame(Ctx4),
-    case Res of
-        {return, Val} -> {Val, Ctx5};
-        {throw, _} = Sig -> {Sig, Ctx5};
-        _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
+    case Yields of
+        L when is_list(L) ->
+            GenArr = build_yield_array(lists:reverse(L)),
+            {GenArr, Ctx5};
+        _ ->
+            case Res of
+                {return, Val} -> {Val, Ctx5};
+                {throw, _} = Sig -> {Sig, Ctx5};
+                _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
+            end
     end.
+
+-spec build_yield_array([{auto, term()} | {kv, term(), term()}]) -> pinchpi_array:php_array().
+build_yield_array(Items) ->
+    lists:foldl(
+        fun
+            ({auto, V}, Acc) -> pinchpi_array:append(Acc, V);
+            ({kv, K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
+        end,
+        pinchpi_array:new(),
+        Items
+    ).
 
 -spec unwrap_arrow_or_block(pinchpi_struct:struct_map(), term()) -> term().
 unwrap_arrow_or_block(#{'__struct__' := 'Elixir.PinchPi.AST.Block'}, _Res) ->

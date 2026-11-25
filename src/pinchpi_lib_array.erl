@@ -1,6 +1,6 @@
 -module(pinchpi_lib_array).
 
--export([dispatch/3]).
+-export([dispatch/3, array_splice_mut/1]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -64,6 +64,8 @@ dispatch(<<"array_fill">>, [Start, Num, Val], Ctx) when
         lists:seq(0, Num - 1)
     ),
     {ok, Res, Ctx};
+dispatch(<<"iterator_to_array">>, [Arr | _], Ctx) ->
+    {ok, Arr, Ctx};
 dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
@@ -108,16 +110,47 @@ chunk_vals(Vals, Size) ->
     {Chunk, Rest} = lists:split(Size, Vals),
     [from_values(Chunk) | chunk_vals(Rest, Size)].
 
+-spec array_splice_mut([term()]) -> {pinchpi_array:php_array(), pinchpi_array:php_array()}.
+array_splice_mut([Arr, Offset | Rest]) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    Total = length(Pairs),
+    Start = clamp_offset(Offset, Total),
+    {Len, Repl} =
+        case Rest of
+            [] -> {Total - Start, []};
+            [L] -> {max(0, L), []};
+            [L, R | _] -> {max(0, L), pinchpi_array:to_list(R)}
+        end,
+    {Before, Tail} = lists:split(Start, Pairs),
+    Take = min(Len, length(Tail)),
+    {Removed, After} = lists:split(Take, Tail),
+    {rekey_splice(Removed), rekey_splice(Before ++ Repl ++ After)};
+array_splice_mut(_) ->
+    {pinchpi_array:new(), pinchpi_array:new()}.
+
+-spec clamp_offset(integer(), non_neg_integer()) -> non_neg_integer().
+clamp_offset(Offset, Total) when Offset < 0 ->
+    max(0, Total + Offset);
+clamp_offset(Offset, Total) ->
+    min(Total, Offset).
+
+-spec rekey_splice([{pinchpi_array:array_key(), term()}]) -> pinchpi_array:php_array().
+rekey_splice(Pairs) ->
+    lists:foldl(
+        fun
+            ({K, V}, Acc) when is_integer(K) -> pinchpi_array:append(Acc, V);
+            ({K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
+        end,
+        pinchpi_array:new(),
+        Pairs
+    ).
+
 -spec array_slice(pinchpi_array:php_array(), integer(), integer() | undefined) ->
     pinchpi_array:php_array().
 array_slice(Arr, Offset, Len) ->
     Pairs = pinchpi_array:to_list(Arr),
     Total = length(Pairs),
-    Start =
-        case Offset < 0 of
-            true -> max(0, Total + Offset);
-            false -> min(Total, Offset)
-        end,
+    Start = clamp_offset(Offset, Total),
     Tail = lists:nthtail(Start, Pairs),
     Sliced =
         case Len of
@@ -126,14 +159,7 @@ array_slice(Arr, Offset, Len) ->
             N when is_integer(N), N < 0 -> lists:sublist(Tail, max(0, length(Tail) + N));
             _ -> Tail
         end,
-    lists:foldl(
-        fun
-            ({K, V}, Acc) when is_integer(K) -> pinchpi_array:append(Acc, V);
-            ({K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
-        end,
-        pinchpi_array:new(),
-        Sliced
-    ).
+    rekey_splice(Sliced).
 
 -spec array_unique(pinchpi_array:php_array()) -> pinchpi_array:php_array().
 array_unique(Arr) ->

@@ -255,3 +255,24 @@ batch11_use_alias_iface_multi_const_group_invoke_serialize_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"30|10|a:2:{i:0;i:1;i:1;s:1:\"a\";}">>, Out).
+
+batch12_generators_array_callable_unserialize_splice_test() ->
+    Code =
+        <<
+            "<?php "
+            "function gen() { "
+            "  yield 'a' => 10; "
+            "  yield 20; "
+            "} "
+            "$sum = 0; $keys = ''; "
+            "foreach (gen() as $k => $v) { $keys .= $k; $sum += $v; } "
+            "class Calc { public function dbl(int $x): int { return $x * 2; } } "
+            "$c = new Calc(); "
+            "$u = unserialize(serialize(['k' => 7, 'ok' => true])); "
+            "$arr = [1, 2, 3, 4]; "
+            "$rem = array_splice($arr, 1, 2, [99]); "
+            "echo $keys, ':', $sum, '|', call_user_func([$c, 'dbl'], 6), '|', "
+            "$u['k'], ':', ($u['ok'] ? '1' : '0'), '|', count($rem), ':', count($arr);"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"a0:30|12|7:1|2:3">>, Out).

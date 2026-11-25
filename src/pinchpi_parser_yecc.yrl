@@ -26,7 +26,7 @@ Terminals
     t_switch t_break t_continue
     t_try t_catch t_finally t_throw
     t_declare t_global t_unset t_isset t_empty t_const t_var t_list t_clone
-    t_function t_fn t_use t_match t_new t_class t_interface t_trait t_abstract t_final
+    t_function t_fn t_use t_match t_new t_class t_interface t_trait t_abstract t_final t_yield
     t_namespace t_extends t_implements
     t_enum t_case t_default t_array t_callable t_public t_protected t_private t_static t_readonly
     t_line t_file t_dir t_func_c t_class_c t_method_c t_ns_c t_trait_c
@@ -45,6 +45,7 @@ Rootsymbol program.
 
 Expect 13.
 
+Right 25 t_yield.
 Right 50 t_double_arrow.
 Left 100 t_logical_or.
 Left 200 t_logical_xor.
@@ -301,6 +302,9 @@ expr -> '-' expr : ast(unary_op, #{op => '-', expr => '$2', line => line('$1')})
 expr -> '+' expr : ast(unary_op, #{op => '+', expr => '$2', line => line('$1')}).
 expr -> '@' expr : ast(unary_op, #{op => '@', expr => '$2', line => line('$1')}).
 expr -> t_clone expr : ast(unary_op, #{op => clone, expr => '$2', line => line('$1')}).
+expr -> t_yield : ast(unary_op, #{op => yield, expr => undefined, line => line('$1')}).
+expr -> t_yield expr : ast(unary_op, #{op => yield, expr => '$2', line => line('$1')}).
+expr -> t_yield expr t_double_arrow expr : binop(yield_kv, '$2', '$4', line('$1')).
 expr -> t_inc expr : ast(unary_op, #{op => pre_inc, expr => '$2', line => line('$1')}).
 expr -> t_dec expr : ast(unary_op, #{op => pre_dec, expr => '$2', line => line('$1')}).
 expr -> expr t_inc : ast(unary_op, #{op => post_inc, expr => '$1', line => line('$2')}).

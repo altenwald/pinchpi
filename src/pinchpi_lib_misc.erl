@@ -41,6 +41,8 @@ dispatch(<<"register_shutdown_function">>, _) ->
     {ok, true};
 dispatch(<<"serialize">>, [Val]) ->
     {ok, php_serialize(Val)};
+dispatch(<<"unserialize">>, [Bin]) when is_binary(Bin) ->
+    {ok, php_unserialize(Bin)};
 dispatch(<<"assert">>, [Cond | _]) ->
     {ok, is_truthy(Cond)};
 dispatch(_, _) ->
@@ -226,3 +228,46 @@ php_serialize(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
     <<"a:", (integer_to_binary(length(Pairs)))/binary, ":{", Entries/binary, "}">>;
 php_serialize(_) ->
     <<"N;">>.
+
+-spec php_unserialize(binary()) -> term().
+php_unserialize(Bin) ->
+    try parse_ser(Bin) of
+        {Val, _Rest} -> Val
+    catch
+        _:_ -> false
+    end.
+
+-spec parse_ser(binary()) -> {term(), binary()}.
+parse_ser(<<"N;", Rest/binary>>) ->
+    {undefined, Rest};
+parse_ser(<<"b:1;", Rest/binary>>) ->
+    {true, Rest};
+parse_ser(<<"b:0;", Rest/binary>>) ->
+    {false, Rest};
+parse_ser(<<"i:", Rest/binary>>) ->
+    parse_ser_num(Rest, fun binary_to_integer/1);
+parse_ser(<<"d:", Rest/binary>>) ->
+    parse_ser_num(Rest, fun binary_to_float/1);
+parse_ser(<<"s:", Rest/binary>>) ->
+    [LenBin, AfterLen] = binary:split(Rest, <<":\"">>),
+    Len = binary_to_integer(LenBin),
+    <<Str:Len/binary, "\";", After/binary>> = AfterLen,
+    {Str, After};
+parse_ser(<<"a:", Rest/binary>>) ->
+    [CntBin, AfterCnt] = binary:split(Rest, <<":{">>),
+    Cnt = binary_to_integer(CntBin),
+    parse_ser_arr(Cnt, AfterCnt, pinchpi_array:new()).
+
+-spec parse_ser_arr(non_neg_integer(), binary(), pinchpi_array:php_array()) ->
+    {pinchpi_array:php_array(), binary()}.
+parse_ser_arr(0, <<"}", Rest/binary>>, Acc) ->
+    {Acc, Rest};
+parse_ser_arr(N, Bin, Acc) when N > 0 ->
+    {K, R1} = parse_ser(Bin),
+    {V, R2} = parse_ser(R1),
+    parse_ser_arr(N - 1, R2, pinchpi_array:put(Acc, K, V)).
+
+-spec parse_ser_num(binary(), fun((binary()) -> number())) -> {number(), binary()}.
+parse_ser_num(Rest, Conv) ->
+    [NumBin, After] = binary:split(Rest, <<";">>),
+    {Conv(NumBin), After}.

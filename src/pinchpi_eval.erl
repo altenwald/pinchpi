@@ -365,6 +365,14 @@ eval_node(
 ) ->
     {Val, Ctx1} = eval_node(L, Ctx),
     {pinchpi_object:instance_of(Val, Class, Ctx1), Ctx1};
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := yield_kv, left := KExpr, right := VExpr},
+    Ctx
+) ->
+    {K, Ctx1} = eval_node(KExpr, Ctx),
+    {V, Ctx2} = eval_node(VExpr, Ctx1),
+    record_yield({kv, K, V}),
+    {V, Ctx2};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     {LVal, Ctx1} = eval_node(L, Ctx),
     {RVal, Ctx2} = eval_node(R, Ctx1),
@@ -623,7 +631,9 @@ assign_target(
     Ctx
 ) ->
     {_, Ctx1} = destructure_items(Items, 0, Val, Ctx),
-    {Val, Ctx1}.
+    {Val, Ctx1};
+assign_target(_, Val, Ctx) ->
+    {Val, Ctx}.
 
 -spec destructure_items(
     [pinchpi_struct:struct_map()],
@@ -717,6 +727,13 @@ eval_unary(Op, Expr, Ctx) when
 eval_unary(clone, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     pinchpi_object:clone_instance(Val, Ctx1);
+eval_unary(yield, undefined, Ctx) ->
+    record_yield({auto, undefined}),
+    {undefined, Ctx};
+eval_unary(yield, Expr, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    record_yield({auto, Val}),
+    {Val, Ctx1};
 eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =
@@ -728,6 +745,16 @@ eval_unary(Op, Expr, Ctx) ->
             '@' -> Val
         end,
     {Res, Ctx1}.
+
+-spec record_yield({auto, term()} | {kv, term(), term()}) -> ok.
+record_yield(Item) ->
+    Cur =
+        case erlang:get(pinchpi_yields) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    erlang:put(pinchpi_yields, [Item | Cur]),
+    ok.
 
 -spec apply_inc_dec(atom(), number()) -> {number(), number()}.
 apply_inc_dec(pre_inc, Old) -> {Old + 1, Old + 1};
