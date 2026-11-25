@@ -58,7 +58,8 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EchoStmt', exprs := Exprs}, Ctx)
     Ctx1 = lists:foldl(
         fun(Expr, AccCtx) ->
             {Val, NextCtx} = eval_node(Expr, AccCtx),
-            pinchpi_context:write_output(NextCtx, to_php_string(Val))
+            {Str, FinalCtx} = to_php_string_ctx(Val, NextCtx),
+            pinchpi_context:write_output(FinalCtx, Str)
         end,
         Ctx,
         Exprs
@@ -730,14 +731,49 @@ eval_or_empty_array(Node, Ctx) ->
     {term(), pinchpi_context:ctx()}.
 handle_try_catch(
     {throw, ErrVal},
-    [#{'__struct__' := 'Elixir.PinchPi.AST.CatchClause', var := VarNode, body := CatchBody} | _],
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.CatchClause',
+            types := Types,
+            var := VarNode,
+            body := CatchBody
+        }
+        | Rest
+    ],
     Ctx
 ) ->
-    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName} = VarNode,
-    Ctx1 = pinchpi_context:set_var(Ctx, VarName, ErrVal),
-    eval_node(CatchBody, Ctx1);
+    case matches_catch_types(ErrVal, Types, Ctx) of
+        true ->
+            Ctx1 =
+                case VarNode of
+                    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName} ->
+                        pinchpi_context:set_var(Ctx, VarName, ErrVal);
+                    _ ->
+                        Ctx
+                end,
+            eval_node(CatchBody, Ctx1);
+        false ->
+            handle_try_catch({throw, ErrVal}, Rest, Ctx)
+    end;
 handle_try_catch(Res, _Catches, Ctx) ->
     {Res, Ctx}.
+
+-spec matches_catch_types(term(), [binary()], pinchpi_context:ctx()) -> boolean().
+matches_catch_types(_ErrVal, [], _Ctx) ->
+    true;
+matches_catch_types(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = ErrVal, Types, Ctx) ->
+    lists:any(fun(T) -> pinchpi_object:instance_of(ErrVal, T, Ctx) end, Types);
+matches_catch_types(_NonObjErrVal, _Types, _Ctx) ->
+    true.
+
+-spec to_php_string_ctx(term(), pinchpi_context:ctx()) -> {binary(), pinchpi_context:ctx()}.
+to_php_string_ctx(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, Ctx) ->
+    case pinchpi_object:to_string(Obj, Ctx) of
+        {ok, Bin, Ctx1} -> {to_php_string(Bin), Ctx1};
+        error -> {<<>>, Ctx}
+    end;
+to_php_string_ctx(Val, Ctx) ->
+    {to_php_string(Val), Ctx}.
 
 -spec run_finally(pinchpi_struct:struct_map() | undefined, term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

@@ -127,7 +127,9 @@ format_dump(false, Indent, _Ctx) ->
 format_dump(N, Indent, _Ctx) when is_integer(N) ->
     [indent_pad(Indent), <<"int(">>, integer_to_binary(N), <<")\n">>];
 format_dump(F, Indent, _Ctx) when is_float(F) ->
-    [indent_pad(Indent), <<"float(">>, float_to_binary(F, [compact, {decimals, 12}]), <<")\n">>];
+    Raw = iolist_to_binary(io_lib:format("~.14g", [F])),
+    Clean = trim_float_zeros(Raw),
+    [indent_pad(Indent), <<"float(">>, Clean, <<")\n">>];
 format_dump(B, Indent, _Ctx) when is_binary(B) ->
     [
         indent_pad(Indent),
@@ -361,3 +363,19 @@ php_var_export(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
     iolist_to_binary([<<"array (\n">>, Items, <<")">>]);
 php_var_export(_) ->
     <<"NULL">>.
+
+-spec trim_float_zeros(binary()) -> binary().
+trim_float_zeros(Bin) ->
+    case
+        binary:match(Bin, [<<".">>]) =/= nomatch andalso
+            binary:match(Bin, [<<"e">>, <<"E">>]) =:= nomatch
+    of
+        true ->
+            Trimmed = string:trim(Bin, trailing, "0"),
+            case binary:last(Trimmed) of
+                $. -> <<Trimmed/binary, "0">>;
+                _ -> Trimmed
+            end;
+        false ->
+            Bin
+    end.

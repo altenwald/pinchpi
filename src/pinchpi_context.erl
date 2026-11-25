@@ -252,24 +252,26 @@ register_builtins(Ctx) ->
     ExcClass = pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => ExcMembers}),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx2 = register_class(Ctx1, <<"Throwable">>, Throwable),
-    ExcNames = [
-        <<"Exception">>,
-        <<"Error">>,
-        <<"TypeError">>,
-        <<"ValueError">>,
-        <<"ArithmeticError">>,
-        <<"DivisionByZeroError">>,
-        <<"LogicException">>,
-        <<"RuntimeException">>,
-        <<"InvalidArgumentException">>,
-        <<"OutOfBoundsException">>,
-        <<"RangeException">>,
-        <<"BadMethodCallException">>
+    ExcDefs = [
+        {<<"Exception">>, undefined, [<<"Throwable">>]},
+        {<<"Error">>, undefined, [<<"Throwable">>]},
+        {<<"TypeError">>, <<"Error">>, []},
+        {<<"ValueError">>, <<"Error">>, []},
+        {<<"ArithmeticError">>, <<"Error">>, []},
+        {<<"DivisionByZeroError">>, <<"Error">>, []},
+        {<<"LogicException">>, <<"Exception">>, []},
+        {<<"RuntimeException">>, <<"Exception">>, []},
+        {<<"InvalidArgumentException">>, <<"LogicException">>, []},
+        {<<"OutOfBoundsException">>, <<"RuntimeException">>, []},
+        {<<"RangeException">>, <<"RuntimeException">>, []},
+        {<<"BadMethodCallException">>, <<"LogicException">>, []}
     ],
     Ctx3 = lists:foldl(
-        fun(N, Acc) -> register_class(Acc, N, ExcClass#{name := N}) end,
+        fun({N, Ext, Impl}, Acc) ->
+            register_class(Acc, N, ExcClass#{name := N, extends => Ext, implements => Impl})
+        end,
         Ctx2,
-        ExcNames
+        ExcDefs
     ),
     Consts = [
         {<<"PHP_INT_MAX">>, 9223372036854775807},

@@ -399,3 +399,20 @@ batch17_ob_array_sort_sum_diff_vardump_float_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"buf|a|4:3|b|2">>, Out).
+
+batch18_catch_hierarchy_magic_call_tostring_test() ->
+    Code =
+        <<
+            "<?php "
+            "try { throw new InvalidArgumentException('bad'); } "
+            "catch (TypeError $e) { echo 'T'; } "
+            "catch (Throwable $e) { echo 'E:', $e->getMessage(); } "
+            "class Magic { "
+            "  public function __toString(): string { return 'M'; } "
+            "  public function __call($name, $args) { return $name . ':' . count($args); } "
+            "} "
+            "$m = new Magic(); "
+            "echo '|', $m, '|', $m->foo(1, 2);"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"E:bad|M|foo:2">>, Out).

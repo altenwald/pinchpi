@@ -8,7 +8,8 @@
     call_static/4,
     clone_instance/2,
     static_access/3,
-    instance_of/3
+    instance_of/3,
+    to_string/2
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -134,7 +135,55 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
             {Res, Ctx3} = pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2),
             {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
         error ->
+            invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx)
+    end.
+
+-spec invoke_magic_call(
+    binary(),
+    binary(),
+    #{binary() => term()},
+    [pinchpi_struct:struct_map()],
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__call">>
+->
+    case maps:is_key(<<"this">>, Env) of
+        true ->
+            case find_method(ClassName, <<"__call">>, Ctx) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+                    PrevClass = pinchpi_context:get_current_class(Ctx),
+                    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+                    ArgsArr = lists:foldl(
+                        fun({_, V}, Acc) -> pinchpi_array:append(Acc, V) end,
+                        pinchpi_array:new(),
+                        EvalArgs
+                    ),
+                    Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
+                    {Res, Ctx3} = pinchpi_func:invoke_body(
+                        P, Env, B, [{undefined, MethodName}, {undefined, ArgsArr}], Ctx2
+                    ),
+                    {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
+                error ->
+                    erlang:error({undefined_method, ClassName, MethodName})
+            end;
+        false ->
             erlang:error({undefined_method, ClassName, MethodName})
+    end;
+invoke_magic_call(ClassName, MethodName, _Env, _ArgNodes, _Ctx) ->
+    erlang:error({undefined_method, ClassName, MethodName}).
+
+-spec to_string(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {ok, term(), pinchpi_context:ctx()} | error.
+to_string(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} = Obj, Ctx) ->
+    case find_method(ClassName, <<"__toString">>, Ctx) of
+        {ok, _} ->
+            {Res, Ctx1} = invoke_in_class(
+                ClassName, <<"__toString">>, #{<<"this">> => Obj}, [], Ctx
+            ),
+            {ok, Res, Ctx1};
+        error ->
+            error
     end.
 
 -spec static_access(
