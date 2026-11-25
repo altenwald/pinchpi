@@ -1,6 +1,14 @@
 -module(pinchpi_eval).
 
--export([run/1, run/2, eval_ast/2, eval_expr/2, to_php_bool/1, to_php_string/1]).
+-export([
+    run/1,
+    run/2,
+    eval_ast/2,
+    eval_expr/2,
+    to_php_bool/1,
+    to_php_string/1,
+    emit_php_error/4
+]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
 run(Source) when is_binary(Source) ->
@@ -18,6 +26,8 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
             after
                 [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
                 erlang:erase(pinchpi_ob_stack),
+                pinchpi_lib:handler_op(clear, exception),
+                pinchpi_lib:handler_op(clear, error),
                 pinchpi_context:destroy(Ctx0)
             end;
         {error, _} = Err ->
@@ -161,11 +171,31 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items}, Ctx) ->
     eval_array_lit(Items, pinchpi_array:new(), Ctx);
 eval_node(
-    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx}, Ctx
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+        target := Target,
+        index := Idx,
+        line := Line
+    },
+    Ctx
 ) ->
     {Arr, Ctx1} = eval_node(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
-    {eval_index_get(Arr, Key), Ctx2};
+    case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Array') of
+        true ->
+            case pinchpi_array:find(Arr, Key) of
+                {ok, Val} ->
+                    {Val, Ctx2};
+                error ->
+                    KStr = to_php_string(Key),
+                    Ctx3 = emit_php_error(
+                        2, <<"Undefined array key \"", KStr/binary, "\"">>, Line, Ctx2
+                    ),
+                    {undefined, Ctx3}
+            end;
+        false ->
+            {eval_index_get(Arr, Key), Ctx2}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Ctx) ->
     {undefined, pinchpi_context:register_func(Ctx, Name, FnDef)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr'} = ClosureNode, Ctx) ->
@@ -337,9 +367,9 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx
             (_, {false, AccCtx}) ->
                 {false, AccCtx};
             (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, {true, AccCtx}) ->
-                {pinchpi_context:isset_var(AccCtx, N), AccCtx};
+                {pinchpi_context:get_var(AccCtx, N) =/= undefined, AccCtx};
             (E, {true, AccCtx}) ->
-                {V, NextCtx} = eval_node(E, AccCtx),
+                {V, NextCtx} = eval_quiet(E, AccCtx),
                 {V =/= undefined, NextCtx}
         end,
         {true, Ctx},
@@ -347,7 +377,7 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx
     ),
     {AllSet, Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EmptyExpr', expr := Expr}, Ctx) ->
-    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {Val, Ctx1} = eval_quiet(Expr, Ctx),
     {not to_php_bool(Val), Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
@@ -361,8 +391,14 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := null}, Ctx) ->
     {undefined, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
     {Val, Ctx};
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
-    {pinchpi_context:get_var(Ctx, Name), Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name, line := Line}, Ctx) ->
+    case pinchpi_context:find_var(Ctx, Name) of
+        {ok, Val} ->
+            {Val, Ctx};
+        error ->
+            Ctx1 = emit_php_error(2, <<"Undefined variable $", Name/binary>>, Line, Ctx),
+            {undefined, Ctx1}
+    end;
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Target, expr := Expr},
     Ctx
@@ -392,7 +428,7 @@ eval_node(
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := '??', left := L, right := R}, Ctx
 ) ->
-    {LVal, Ctx1} = eval_node(L, Ctx),
+    {LVal, Ctx1} = eval_quiet(L, Ctx),
     case LVal of
         undefined -> eval_node(R, Ctx1);
         _ -> {LVal, Ctx1}
@@ -1006,24 +1042,96 @@ unwrap_val(V) -> V.
 
 -spec format_uncaught(term(), binary(), pinchpi_context:ctx()) -> binary().
 format_uncaught(
-    {throw, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Ref}},
+    {throw,
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Ref} =
+            ExcObj},
     Out,
     Ctx
 ) ->
-    Msg =
-        case pinchpi_context:read_heap(Ctx, Ref) of
-            {ok, #{<<"message">> := M}} when is_binary(M) -> M;
-            _ -> <<>>
-        end,
-    Sep =
-        case Msg of
-            <<>> -> <<>>;
-            _ -> <<": ", Msg/binary>>
-        end,
-    <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
-        " in /eval:1\nStack trace:\n#0 {main}\n  thrown in /eval on line 1\n">>;
+    case pinchpi_lib:handler_op(get, exception) of
+        {ok, Handler} ->
+            case pinchpi_func:invoke_callable(Handler, [{undefined, ExcObj}], Ctx) of
+                {{throw, _} = Nested, Ctx1} ->
+                    _ = pinchpi_lib:handler_op(pop, exception),
+                    format_uncaught(
+                        Nested,
+                        pinchpi_context:get_output(Ctx1),
+                        Ctx1
+                    );
+                {_, Ctx1} ->
+                    pinchpi_context:get_output(Ctx1)
+            end;
+        error ->
+            Msg =
+                case pinchpi_context:read_heap(Ctx, Ref) of
+                    {ok, #{<<"message">> := M}} when is_binary(M) -> M;
+                    _ -> <<>>
+                end,
+            Sep =
+                case Msg of
+                    <<>> -> <<>>;
+                    _ -> <<": ", Msg/binary>>
+                end,
+            <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
+                " in /eval:1\nStack trace:\n#0 {main}\n  thrown in /eval on line 1\n">>
+    end;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
+
+-spec eval_quiet(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_quiet(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
+    {pinchpi_context:get_var(Ctx, Name), Ctx};
+eval_quiet(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx}, Ctx
+) ->
+    {Arr, Ctx1} = eval_quiet(Target, Ctx),
+    {Key, Ctx2} = eval_node(Idx, Ctx1),
+    {eval_index_get(Arr, Key), Ctx2};
+eval_quiet(Node, Ctx) ->
+    eval_node(Node, Ctx).
+
+-spec emit_php_error(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
+    pinchpi_context:ctx().
+emit_php_error(Level, Msg, Line, Ctx) ->
+    Handled =
+        case pinchpi_lib:handler_op(get, error) of
+            {ok, Handler} ->
+                Args = [
+                    {undefined, Level},
+                    {undefined, Msg},
+                    {undefined, <<"/eval">>},
+                    {undefined, Line}
+                ],
+                case pinchpi_func:invoke_callable(Handler, Args, Ctx) of
+                    {false, Ctx1} -> {false, Ctx1};
+                    {{throw, _}, Ctx1} -> {true, Ctx1};
+                    {_, Ctx1} -> {true, Ctx1}
+                end;
+            error ->
+                {false, Ctx}
+        end,
+    case Handled of
+        {true, Ctx2} ->
+            Ctx2;
+        {false, Ctx2} ->
+            Prefix = error_level_prefix(Level),
+            LineBin = integer_to_binary(Line),
+            Formatted =
+                <<"\n", Prefix/binary, ": ", Msg/binary, " in /eval on line ", LineBin/binary,
+                    "\n">>,
+            pinchpi_context:write_output(Ctx2, Formatted)
+    end.
+
+-spec error_level_prefix(integer()) -> binary().
+error_level_prefix(2) -> <<"Warning">>;
+error_level_prefix(512) -> <<"Warning">>;
+error_level_prefix(8) -> <<"Notice">>;
+error_level_prefix(1024) -> <<"Notice">>;
+error_level_prefix(8192) -> <<"Deprecated">>;
+error_level_prefix(16384) -> <<"Deprecated">>;
+error_level_prefix(256) -> <<"Fatal error">>;
+error_level_prefix(_) -> <<"Warning">>.
 
 -spec eval_include(atom(), binary(), pinchpi_context:ctx()) -> {term(), pinchpi_context:ctx()}.
 eval_include(Kind, RawPath, Ctx) ->

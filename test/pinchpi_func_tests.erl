@@ -46,7 +46,7 @@ closure_and_use_capture_test() ->
             "echo $fn(5), '|', $z;"
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
-    ?assertEqual(<<"16|">>, Out).
+    ?assertEqual(<<"16|\nWarning: Undefined variable $z in /eval on line 1\n">>, Out).
 
 arrow_function_auto_capture_and_callback_test() ->
     Code =

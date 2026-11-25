@@ -3,6 +3,8 @@
 -export([
     new/0,
     from_list/1,
+    from_map/1,
+    init_superglobals/2,
     append/2,
     put/3,
     find/2,
@@ -28,6 +30,59 @@ new() ->
 -spec from_list([{term(), term()}]) -> php_array().
 from_list(Pairs) when is_list(Pairs) ->
     lists:foldl(fun({K, V}, Acc) -> put(Acc, K, V) end, new(), Pairs).
+
+-spec from_map(term()) -> php_array().
+from_map(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    Arr;
+from_map(Map) when is_map(Map) ->
+    lists:foldl(
+        fun({K, Val}, Acc) ->
+            Item =
+                case is_map(Val) andalso not pinchpi_struct:is_struct(Val) of
+                    true -> from_map(Val);
+                    false -> Val
+                end,
+            put(Acc, K, Item)
+        end,
+        new(),
+        lists:sort(maps:to_list(Map))
+    );
+from_map(_) ->
+    new().
+
+-spec init_superglobals(map(), map()) -> #{binary() => php_array()}.
+init_superglobals(Opts, Env) ->
+    Get = from_map(maps:get(get, Opts, #{})),
+    Post = from_map(maps:get(post, Opts, #{})),
+    Cookie = from_map(maps:get(cookie, Opts, #{})),
+    Files = from_map(maps:get(files, Opts, #{})),
+    EnvArr = from_map(Env),
+    DefaultServer = #{<<"PHP_SELF">> => <<"/eval">>, <<"REQUEST_METHOD">> => <<"GET">>},
+    ServerRaw = maps:get(server, Opts, #{}),
+    ServerIn =
+        case ServerRaw of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} ->
+                maps:from_list(to_list(ServerRaw));
+            M when is_map(M) ->
+                M;
+            _ ->
+                #{}
+        end,
+    Server = from_map(maps:merge(DefaultServer, ServerIn)),
+    Request =
+        case maps:find(request, Opts) of
+            {ok, R} -> from_map(R);
+            error -> merge(merge(Get, Post), Cookie)
+        end,
+    #{
+        <<"_GET">> => Get,
+        <<"_POST">> => Post,
+        <<"_COOKIE">> => Cookie,
+        <<"_FILES">> => Files,
+        <<"_ENV">> => EnvArr,
+        <<"_SERVER">> => Server,
+        <<"_REQUEST">> => Request
+    }.
 
 -spec append(php_array(), term()) -> php_array().
 append(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', next_index := NextIdx} = Arr, Value) ->

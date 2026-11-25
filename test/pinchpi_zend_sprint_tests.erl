@@ -606,3 +606,25 @@ batch24_type_checks_argcount_undef_const_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"5|1|1|1">>, Out).
+
+batch25_warnings_and_handlers_test() ->
+    Code =
+        <<
+            "<?php "
+            "$errs = []; "
+            "set_error_handler(function($lvl, $msg) use (&$errs) { "
+            "  return true; "
+            "}); "
+            "$x = $undef_var ?? 'fallback'; "
+            "$a = ['k' => 1]; "
+            "$y = $a['missing'] ?? 'miss'; "
+            "echo $undef2, '|', $a['nope'], '|', $x, '|', $y; "
+            "restore_error_handler(); "
+            "set_exception_handler(function($e) { echo 'H:' . $e->getMessage(); }); "
+            "throw new Exception('boom');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"||fallback|missH:boom">>, Out),
+    %% Without error handler, undefined variable emits Warning
+    {ok, WarnOut, _} = pinchpi_eval:run(<<"<?php echo $no_such_var;">>),
+    ?assertNotEqual(nomatch, binary:match(WarnOut, <<"Warning: Undefined variable $no_such_var">>)).

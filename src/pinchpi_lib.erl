@@ -1,6 +1,6 @@
 -module(pinchpi_lib).
 
--export([call/3, has_builtin/1]).
+-export([call/3, has_builtin/1, register_builtins/1, ns_op/4, handler_op/2]).
 
 -spec call(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -201,6 +201,28 @@ dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
     {ok, pinchpi_context:get_const(Ctx, Name) =/= error, Ctx};
+dispatch_ctx(<<"set_exception_handler">>, [Cb], Ctx) ->
+    {ok, handler_op({push, Cb}, exception), Ctx};
+dispatch_ctx(<<"restore_exception_handler">>, [], Ctx) ->
+    _ = handler_op(pop, exception),
+    {ok, true, Ctx};
+dispatch_ctx(<<"set_error_handler">>, [Cb], Ctx) ->
+    {ok, handler_op({push, Cb}, error), Ctx};
+dispatch_ctx(<<"restore_error_handler">>, [], Ctx) ->
+    _ = handler_op(pop, error),
+    {ok, true, Ctx};
+dispatch_ctx(<<"trigger_error">>, [Msg], Ctx) when is_binary(Msg) ->
+    Ctx1 = pinchpi_eval:emit_php_error(1024, Msg, 1, Ctx),
+    {ok, true, Ctx1};
+dispatch_ctx(<<"trigger_error">>, [Msg, Level], Ctx) when
+    is_binary(Msg) andalso is_integer(Level)
+->
+    Ctx1 = pinchpi_eval:emit_php_error(Level, Msg, 1, Ctx),
+    {ok, true, Ctx1};
+dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
+    {ok, pinchpi_array:new(), Ctx};
+dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
+    {ok, undefined, Ctx};
 dispatch_ctx(<<"getenv">>, [], Ctx) ->
     Env = pinchpi_context:get_env(Ctx),
     Arr = maps:fold(
@@ -252,6 +274,13 @@ has_builtin(Name) when is_binary(Name) ->
         <<"func_get_args">>,
         <<"define">>,
         <<"defined">>,
+        <<"set_exception_handler">>,
+        <<"restore_exception_handler">>,
+        <<"set_error_handler">>,
+        <<"restore_error_handler">>,
+        <<"trigger_error">>,
+        <<"debug_backtrace">>,
+        <<"debug_print_backtrace">>,
         <<"json_encode">>,
         <<"json_decode">>,
         <<"json_validate">>,
@@ -410,3 +439,178 @@ to_bool(<<>>) -> false;
 to_bool(<<"0">>) -> false;
 to_bool(undefined) -> false;
 to_bool(_) -> true.
+
+-spec register_builtins(pinchpi_context:ctx()) -> pinchpi_context:ctx().
+register_builtins(Ctx) ->
+    StdClass = pinchpi_struct:ast(class_def, #{name => <<"stdClass">>}),
+    Throwable = pinchpi_struct:ast(interface_def, #{name => <<"Throwable">>}),
+    {ok, RcMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(public string|object $target = '') {}">>
+    ),
+    RcClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionClass">>, members => RcMembers
+    }),
+    {ok, FiberMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(public mixed $callback = null) {}">>
+    ),
+    FiberClass = pinchpi_struct:ast(class_def, #{
+        name => <<"Fiber">>, members => FiberMembers
+    }),
+    {ok, ExcMembers} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "function __construct("
+            "public string $message = '', public int $code = 0, public ?Throwable $previous = null"
+            ") {} "
+            "function getMessage(): string { return $this->message; } "
+            "function getCode(): int { return $this->code; } "
+            "function getFile(): string { return '/eval'; } "
+            "function getLine(): int { return 1; } "
+            "function getTrace(): array { return []; } "
+            "function getTraceAsString(): string { return ''; } "
+            "function getPrevious(): ?Throwable { return $this->previous; } "
+            "function __toString(): string { return get_class($this) . ': ' . $this->message; }"
+        >>
+    ),
+    ExcClass = pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => ExcMembers}),
+    {ok, SpvMembers} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "function __construct(private mixed $value) {} "
+            "function getValue(): mixed { return $this->value; }"
+        >>
+    ),
+    SpvClass = pinchpi_struct:ast(class_def, #{
+        name => <<"SensitiveParameterValue">>, members => SpvMembers
+    }),
+    WeakMapClass = pinchpi_struct:ast(class_def, #{name => <<"WeakMap">>}),
+    Ctx1 = pinchpi_context:register_class(Ctx, <<"stdClass">>, StdClass),
+    Ctx1a = pinchpi_context:register_class(Ctx1, <<"ReflectionClass">>, RcClass),
+    Ctx1b = pinchpi_context:register_class(Ctx1a, <<"Fiber">>, FiberClass),
+    Ctx1c = pinchpi_context:register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
+    Ctx1d = pinchpi_context:register_class(Ctx1c, <<"WeakMap">>, WeakMapClass),
+    Ctx2 = pinchpi_context:register_class(Ctx1d, <<"Throwable">>, Throwable),
+    ExcDefs = [
+        {<<"Exception">>, undefined, [<<"Throwable">>]},
+        {<<"Error">>, undefined, [<<"Throwable">>]},
+        {<<"TypeError">>, <<"Error">>, []},
+        {<<"ArgumentCountError">>, <<"TypeError">>, []},
+        {<<"ValueError">>, <<"Error">>, []},
+        {<<"ArithmeticError">>, <<"Error">>, []},
+        {<<"DivisionByZeroError">>, <<"Error">>, []},
+        {<<"FiberError">>, <<"Error">>, []},
+        {<<"LogicException">>, <<"Exception">>, []},
+        {<<"RuntimeException">>, <<"Exception">>, []},
+        {<<"InvalidArgumentException">>, <<"LogicException">>, []},
+        {<<"OutOfBoundsException">>, <<"RuntimeException">>, []},
+        {<<"RangeException">>, <<"RuntimeException">>, []},
+        {<<"BadMethodCallException">>, <<"LogicException">>, []}
+    ],
+    Ctx3 = lists:foldl(
+        fun({N, Ext, Impl}, Acc) ->
+            pinchpi_context:register_class(
+                Acc, N, ExcClass#{name := N, extends => Ext, implements => Impl}
+            )
+        end,
+        Ctx2,
+        ExcDefs
+    ),
+    Consts = [
+        {<<"PHP_INT_MAX">>, 9223372036854775807},
+        {<<"PHP_INT_MIN">>, -9223372036854775808},
+        {<<"PHP_INT_SIZE">>, 8},
+        {<<"PHP_EOL">>, <<"\n">>},
+        {<<"PHP_VERSION">>, <<"8.4.0">>},
+        {<<"PHP_MAJOR_VERSION">>, 8},
+        {<<"PHP_MINOR_VERSION">>, 4},
+        {<<"DIRECTORY_SEPARATOR">>, <<"/">>},
+        {<<"E_ALL">>, 32767},
+        {<<"E_ERROR">>, 1},
+        {<<"E_WARNING">>, 2},
+        {<<"E_PARSE">>, 4},
+        {<<"E_NOTICE">>, 8},
+        {<<"E_CORE_ERROR">>, 16},
+        {<<"E_CORE_WARNING">>, 32},
+        {<<"E_COMPILE_ERROR">>, 64},
+        {<<"E_COMPILE_WARNING">>, 128},
+        {<<"E_USER_ERROR">>, 256},
+        {<<"E_USER_WARNING">>, 512},
+        {<<"E_USER_NOTICE">>, 1024},
+        {<<"E_STRICT">>, 2048},
+        {<<"E_RECOVERABLE_ERROR">>, 4096},
+        {<<"E_DEPRECATED">>, 8192},
+        {<<"E_USER_DEPRECATED">>, 16384},
+        {<<"SORT_ASC">>, 4},
+        {<<"SORT_DESC">>, 3},
+        {<<"SORT_REGULAR">>, 0},
+        {<<"SORT_NUMERIC">>, 1},
+        {<<"SORT_STRING">>, 2},
+        {<<"SORT_NATURAL">>, 6},
+        {<<"SORT_FLAG_CASE">>, 8},
+        {<<"CASE_LOWER">>, 0},
+        {<<"CASE_UPPER">>, 1},
+        {<<"COUNT_NORMAL">>, 0},
+        {<<"COUNT_RECURSIVE">>, 1},
+        {<<"ASSERT_ACTIVE">>, 1},
+        {<<"ASSERT_CALLBACK">>, 2},
+        {<<"ASSERT_BAIL">>, 3},
+        {<<"ASSERT_WARNING">>, 4},
+        {<<"ASSERT_EXCEPTION">>, 5},
+        {<<"M_PI">>, 3.141592653589793},
+        {<<"M_E">>, 2.718281828459045},
+        {<<"PHP_SAPI">>, <<"cli">>},
+        {<<"PHP_OS">>, <<"Linux">>},
+        {<<"PHP_OS_FAMILY">>, <<"Linux">>},
+        {<<"ZEND_THREAD_SAFE">>, false},
+        {<<"ZEND_DEBUG_BUILD">>, false}
+    ],
+    lists:foldl(fun({K, V}, Acc) -> pinchpi_context:define_const(Acc, K, V) end, Ctx3, Consts).
+
+-spec ns_op(qualify | lookup, binary(), binary(), term()) -> term().
+ns_op(qualify, Name, <<>>, _) ->
+    string:trim(Name, leading, [$\\]);
+ns_op(qualify, <<"\\", Rest/binary>>, _Ns, _) ->
+    Rest;
+ns_op(qualify, Name, Ns, _) ->
+    <<Ns/binary, "\\", Name/binary>>;
+ns_op(lookup, <<"\\", Rest/binary>>, _Ns, Map) ->
+    maps:find(string:lowercase(Rest), Map);
+ns_op(lookup, Name, <<>>, Map) ->
+    maps:find(string:lowercase(Name), Map);
+ns_op(lookup, Name, Ns, Map) ->
+    Qualified = string:lowercase(<<Ns/binary, "\\", Name/binary>>),
+    case maps:find(Qualified, Map) of
+        {ok, _} = Hit -> Hit;
+        error -> maps:find(string:lowercase(Name), Map)
+    end.
+
+-spec handler_op({push, term()} | pop | get | clear, exception | error) -> term().
+handler_op(clear, Kind) ->
+    erlang:erase({pinchpi_handler, Kind}),
+    ok;
+handler_op({push, Handler}, Kind) ->
+    Key = {pinchpi_handler, Kind},
+    Stack =
+        case erlang:get(Key) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    Prev =
+        case Stack of
+            [H | _] -> H;
+            [] -> undefined
+        end,
+    erlang:put(Key, [Handler | Stack]),
+    Prev;
+handler_op(pop, Kind) ->
+    Key = {pinchpi_handler, Kind},
+    case erlang:get(Key) of
+        [_ | Rest] -> erlang:put(Key, Rest);
+        _ -> ok
+    end,
+    ok;
+handler_op(get, Kind) ->
+    case erlang:get({pinchpi_handler, Kind}) of
+        [H | _] when H =/= undefined -> {ok, H};
+        _ -> error
+    end.
