@@ -291,3 +291,16 @@ batch13_math_env_pad_divzero_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"4:9|255|1|0:1|1">>, Out).
+
+sandboxed_getenv_test() ->
+    Code =
+        <<
+            "<?php "
+            "$hostPath = getenv('PATH'); "
+            "$app = getenv('APP_ENV'); "
+            "$all = getenv(); "
+            "echo ($hostPath === false ? 'isolated' : 'leaked'), '|', "
+            "$app, '|', count($all), ':', $all['APP_ENV'];"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code, #{env => #{<<"APP_ENV">> => <<"sandbox">>}}),
+    ?assertEqual(<<"isolated|sandbox|1:sandbox">>, Out).

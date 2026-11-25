@@ -1,12 +1,16 @@
 -module(pinchpi_eval).
 
--export([run/1, eval_ast/2, eval_expr/2]).
+-export([run/1, run/2, eval_ast/2, eval_expr/2]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
 run(Source) when is_binary(Source) ->
+    run(Source, #{}).
+
+-spec run(binary(), map()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
+run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
     case pinchpi_parser:parse(Source) of
         {ok, AST} ->
-            Ctx0 = pinchpi_context:new(),
+            Ctx0 = pinchpi_context:new(Opts),
             try
                 {Result, Ctx1} = eval_stmts(AST, Ctx0),
                 Output = pinchpi_context:get_output(Ctx1),

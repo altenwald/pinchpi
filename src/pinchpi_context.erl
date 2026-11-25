@@ -2,6 +2,7 @@
 
 -export([
     new/0,
+    new/1,
     destroy/1,
     get_var/2,
     set_var/3,
@@ -25,7 +26,8 @@
     define_const/3,
     get_const/2,
     write_output/2,
-    get_output/1
+    get_output/1,
+    get_env/1
 ]).
 
 -export_type([ctx/0]).
@@ -38,6 +40,7 @@
     current_class = undefined :: binary() | undefined,
     current_ns = <<>> :: binary(),
     constants = #{} :: #{binary() => term()},
+    env = #{} :: #{binary() => binary()},
     output = [] :: [binary()]
 }).
 
@@ -45,7 +48,12 @@
 
 -spec new() -> ctx().
 new() ->
-    Ctx0 = #ctx{heap = pinchpi_mem:new()},
+    new(#{}).
+
+-spec new(map()) -> ctx().
+new(Opts) when is_map(Opts) ->
+    Env = maps:get(env, Opts, #{}),
+    Ctx0 = #ctx{heap = pinchpi_mem:new(), env = Env},
     register_builtins(Ctx0).
 
 -spec destroy(ctx()) -> ok.
@@ -88,7 +96,7 @@ bind_global(#ctx{frames = [_Only]} = Ctx, _Name) ->
 bind_global(#ctx{heap = Heap, frames = [Top | Middle]} = Ctx, Name) ->
     GlobalFrame = lists:last(Middle),
     {Ref, NewGlobal} = ensure_ref(Heap, GlobalFrame, Name),
-    NewMiddle = replace_last(Middle, NewGlobal),
+    NewMiddle = lists:droplast(Middle) ++ [NewGlobal],
     Ctx#ctx{frames = [Top#{Name => Ref} | NewMiddle]}.
 
 -spec push_frame(ctx()) -> ctx().
@@ -183,6 +191,10 @@ write_output(#ctx{output = Out} = Ctx, Bin) when is_binary(Bin) ->
 get_output(#ctx{output = Out}) ->
     iolist_to_binary(lists:reverse(Out)).
 
+-spec get_env(ctx()) -> #{binary() => binary()}.
+get_env(#ctx{env = Env}) ->
+    Env.
+
 %% Internal helpers
 
 -spec deref(pinchpi_mem:heap(), term()) -> term().
@@ -208,15 +220,19 @@ ensure_ref(Heap, Frame, Name) ->
             {Ref, Frame#{Name => Ref}}
     end.
 
--spec replace_last([map()], map()) -> [map()].
-replace_last([_], NewLast) -> [NewLast];
-replace_last([H | T], NewLast) -> [H | replace_last(T, NewLast)].
-
 -spec register_builtins(ctx()) -> ctx().
 register_builtins(Ctx) ->
     StdClass = pinchpi_struct:ast(class_def, #{name => <<"stdClass">>}),
     Throwable = pinchpi_struct:ast(interface_def, #{name => <<"Throwable">>}),
-    ExcClass = exception_class_def(),
+    {ok, ExcMembers} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "function __construct(public string $message = '', public int $code = 0) {} "
+            "function getMessage(): string { return $this->message; } "
+            "function getCode(): int { return $this->code; }"
+        >>
+    ),
+    ExcClass = pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => ExcMembers}),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx2 = register_class(Ctx1, <<"Throwable">>, Throwable),
     ExcNames = [
@@ -238,15 +254,3 @@ register_builtins(Ctx) ->
         Ctx2,
         ExcNames
     ).
-
--spec exception_class_def() -> pinchpi_struct:struct_map().
-exception_class_def() ->
-    {ok, Members} = pinchpi_parser:parse(
-        <<
-            "<?php "
-            "function __construct(public string $message = '', public int $code = 0) {} "
-            "function getMessage(): string { return $this->message; } "
-            "function getCode(): int { return $this->code; }"
-        >>
-    ),
-    pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => Members}).

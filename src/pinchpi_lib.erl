@@ -117,6 +117,21 @@ dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
     {ok, pinchpi_context:get_const(Ctx, Name) =/= error, Ctx};
+dispatch_ctx(<<"getenv">>, [], Ctx) ->
+    Env = pinchpi_context:get_env(Ctx),
+    Arr = maps:fold(
+        fun(K, V, Acc) -> pinchpi_array:put(Acc, K, V) end,
+        pinchpi_array:new(),
+        Env
+    ),
+    {ok, Arr, Ctx};
+dispatch_ctx(<<"getenv">>, [Name], Ctx) when is_binary(Name) ->
+    Res =
+        case maps:find(Name, pinchpi_context:get_env(Ctx)) of
+            {ok, Val} -> Val;
+            error -> false
+        end,
+    {ok, Res, Ctx};
 dispatch_ctx(<<"json_encode">>, [Val], Ctx) ->
     {ok, pinchpi_lib_json:encode(Val, Ctx), Ctx};
 dispatch_ctx(<<"json_decode">>, [Bin], Ctx) ->
