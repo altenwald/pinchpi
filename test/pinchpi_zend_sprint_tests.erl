@@ -587,6 +587,22 @@ batch23_exception_prop_type_names_weakmap_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     Expected =
-        <<"Unsupported operand types: array + int|",
-            "Unsupported operand types: stdClass + array|42|1|1|ok">>,
+        <<
+            "Unsupported operand types: array + int|",
+            "Unsupported operand types: stdClass + array|42|1|1|ok"
+        >>,
     ?assertEqual(Expected, Out).
+
+batch24_type_checks_argcount_undef_const_test() ->
+    Code =
+        <<
+            "<?php "
+            "function addInt(int $a, int $b = 1): int { return $a + $b; } "
+            "$e1 = 0; $e2 = 0; $e3 = 0; "
+            "try { addInt(); } catch (ArgumentCountError $e) { $e1 = 1; } "
+            "try { addInt([]); } catch (TypeError $e) { $e2 = 1; } "
+            "try { echo UNDEF_CONST_XYZ; } catch (Error $e) { $e3 = 1; } "
+            "echo addInt(2, '3'), '|', $e1, '|', $e2, '|', $e3;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"5|1|1|1">>, Out).

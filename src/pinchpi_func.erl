@@ -190,25 +190,29 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
     {PosArgs, _} = split_args(EvalArgs),
     Ctx1a = pinchpi_context:set_var(Ctx1, <<"__pinchpi_args__">>, PosArgs),
     Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1a, Env),
-    Ctx3 = bind_params(Params, EvalArgs, Ctx2),
-    PrevYields = erlang:put(pinchpi_yields, not_generator),
-    {Res, Ctx4} =
-        try
-            pinchpi_eval:eval_expr(Body, Ctx3)
-        after
-            ok
-        end,
-    Yields = erlang:put(pinchpi_yields, PrevYields),
-    Ctx5 = pinchpi_context:pop_frame(Ctx4),
-    case Yields of
-        L when is_list(L) ->
-            GenArr = build_yield_array(lists:reverse(L)),
-            {GenArr, Ctx5};
-        _ ->
-            case Res of
-                {return, Val} -> {Val, Ctx5};
-                {throw, _} = Sig -> {Sig, Ctx5};
-                _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
+    case bind_params(Params, EvalArgs, Ctx2) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, pinchpi_context:pop_frame(CtxErr)};
+        {ok, Ctx3} ->
+            PrevYields = erlang:put(pinchpi_yields, not_generator),
+            {Res, Ctx4} =
+                try
+                    pinchpi_eval:eval_expr(Body, Ctx3)
+                after
+                    ok
+                end,
+            Yields = erlang:put(pinchpi_yields, PrevYields),
+            Ctx5 = pinchpi_context:pop_frame(Ctx4),
+            case Yields of
+                L when is_list(L) ->
+                    GenArr = build_yield_array(lists:reverse(L)),
+                    {GenArr, Ctx5};
+                _ ->
+                    case Res of
+                        {return, Val} -> {Val, Ctx5};
+                        {throw, _} = Sig -> {Sig, Ctx5};
+                        _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
+                    end
             end
     end.
 
@@ -288,7 +292,7 @@ eval_single_arg(
     [pinchpi_struct:struct_map()],
     [{binary() | undefined, term()}],
     pinchpi_context:ctx()
-) -> pinchpi_context:ctx().
+) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
 bind_params(Params, EvalArgs, Ctx) ->
     {Positional, Named} = split_args(EvalArgs),
     bind_param_list(Params, Positional, Named, Ctx).
@@ -309,9 +313,9 @@ split_args(EvalArgs) ->
     [term()],
     #{binary() => term()},
     pinchpi_context:ctx()
-) -> pinchpi_context:ctx().
+) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
 bind_param_list([], _Pos, _Named, Ctx) ->
-    Ctx;
+    {ok, Ctx};
 bind_param_list(
     [#{'__struct__' := 'Elixir.PinchPi.AST.Param', name := Name, variadic := true} | Rest],
     Pos,
@@ -321,30 +325,163 @@ bind_param_list(
     Arr = lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Pos),
     bind_param_list(Rest, [], Named, pinchpi_context:set_var(Ctx, Name, Arr));
 bind_param_list(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.Param', name := Name, default := Default} | Rest],
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.Param',
+            name := Name,
+            type := Type,
+            default := Default
+        }
+        | Rest
+    ],
     Pos,
     Named,
     Ctx
 ) ->
     case maps:find(Name, Named) of
         {ok, Val} ->
-            bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, Val));
+            bind_typed_param(Name, Type, Val, Rest, Pos, Named, Ctx);
         error ->
-            bind_positional_or_default(Name, Default, Rest, Pos, Named, Ctx)
+            bind_positional_or_default(Name, Type, Default, Rest, Pos, Named, Ctx)
     end.
 
 -spec bind_positional_or_default(
     binary(),
+    binary() | undefined,
     pinchpi_struct:struct_map() | undefined,
     [pinchpi_struct:struct_map()],
     [term()],
     #{binary() => term()},
     pinchpi_context:ctx()
-) -> pinchpi_context:ctx().
-bind_positional_or_default(Name, _Default, Rest, [Val | PosRest], Named, Ctx) ->
-    bind_param_list(Rest, PosRest, Named, pinchpi_context:set_var(Ctx, Name, Val));
-bind_positional_or_default(Name, Default, Rest, [], Named, Ctx) when Default =/= undefined ->
+) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
+bind_positional_or_default(Name, Type, _Default, Rest, [Val | PosRest], Named, Ctx) ->
+    bind_typed_param(Name, Type, Val, Rest, PosRest, Named, Ctx);
+bind_positional_or_default(Name, Type, Default, Rest, [], Named, Ctx) when Default =/= undefined ->
     {Val, Ctx1} = pinchpi_eval:eval_expr(Default, Ctx),
-    bind_param_list(Rest, [], Named, pinchpi_context:set_var(Ctx1, Name, Val));
-bind_positional_or_default(Name, undefined, Rest, [], Named, Ctx) ->
-    bind_param_list(Rest, [], Named, pinchpi_context:set_var(Ctx, Name, undefined)).
+    bind_typed_param(Name, Type, Val, Rest, [], Named, Ctx1);
+bind_positional_or_default(Name, _Type, undefined, _Rest, [], _Named, Ctx) ->
+    Msg = <<"Too few arguments to function, missing $", Name/binary>>,
+    throw_func_error(<<"ArgumentCountError">>, Msg, Ctx).
+
+-spec bind_typed_param(
+    binary(),
+    binary() | undefined,
+    term(),
+    [pinchpi_struct:struct_map()],
+    [term()],
+    #{binary() => term()},
+    pinchpi_context:ctx()
+) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
+bind_typed_param(Name, undefined, Val, Rest, Pos, Named, Ctx) ->
+    bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, Val));
+bind_typed_param(Name, Type, Val, Rest, Pos, Named, Ctx) when is_binary(Type) ->
+    case coerce_param_type(Type, Val, Ctx) of
+        {ok, Coerced} ->
+            bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, Coerced));
+        error ->
+            Msg = <<"Argument $", Name/binary, " must be of type ", Type/binary>>,
+            throw_func_error(<<"TypeError">>, Msg, Ctx)
+    end.
+
+-spec throw_func_error(binary(), binary(), pinchpi_context:ctx()) ->
+    {{throw, term()}, pinchpi_context:ctx()}.
+throw_func_error(Cls, Msg, Ctx) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+    }),
+    {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    {{throw, ErrObj}, Ctx1}.
+
+-spec coerce_param_type(binary(), term(), pinchpi_context:ctx()) -> {ok, term()} | error.
+coerce_param_type(<<"mixed">>, Val, _Ctx) ->
+    {ok, Val};
+coerce_param_type(<<"?", _/binary>>, undefined, _Ctx) ->
+    {ok, undefined};
+coerce_param_type(<<"?", Inner/binary>>, Val, Ctx) ->
+    coerce_param_type(Inner, Val, Ctx);
+coerce_param_type(Type, Val, Ctx) ->
+    Alts = binary:split(Type, <<"|">>, [global]),
+    coerce_union_type(Alts, Val, Ctx).
+
+-spec coerce_union_type([binary()], term(), pinchpi_context:ctx()) -> {ok, term()} | error.
+coerce_union_type([], _Val, _Ctx) ->
+    error;
+coerce_union_type([T | Rest], Val, Ctx) ->
+    case coerce_single_type(string:lowercase(T), T, Val, Ctx) of
+        {ok, _} = Hit -> Hit;
+        error -> coerce_union_type(Rest, Val, Ctx)
+    end.
+
+-spec coerce_single_type(binary(), binary(), term(), pinchpi_context:ctx()) -> {ok, term()} | error.
+coerce_single_type(<<"null">>, _Orig, undefined, _Ctx) ->
+    {ok, undefined};
+coerce_single_type(<<"false">>, _Orig, false, _Ctx) ->
+    {ok, false};
+coerce_single_type(<<"true">>, _Orig, true, _Ctx) ->
+    {ok, true};
+coerce_single_type(<<"int">>, _Orig, undefined, _Ctx) ->
+    {ok, 0};
+coerce_single_type(<<"int">>, _Orig, V, _Ctx) when is_integer(V) ->
+    {ok, V};
+coerce_single_type(<<"int">>, _Orig, V, _Ctx) when is_float(V) ->
+    {ok, trunc(V)};
+coerce_single_type(<<"int">>, _Orig, V, _Ctx) when is_boolean(V) ->
+    {ok,
+        case V of
+            true -> 1;
+            false -> 0
+        end};
+coerce_single_type(<<"int">>, _Orig, V, _Ctx) when is_binary(V) ->
+    case string:to_integer(V) of
+        {I, <<>>} -> {ok, I};
+        _ -> error
+    end;
+coerce_single_type(<<"float">>, _Orig, undefined, _Ctx) ->
+    {ok, 0.0};
+coerce_single_type(<<"float">>, _Orig, V, _Ctx) when is_number(V) ->
+    {ok, float(V)};
+coerce_single_type(<<"float">>, _Orig, V, _Ctx) when is_boolean(V) ->
+    {ok,
+        case V of
+            true -> 1.0;
+            false -> 0.0
+        end};
+coerce_single_type(<<"string">>, _Orig, undefined, _Ctx) ->
+    {ok, <<>>};
+coerce_single_type(<<"string">>, _Orig, V, _Ctx) when is_binary(V) ->
+    {ok, V};
+coerce_single_type(<<"string">>, _Orig, V, _Ctx) when is_number(V) orelse is_boolean(V) ->
+    {ok, pinchpi_eval:to_php_string(V)};
+coerce_single_type(<<"bool">>, _Orig, undefined, _Ctx) ->
+    {ok, false};
+coerce_single_type(<<"bool">>, _Orig, V, _Ctx) when
+    is_boolean(V) orelse is_number(V) orelse is_binary(V)
+->
+    {ok, pinchpi_eval:to_php_bool(V)};
+coerce_single_type(
+    <<"closure">>, _Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C, _Ctx
+) ->
+    {ok, C};
+coerce_single_type(
+    <<"array">>, _Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A, _Ctx
+) ->
+    {ok, A};
+coerce_single_type(
+    <<"object">>, _Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = O, _Ctx
+) ->
+    {ok, O};
+coerce_single_type(
+    <<"iterable">>, _Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A, _Ctx
+) ->
+    {ok, A};
+coerce_single_type(<<"callable">>, _Orig, V, _Ctx) when
+    is_binary(V) orelse is_map(V)
+->
+    {ok, V};
+coerce_single_type(_, Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, Ctx) ->
+    case pinchpi_object:instance_of(Obj, Orig, Ctx) of
+        true -> {ok, Obj};
+        false -> error
+    end;
+coerce_single_type(_, _, _, _) ->
+    error.

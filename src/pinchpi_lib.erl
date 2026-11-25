@@ -370,6 +370,7 @@ has_builtin(Name) when is_binary(Name) ->
         <<"pow">>,
         <<"sqrt">>,
         <<"intdiv">>,
+        <<"fdiv">>,
         <<"sin">>,
         <<"cos">>,
         <<"tan">>,

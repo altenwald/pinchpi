@@ -1,6 +1,6 @@
 -module(pinchpi_eval).
 
--export([run/1, run/2, eval_ast/2, eval_expr/2]).
+-export([run/1, run/2, eval_ast/2, eval_expr/2, to_php_bool/1, to_php_string/1]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
 run(Source) when is_binary(Source) ->
@@ -351,8 +351,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EmptyExpr', expr := Expr}, Ctx) 
     {not to_php_bool(Val), Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value := Name}, Ctx) ->
     case pinchpi_context:get_const(Ctx, Name) of
-        {ok, Val} -> {Val, Ctx};
-        error -> {Name, Ctx}
+        {ok, Val} ->
+            {Val, Ctx};
+        error ->
+            Msg = <<"Undefined constant \"", Name/binary, "\"">>,
+            throw_php_error(<<"Error">>, Msg, Ctx)
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := null}, Ctx) ->
     {undefined, Ctx};
@@ -1018,7 +1021,7 @@ format_uncaught(
             _ -> <<": ", Msg/binary>>
         end,
     <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
-        " in /eval:1\nStack trace:\n#0 {main}\n">>;
+        " in /eval:1\nStack trace:\n#0 {main}\n  thrown in /eval on line 1\n">>;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
 
@@ -1034,14 +1037,19 @@ eval_include(Kind, RawPath, Ctx) ->
             end;
         error when Kind =:= require orelse Kind =:= require_once ->
             Msg = <<"Failed opening required '", RawPath/binary, "'">>,
-            Arg = pinchpi_struct:ast(arg, #{
-                value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
-            }),
-            {ErrObj, Ctx1} = pinchpi_object:new_instance(<<"Error">>, [Arg], Ctx),
-            {{throw, ErrObj}, Ctx1};
+            throw_php_error(<<"Error">>, Msg, Ctx);
         error ->
             {false, Ctx}
     end.
+
+-spec throw_php_error(binary(), binary(), pinchpi_context:ctx()) ->
+    {{throw, term()}, pinchpi_context:ctx()}.
+throw_php_error(Cls, Msg, Ctx) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+    }),
+    {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    {{throw, ErrObj}, Ctx1}.
 
 -spec eval_included_bin(binary(), pinchpi_context:ctx()) -> {term(), pinchpi_context:ctx()}.
 eval_included_bin(Bin, Ctx) ->
