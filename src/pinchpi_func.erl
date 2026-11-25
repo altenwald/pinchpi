@@ -85,6 +85,13 @@ invoke_callable(
     Ctx
 ) ->
     invoke_body(Params, Env, Body, EvalArgs, Ctx);
+invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, EvalArgs, Ctx) ->
+    {PosArgs, _Named} = split_args(EvalArgs),
+    ArgNodes = [
+        pinchpi_struct:ast(arg, #{value => pinchpi_struct:ast(literal, #{value => V, kind => raw})})
+     || V <- PosArgs
+    ],
+    pinchpi_object:call_method(Obj, <<"__invoke">>, ArgNodes, false, Ctx);
 invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->

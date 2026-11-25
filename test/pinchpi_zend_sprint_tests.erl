@@ -237,3 +237,21 @@ batch10_anon_class_first_class_callable_const_attr_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"15|8|AB|2">>, Out).
+
+batch11_use_alias_iface_multi_const_group_invoke_serialize_test() ->
+    Code =
+        <<
+            "<?php "
+            "use Foo\\Bar as Baz; "
+            "interface IA {} "
+            "interface IB {} "
+            "interface IC extends IA, IB {} "
+            "class Cfg { "
+            "  public const A = 10, B = 20; "
+            "  public function __invoke($x) { return $x + 1; } "
+            "} "
+            "$c = new Cfg(); "
+            "echo Cfg::A + Cfg::B, '|', $c(9), '|', serialize([1, 'a']);"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"30|10|a:2:{i:0;i:1;i:1;s:1:\"a\";}">>, Out).

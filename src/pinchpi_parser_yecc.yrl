@@ -10,7 +10,7 @@ Nonterminals
     opt_use use_list use_var
     attr_list attribute
     class_members class_member enum_members enum_member
-    opt_extends opt_implements name_list
+    opt_extends opt_implements opt_iface_extends name_list use_imports use_import const_decls const_decl
     match_arms match_arm_list match_arm match_conds
     switch_cases switch_case
     iface_members iface_member
@@ -116,7 +116,7 @@ stmt -> t_continue t_lnumber ';' : ast(continue_stmt, #{level => val('$2'), line
 stmt -> t_namespace name ';' : ast(namespace_stmt, #{name => '$2', line => line('$1')}).
 stmt -> t_namespace name block : [ast(namespace_stmt, #{name => '$2', line => line('$1')}), '$3'].
 stmt -> t_namespace block : [ast(namespace_stmt, #{name => <<>>, line => line('$1')}), '$2'].
-stmt -> t_use name_list ';' : [].
+stmt -> t_use use_imports ';' : [].
 stmt -> t_for '(' opt_expr_list ';' opt_expr_list ';' opt_expr_list ')' stmt :
     ast(for_stmt, #{init => '$3', 'cond' => '$5', step => '$7', body => '$9', line => line('$1')}).
 stmt -> t_foreach '(' expr t_as foreach_target ')' stmt :
@@ -174,9 +174,8 @@ stmt -> t_readonly t_class t_string opt_extends opt_implements '{' class_members
         attributes => [],
         line => line('$2')
     }).
-stmt -> t_interface t_string opt_extends '{' iface_members '}' :
-    Exts = case '$3' of undefined -> []; E -> [E] end,
-    ast(interface_def, #{name => val('$2'), extends => Exts, members => '$5', line => line('$1')}).
+stmt -> t_interface t_string opt_iface_extends '{' iface_members '}' :
+    ast(interface_def, #{name => val('$2'), extends => '$3', members => '$5', line => line('$1')}).
 stmt -> t_trait t_string '{' class_members '}' :
     ast(trait_def, #{name => val('$2'), members => '$4', line => line('$1')}).
 stmt -> t_enum t_string opt_return_type opt_implements '{' enum_members '}' :
@@ -496,7 +495,7 @@ name_list -> name : ['$1'].
 name_list -> name_list ',' name : '$1' ++ ['$3'].
 
 class_members -> '$empty' : [].
-class_members -> class_members class_member : '$1' ++ ['$2'].
+class_members -> class_members class_member : '$1' ++ lists:flatten(['$2']).
 
 class_member -> opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
     ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', line => line('$2')}).
@@ -529,14 +528,29 @@ class_member -> opt_visibility t_static opt_readonly opt_type t_variable opt_def
     }).
 class_member -> t_var t_variable opt_default ';' :
     ast(prop_def, #{name => val('$2'), default => '$3', visibility => public, line => line('$2')}).
-class_member -> opt_visibility t_const t_string '=' expr ';' :
-    ast(const_def, #{name => val('$3'), value => '$5', line => line('$2')}).
-class_member -> attr_list opt_visibility t_const t_string '=' expr ';' :
-    ast(const_def, #{name => val('$4'), value => '$6', line => line('$3')}).
+class_member -> opt_visibility t_const const_decls ';' :
+    '$3'.
+class_member -> attr_list opt_visibility t_const const_decls ';' :
+    '$4'.
 class_member -> t_use name_list ';' :
     ast(trait_use, #{traits => '$2', line => line('$1')}).
 class_member -> t_abstract opt_visibility t_function t_string '(' param_list ')' opt_return_type ';' :
     ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => undefined, line => line('$3')}).
+class_member -> t_abstract opt_visibility t_static t_function t_string '(' param_list ')' opt_return_type ';' :
+    ast(function_def, #{name => val('$5'), params => '$7', return_type => '$9', body => undefined, line => line('$4')}).
+
+opt_iface_extends -> '$empty' : [].
+opt_iface_extends -> t_extends name_list : '$2'.
+
+use_imports -> use_import : ['$1'].
+use_imports -> use_imports ',' use_import : '$1' ++ ['$3'].
+use_import -> name : '$1'.
+use_import -> name t_as t_string : '$1'.
+
+const_decls -> const_decl : ['$1'].
+const_decl -> t_string '=' expr :
+    ast(const_def, #{name => val('$1'), value => '$3', line => line('$1')}).
+const_decls -> const_decls ',' const_decl : '$1' ++ ['$3'].
 
 iface_members -> '$empty' : [].
 iface_members -> iface_members iface_member : '$1' ++ ['$2'].

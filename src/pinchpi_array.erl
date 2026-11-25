@@ -94,9 +94,11 @@ delete(
             Arr
     end.
 
--spec size(php_array()) -> non_neg_integer().
+-spec size(term()) -> non_neg_integer().
 size(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems}) ->
-    maps:size(Elems).
+    maps:size(Elems);
+size(_) ->
+    0.
 
 -spec keys(php_array()) -> [array_key()].
 keys(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', order := Order}) ->
@@ -136,7 +138,9 @@ normalize_key(false) ->
 normalize_key(undefined) ->
     <<>>;
 normalize_key(Bin) when is_binary(Bin) ->
-    maybe_bin_to_int(Bin).
+    maybe_bin_to_int(Bin);
+normalize_key(_) ->
+    <<>>.
 
 -spec maybe_bin_to_int(binary()) -> array_key().
 maybe_bin_to_int(Bin) ->

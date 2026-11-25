@@ -35,6 +35,12 @@ dispatch(<<"restore_error_handler">>, _) ->
     {ok, true};
 dispatch(<<"gc_collect_cycles">>, _) ->
     {ok, 0};
+dispatch(<<"spl_autoload_register">>, _) ->
+    {ok, true};
+dispatch(<<"register_shutdown_function">>, _) ->
+    {ok, true};
+dispatch(<<"serialize">>, [Val]) ->
+    {ok, php_serialize(Val)};
 dispatch(<<"assert">>, [Cond | _]) ->
     {ok, is_truthy(Cond)};
 dispatch(_, _) ->
@@ -200,3 +206,23 @@ print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, _In
     [Cls, <<" Object\n(\n)\n">>];
 print_r_io(_, _Indent) ->
     <<>>.
+
+-spec php_serialize(term()) -> binary().
+php_serialize(undefined) ->
+    <<"N;">>;
+php_serialize(true) ->
+    <<"b:1;">>;
+php_serialize(false) ->
+    <<"b:0;">>;
+php_serialize(I) when is_integer(I) ->
+    <<"i:", (integer_to_binary(I))/binary, ";">>;
+php_serialize(F) when is_float(F) ->
+    <<"d:", (float_to_binary(F, [compact, {decimals, 12}]))/binary, ";">>;
+php_serialize(B) when is_binary(B) ->
+    <<"s:", (integer_to_binary(byte_size(B)))/binary, ":\"", B/binary, "\";">>;
+php_serialize(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    Entries = iolist_to_binary([[php_serialize(K), php_serialize(V)] || {K, V} <- Pairs]),
+    <<"a:", (integer_to_binary(length(Pairs)))/binary, ":{", Entries/binary, "}">>;
+php_serialize(_) ->
+    <<"N;">>.
