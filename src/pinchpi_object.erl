@@ -157,6 +157,17 @@ call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) 
                 undefined -> {undefined, Ctx};
                 FiberObj -> {FiberObj, Ctx}
             end;
+        {<<"weakreference">>, <<"create">>} ->
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+            TargetObj = first_arg_val(EvalArgs),
+            {WrObj, Ctx2} = new_instance(<<"WeakReference">>, [], Ctx1),
+            case WrObj of
+                #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref} ->
+                    ok = pinchpi_context:write_heap(Ctx2, Ref, #{<<"__target">> => TargetObj}),
+                    {WrObj, Ctx2};
+                _ ->
+                    {WrObj, Ctx2}
+            end;
         _ ->
             invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx)
     end;
@@ -201,6 +212,25 @@ invoke_in_class(<<"ReflectionAttribute">>, MethodName, Env, ArgNodes, Ctx) when
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     Args = [V || {_, V} <- EvalArgs],
     invoke_refl_attr(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ReflectionMethod">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_refl_method(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ReflectionParameter">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_refl_param(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"WeakReference">>, <<"get">>, Env, _ArgNodes, Ctx) ->
+    case maps:get(<<"this">>, Env, undefined) of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref} ->
+            {maps:get(<<"__target">>, read_props(Ref, Ctx), undefined), Ctx};
+        _ ->
+            {undefined, Ctx}
+    end;
 invoke_in_class(<<"Fiber">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
@@ -390,6 +420,12 @@ invoke_reflection(
                     _ -> []
                 end,
             build_refl_attrs(Attrs, Args, Ctx);
+        <<"getMethod">> ->
+            [MName | _] = Args,
+            new_instance(<<"ReflectionMethod">>, raw_arg_nodes([TargetCls, MName]), Ctx);
+        <<"getProperty">> ->
+            [PName | _] = Args,
+            new_instance(<<"ReflectionProperty">>, raw_arg_nodes([TargetCls, PName]), Ctx);
         _ ->
             {undefined, Ctx}
     end;
@@ -460,6 +496,8 @@ invoke_refl_fn(
             );
         <<"getAttributes">> ->
             {pinchpi_array:new(), Ctx};
+        <<"getParameters">> ->
+            build_refl_params(Target, refl_fn_params(Target, Ctx), Ctx);
         _ ->
             {undefined, Ctx}
     end;
@@ -572,6 +610,150 @@ first_array_values([A | _]) ->
     pinchpi_array:values(A);
 first_array_values([]) ->
     [].
+
+-spec build_refl_params(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+build_refl_params(FnRef, Params, Ctx) ->
+    {_, Arr, CtxOut} = lists:foldl(
+        fun(_P, {Idx, Acc, AccCtx}) ->
+            {Obj, Ctx1} = new_instance(
+                <<"ReflectionParameter">>, raw_arg_nodes([FnRef, Idx]), AccCtx
+            ),
+            {Idx + 1, pinchpi_array:append(Acc, Obj), Ctx1}
+        end,
+        {0, pinchpi_array:new(), Ctx},
+        Params
+    ),
+    {Arr, CtxOut}.
+
+-spec invoke_refl_method(binary(), term(), [term()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_refl_method(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Args, Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    Cls = extract_class_name(maps:get(<<"class">>, Props, <<>>)),
+    MName = maps:get(<<"name">>, Props, <<>>),
+    MDef =
+        case find_method(Cls, MName, Ctx) of
+            {ok, Def} -> Def;
+            error -> #{}
+        end,
+    case MethodName of
+        <<"getName">> ->
+            {MName, Ctx};
+        <<"isPublic">> ->
+            {maps:get(visibility, MDef, public) =:= public, Ctx};
+        <<"isProtected">> ->
+            {maps:get(visibility, MDef, public) =:= protected, Ctx};
+        <<"isPrivate">> ->
+            {maps:get(visibility, MDef, public) =:= private, Ctx};
+        <<"isAbstract">> ->
+            {maps:get(body, MDef, []) =:= undefined, Ctx};
+        <<"getNumberOfParameters">> ->
+            {length(maps:get(params, MDef, [])), Ctx};
+        <<"getParameters">> ->
+            Arr = pinchpi_array:from_list([
+                {0, Cls},
+                {1, MName}
+            ]),
+            build_refl_params(Arr, maps:get(params, MDef, []), Ctx);
+        <<"invoke">> ->
+            case Args of
+                [Obj | CallArgs] when is_map(Obj) ->
+                    call_method(Obj, MName, raw_arg_nodes(CallArgs), false, Ctx);
+                [_ | CallArgs] ->
+                    call_static(Cls, MName, raw_arg_nodes(CallArgs), Ctx);
+                [] ->
+                    {undefined, Ctx}
+            end;
+        <<"invokeArgs">> ->
+            case Args of
+                [Obj, ArgArr | _] when is_map(Obj) ->
+                    call_method(
+                        Obj, MName, raw_arg_nodes(pinchpi_array:values(ArgArr)), false, Ctx
+                    );
+                [_, ArgArr | _] ->
+                    call_static(Cls, MName, raw_arg_nodes(pinchpi_array:values(ArgArr)), Ctx);
+                _ ->
+                    {undefined, Ctx}
+            end;
+        _ ->
+            {undefined, Ctx}
+    end;
+invoke_refl_method(_, _, _, Ctx) ->
+    {undefined, Ctx}.
+
+-spec invoke_refl_param(binary(), term(), [term()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_refl_param(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, _Args, Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    FnRef = maps:get(<<"fn">>, Props, <<>>),
+    ParamKey = maps:get(<<"param">>, Props, 0),
+    Params =
+        case FnRef of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} ->
+                case pinchpi_array:values(FnRef) of
+                    [Cls, MName] ->
+                        case find_method(extract_class_name(Cls), MName, Ctx) of
+                            {ok, #{params := Ps}} -> Ps;
+                            error -> []
+                        end;
+                    _ ->
+                        []
+                end;
+            _ ->
+                refl_fn_params(FnRef, Ctx)
+        end,
+    PDef =
+        case ParamKey of
+            Idx when is_integer(Idx), Idx >= 0, Idx < length(Params) ->
+                lists:nth(Idx + 1, Params);
+            PName when is_binary(PName) ->
+                case [P || #{name := N} = P <- Params, N =:= PName] of
+                    [H | _] -> H;
+                    [] -> #{}
+                end;
+            _ ->
+                #{}
+        end,
+    case MethodName of
+        <<"getName">> ->
+            {maps:get(name, PDef, <<>>), Ctx};
+        <<"isOptional">> ->
+            {
+                maps:get(default, PDef, undefined) =/= undefined orelse
+                    maps:get(variadic, PDef, false),
+                Ctx
+            };
+        <<"isDefaultValueAvailable">> ->
+            {maps:get(default, PDef, undefined) =/= undefined, Ctx};
+        <<"getDefaultValue">> ->
+            case maps:get(default, PDef, undefined) of
+                undefined -> {undefined, Ctx};
+                DefExpr -> pinchpi_eval:eval_expr(DefExpr, Ctx)
+            end;
+        <<"isPassedByReference">> ->
+            {maps:get(by_ref, PDef, false), Ctx};
+        <<"isVariadic">> ->
+            {maps:get(variadic, PDef, false), Ctx};
+        <<"hasType">> ->
+            {maps:get(type, PDef, undefined) =/= undefined, Ctx};
+        <<"allowsNull">> ->
+            Type = maps:get(type, PDef, undefined),
+            Allows =
+                Type =:= undefined orelse
+                    binary:match(Type, <<"?">>) =/= nomatch orelse
+                    binary:match(string:lowercase(Type), <<"null">>) =/= nomatch orelse
+                    string:lowercase(Type) =:= <<"mixed">>,
+            {Allows, Ctx};
+        _ ->
+            {undefined, Ctx}
+    end;
+invoke_refl_param(_, _, _, Ctx) ->
+    {undefined, Ctx}.
 
 -spec find_const(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.

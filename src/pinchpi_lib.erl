@@ -476,6 +476,25 @@ register_builtins(Ctx) ->
     RaClass = pinchpi_struct:ast(class_def, #{
         name => <<"ReflectionAttribute">>, members => RaMembers
     }),
+    {ok, RmMembers} = pinchpi_parser:parse(
+        <<
+            "<?php function __construct(",
+            "public string|object $class = '', public string $name = '') {}"
+        >>
+    ),
+    RmClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionMethod">>, members => RmMembers
+    }),
+    {ok, RpmMembers} = pinchpi_parser:parse(
+        <<
+            "<?php function __construct(",
+            "public mixed $fn = '', public int|string $param = 0) {}"
+        >>
+    ),
+    RpmClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionParameter">>, members => RpmMembers
+    }),
+    WrClass = pinchpi_struct:ast(class_def, #{name => <<"WeakReference">>}),
     {ok, FiberMembers} = pinchpi_parser:parse(
         <<"<?php function __construct(public mixed $callback = null) {}">>
     ),
@@ -515,7 +534,10 @@ register_builtins(Ctx) ->
     Ctx1a1 = pinchpi_context:register_class(Ctx1a, <<"ReflectionFunction">>, RfClass),
     Ctx1a2 = pinchpi_context:register_class(Ctx1a1, <<"ReflectionProperty">>, RpClass),
     Ctx1a3 = pinchpi_context:register_class(Ctx1a2, <<"ReflectionAttribute">>, RaClass),
-    Ctx1b = pinchpi_context:register_class(Ctx1a3, <<"Fiber">>, FiberClass),
+    Ctx1a4 = pinchpi_context:register_class(Ctx1a3, <<"ReflectionMethod">>, RmClass),
+    Ctx1a5 = pinchpi_context:register_class(Ctx1a4, <<"ReflectionParameter">>, RpmClass),
+    Ctx1a6 = pinchpi_context:register_class(Ctx1a5, <<"WeakReference">>, WrClass),
+    Ctx1b = pinchpi_context:register_class(Ctx1a6, <<"Fiber">>, FiberClass),
     Ctx1c = pinchpi_context:register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
     Ctx1d = pinchpi_context:register_class(Ctx1c, <<"WeakMap">>, WeakMapClass),
     Ctx2 = pinchpi_context:register_class(Ctx1d, <<"Throwable">>, Throwable),

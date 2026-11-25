@@ -713,3 +713,19 @@ batch29_reflection_and_goto_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"MyAttr|hi|2|1|7|1">>, Out).
+
+batch30_reflection_method_param_weakref_test() ->
+    Code =
+        <<
+            "<?php "
+            "class Calc { public function add(int $a, int $b = 5): int { return $a + $b; } } "
+            "$c = new Calc(); "
+            "$rm = new ReflectionMethod('Calc', 'add'); "
+            "$ps = $rm->getParameters(); "
+            "$wr = WeakReference::create($c); "
+            "echo $rm->getName(), '|', ($rm->isPublic() ? '1' : '0'), '|', "
+            "$rm->invoke($c, 3), '|', $ps[1]->getName(), '|', "
+            "$ps[1]->getDefaultValue(), '|', ($wr->get() === $c ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"add|1|8|b|5|1">>, Out).
