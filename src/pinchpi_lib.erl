@@ -181,6 +181,7 @@ has_builtin(Name) when is_binary(Name) ->
         <<"array_fill">>,
         <<"array_splice">>,
         <<"iterator_to_array">>,
+        <<"array_pad">>,
         <<"is_null">>,
         <<"is_bool">>,
         <<"is_int">>,
@@ -201,6 +202,8 @@ has_builtin(Name) when is_binary(Name) ->
         <<"register_shutdown_function">>,
         <<"serialize">>,
         <<"unserialize">>,
+        <<"time">>,
+        <<"getenv">>,
         <<"assert">>,
         <<"count">>,
         <<"in_array">>,
@@ -223,7 +226,13 @@ has_builtin(Name) when is_binary(Name) ->
         <<"ceil">>,
         <<"pow">>,
         <<"sqrt">>,
-        <<"intdiv">>
+        <<"intdiv">>,
+        <<"sin">>,
+        <<"cos">>,
+        <<"tan">>,
+        <<"log">>,
+        <<"exp">>,
+        <<"base_convert">>
     ]).
 
 -spec get_frame_args(pinchpi_context:ctx()) -> [term()].

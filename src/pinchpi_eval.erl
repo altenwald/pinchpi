@@ -376,7 +376,18 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     {LVal, Ctx1} = eval_node(L, Ctx),
     {RVal, Ctx2} = eval_node(R, Ctx1),
-    {eval_binop(Op, LVal, RVal), Ctx2};
+    case (Op =:= '/' orelse Op =:= '%') andalso to_php_num(RVal) == 0 of
+        true ->
+            Arg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{
+                    value => <<"Division by zero">>, kind => string
+                })
+            }),
+            {ErrObj, Ctx3} = pinchpi_object:new_instance(<<"DivisionByZeroError">>, [Arg], Ctx2),
+            {{throw, ErrObj}, Ctx3};
+        false ->
+            {eval_binop(Op, LVal, RVal), Ctx2}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := Op, expr := Expr}, Ctx) ->
     eval_unary(Op, Expr, Ctx).
 

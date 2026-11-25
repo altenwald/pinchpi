@@ -100,13 +100,17 @@ size(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems}) ->
 size(_) ->
     0.
 
--spec keys(php_array()) -> [array_key()].
+-spec keys(term()) -> [array_key()].
 keys(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', order := Order}) ->
-    lists:reverse(Order).
+    lists:reverse(Order);
+keys(_) ->
+    [].
 
--spec values(php_array()) -> [term()].
+-spec values(term()) -> [term()].
 values(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems, order := Order}) ->
-    [maps:get(K, Elems) || K <- lists:reverse(Order)].
+    [maps:get(K, Elems) || K <- lists:reverse(Order)];
+values(_) ->
+    [].
 
 -spec to_list(term()) -> [{array_key(), term()}].
 to_list(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems, order := Order}) ->

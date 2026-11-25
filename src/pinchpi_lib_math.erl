@@ -26,5 +26,29 @@ dispatch(<<"sqrt">>, [N]) when is_number(N) ->
     {ok, math:sqrt(N)};
 dispatch(<<"intdiv">>, [A, B]) when is_integer(A), is_integer(B), B =/= 0 ->
     {ok, A div B};
+dispatch(<<"sin">>, [N]) when is_number(N) ->
+    {ok, math:sin(N)};
+dispatch(<<"cos">>, [N]) when is_number(N) ->
+    {ok, math:cos(N)};
+dispatch(<<"tan">>, [N]) when is_number(N) ->
+    {ok, math:tan(N)};
+dispatch(<<"log">>, [N]) when is_number(N), N > 0 ->
+    {ok, math:log(N)};
+dispatch(<<"exp">>, [N]) when is_number(N) ->
+    {ok, math:exp(N)};
+dispatch(<<"base_convert">>, [Num, From, To]) when
+    is_integer(From), is_integer(To), From >= 2, From =< 36, To >= 2, To =< 36
+->
+    Bin =
+        case Num of
+            I when is_integer(I) -> integer_to_binary(I);
+            B when is_binary(B) -> B;
+            _ -> <<"0">>
+        end,
+    try binary_to_integer(Bin, From) of
+        Val -> {ok, string:lowercase(integer_to_binary(Val, To))}
+    catch
+        error:badarg -> {ok, <<"0">>}
+    end;
 dispatch(_, _) ->
     error.

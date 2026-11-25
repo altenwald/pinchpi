@@ -43,6 +43,13 @@ dispatch(<<"serialize">>, [Val]) ->
     {ok, php_serialize(Val)};
 dispatch(<<"unserialize">>, [Bin]) when is_binary(Bin) ->
     {ok, php_unserialize(Bin)};
+dispatch(<<"time">>, []) ->
+    {ok, erlang:system_time(second)};
+dispatch(<<"getenv">>, [Name]) when is_binary(Name) ->
+    case os:getenv(binary_to_list(Name)) of
+        false -> {ok, false};
+        Val -> {ok, list_to_binary(Val)}
+    end;
 dispatch(<<"assert">>, [Cond | _]) ->
     {ok, is_truthy(Cond)};
 dispatch(_, _) ->

@@ -75,7 +75,14 @@ call_method(
     _Nullsafe,
     Ctx
 ) ->
-    invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx).
+    invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
+call_method(_, MethodName, _ArgNodes, _Nullsafe, Ctx) ->
+    Msg = <<"Call to a member function ", MethodName/binary, "() on null">>,
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+    }),
+    {ErrObj, Ctx1} = new_instance(<<"Error">>, [Arg], Ctx),
+    {{throw, ErrObj}, Ctx1}.
 
 -spec clone_instance(term(), pinchpi_context:ctx()) ->
     {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.

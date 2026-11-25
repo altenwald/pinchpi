@@ -276,3 +276,18 @@ batch12_generators_array_callable_unserialize_splice_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"a0:30|12|7:1|2:3">>, Out).
+
+batch13_math_env_pad_divzero_test() ->
+    Code =
+        <<
+            "<?php "
+            "$p = array_pad([1, 2], 4, 9); "
+            "$b = base_convert('ff', 16, 10); "
+            "$t = time(); "
+            "$divErr = 0; "
+            "try { $z = 1 / 0; } catch (DivisionByZeroError $e) { $divErr = 1; } "
+            "echo count($p), ':', $p[3], '|', $b, '|', ($t > 0 ? '1' : '0'), '|', "
+            "(int)sin(0), ':', (int)cos(0), '|', $divErr;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"4:9|255|1|0:1|1">>, Out).

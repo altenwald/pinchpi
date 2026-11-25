@@ -66,6 +66,23 @@ dispatch(<<"array_fill">>, [Start, Num, Val], Ctx) when
     {ok, Res, Ctx};
 dispatch(<<"iterator_to_array">>, [Arr | _], Ctx) ->
     {ok, Arr, Ctx};
+dispatch(<<"array_pad">>, [Arr, Size, Val], Ctx) when is_integer(Size) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    Need = abs(Size) - length(Pairs),
+    Res =
+        case Need =< 0 of
+            true ->
+                Arr;
+            false ->
+                Pad = lists:duplicate(Need, {0, Val}),
+                NewPairs =
+                    case Size >= 0 of
+                        true -> Pairs ++ Pad;
+                        false -> Pad ++ Pairs
+                    end,
+                rekey_splice(NewPairs)
+        end,
+    {ok, Res, Ctx};
 dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
