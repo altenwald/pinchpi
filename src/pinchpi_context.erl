@@ -53,7 +53,8 @@ new() ->
 -spec new(map()) -> ctx().
 new(Opts) when is_map(Opts) ->
     Env = maps:get(env, Opts, #{}),
-    Ctx0 = #ctx{heap = pinchpi_mem:new(), env = Env},
+    RootFrame = init_superglobals(Opts, Env),
+    Ctx0 = #ctx{heap = pinchpi_mem:new(), frames = [RootFrame], env = Env},
     register_builtins(Ctx0).
 
 -spec destroy(ctx()) -> ok.
@@ -61,10 +62,21 @@ destroy(#ctx{heap = Heap}) ->
     pinchpi_mem:destroy(Heap).
 
 -spec get_var(ctx(), binary()) -> term().
-get_var(#ctx{heap = Heap, frames = [Frame | _]}, Name) ->
+get_var(#ctx{heap = Heap, frames = [Frame | _] = Frames}, Name) ->
     case maps:find(Name, Frame) of
-        {ok, Val} -> deref(Heap, Val);
-        error -> undefined
+        {ok, Val} ->
+            deref(Heap, Val);
+        error ->
+            case is_superglobal(Name) of
+                true ->
+                    Root = lists:last(Frames),
+                    case maps:find(Name, Root) of
+                        {ok, RootVal} -> deref(Heap, RootVal);
+                        error -> undefined
+                    end;
+                false ->
+                    undefined
+            end
     end.
 
 -spec set_var(ctx(), binary(), term()) -> ctx().
@@ -254,3 +266,71 @@ register_builtins(Ctx) ->
         Ctx2,
         ExcNames
     ).
+
+-spec init_superglobals(map(), map()) -> #{binary() => pinchpi_array:php_array()}.
+init_superglobals(Opts, Env) ->
+    Get = to_php_array(maps:get(get, Opts, #{})),
+    Post = to_php_array(maps:get(post, Opts, #{})),
+    Cookie = to_php_array(maps:get(cookie, Opts, #{})),
+    Files = to_php_array(maps:get(files, Opts, #{})),
+    EnvArr = to_php_array(Env),
+    DefaultServer = #{<<"PHP_SELF">> => <<"/eval">>, <<"REQUEST_METHOD">> => <<"GET">>},
+    ServerMap = maps:merge(DefaultServer, to_erl_map(maps:get(server, Opts, #{}))),
+    Server = to_php_array(ServerMap),
+    Request =
+        case maps:find(request, Opts) of
+            {ok, R} -> to_php_array(R);
+            error -> pinchpi_array:merge(pinchpi_array:merge(Get, Post), Cookie)
+        end,
+    #{
+        <<"_GET">> => Get,
+        <<"_POST">> => Post,
+        <<"_COOKIE">> => Cookie,
+        <<"_FILES">> => Files,
+        <<"_ENV">> => EnvArr,
+        <<"_SERVER">> => Server,
+        <<"_REQUEST">> => Request
+    }.
+
+-spec to_php_array(pinchpi_array:php_array() | map()) -> pinchpi_array:php_array().
+to_php_array(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    Arr;
+to_php_array(Map) when is_map(Map) ->
+    lists:foldl(
+        fun({K, V}, Acc) ->
+            Val =
+                case is_map(V) andalso not is_struct_map(V) of
+                    true -> to_php_array(V);
+                    false -> V
+                end,
+            pinchpi_array:put(Acc, K, Val)
+        end,
+        pinchpi_array:new(),
+        lists:sort(maps:to_list(Map))
+    );
+to_php_array(_) ->
+    pinchpi_array:new().
+
+-spec to_erl_map(pinchpi_array:php_array() | map()) -> map().
+to_erl_map(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    maps:from_list(pinchpi_array:to_list(Arr));
+to_erl_map(Map) when is_map(Map) ->
+    Map;
+to_erl_map(_) ->
+    #{}.
+
+-spec is_struct_map(term()) -> boolean().
+is_struct_map(#{'__struct__' := _}) -> true;
+is_struct_map(_) -> false.
+
+-spec is_superglobal(binary()) -> boolean().
+is_superglobal(Name) ->
+    lists:member(Name, [
+        <<"_GET">>,
+        <<"_POST">>,
+        <<"_COOKIE">>,
+        <<"_FILES">>,
+        <<"_SERVER">>,
+        <<"_ENV">>,
+        <<"_REQUEST">>
+    ]).

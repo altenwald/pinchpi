@@ -304,3 +304,30 @@ sandboxed_getenv_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code, #{env => #{<<"APP_ENV">> => <<"sandbox">>}}),
     ?assertEqual(<<"isolated|sandbox|1:sandbox">>, Out).
+
+sandboxed_superglobals_test() ->
+    Code =
+        <<
+            "<?php "
+            "function readSuper(): string { "
+            "  return $_GET['id'] . ':' . $_POST['name'] . ':' . $_REQUEST['id'] . ':' . "
+            "         $_SERVER['HTTP_HOST'] . ':' . $_ENV['MODE']; "
+            "} "
+            "echo count($_COOKIE), '|', count($_FILES), '|', "
+            "$_SERVER['REQUEST_METHOD'], '|', readSuper();"
+        >>,
+    DefaultCode =
+        <<
+            "<?php echo count($_GET), '|', count($_POST), '|', "
+            "$_SERVER['REQUEST_METHOD'], '|', $_SERVER['PHP_SELF'];"
+        >>,
+    {ok, OutDefault, _} = pinchpi_eval:run(DefaultCode),
+    ?assertEqual(<<"0|0|GET|/eval">>, OutDefault),
+    Opts = #{
+        get => #{<<"id">> => <<"42">>},
+        post => #{<<"name">> => <<"Ada">>},
+        server => #{<<"HTTP_HOST">> => <<"example.test">>},
+        env => #{<<"MODE">> => <<"prod">>}
+    },
+    {ok, OutCustom, _} = pinchpi_eval:run(Code, Opts),
+    ?assertEqual(<<"0|0|GET|42:Ada:42:example.test:prod">>, OutCustom).
