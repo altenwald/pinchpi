@@ -228,7 +228,12 @@ schemas() ->
         },
         'Elixir.PinchPi.AST.MatchExpr' => #{subject => undefined, arms => [], line => 1},
         'Elixir.PinchPi.AST.ArrowFn' => #{
-            params => [], return_type => undefined, expr => undefined, static => false, line => 1
+            params => [],
+            return_type => undefined,
+            expr => undefined,
+            static => false,
+            by_ref => false,
+            line => 1
         },
         'Elixir.PinchPi.AST.ClosureExpr' => #{
             params => [],
@@ -236,6 +241,7 @@ schemas() ->
             return_type => undefined,
             body => undefined,
             static => false,
+            by_ref => false,
             line => 1
         },
         'Elixir.PinchPi.AST.Param' => #{

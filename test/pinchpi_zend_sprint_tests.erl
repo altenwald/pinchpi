@@ -532,3 +532,39 @@ batch21_fs_behaviour_fiber_typeerror_abstract_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"11|1|done:go|N|1">>, Out).
+
+batch22_fiber_syntax_exception_test() ->
+    Code1 =
+        <<
+            "<?php "
+            "$f = new Fiber(function() { "
+            "  $cur = Fiber::getCurrent(); "
+            "  try { \\Fiber::suspend($cur !== null ? 'in' : 'no'); } "
+            "  catch (Exception $e) { \\Fiber::suspend('caught:' . $e->getMessage()); } "
+            "  return 'end'; "
+            "}); "
+            "$a = $f->start(); "
+            "$b = $f->throw(new Exception('boom')); "
+            "$f->resume(); "
+            "$fe = 0; "
+            "try { Fiber::suspend(1); } catch (FiberError $e) { $fe = 1; } "
+            "echo $a, '|', $b, '|', $f->getReturn(), '|', $fe;"
+        >>,
+    {ok, Out1, _} = pinchpi_eval:run(Code1),
+    ?assertEqual(<<"in|caught:boom|end|1">>, Out1),
+    Code2 =
+        <<
+            "<?php "
+            "namespace Foo; "
+            "class Bar { public static ?int $x = null; } "
+            "$a = new class {}; "
+            "$spv = new \\SensitiveParameterValue('sec'); "
+            "$x = 1; $arr = [&$x]; "
+            "$fn = fn&(&$v) => $v; "
+            "$e1 = new \\Exception('root'); "
+            "$e2 = new \\Exception('top', 1, $e1); "
+            "echo (str_starts_with(get_class($a), 'class@anonymous_') ? '1' : '0'), '|', "
+            "$spv->getValue(), '|', fdiv(10, 4), '|', $e2->getPrevious()->getMessage();"
+        >>,
+    {ok, Out2, _} = pinchpi_eval:run(Code2),
+    ?assertEqual(<<"1|sec|2.5|root">>, Out2).

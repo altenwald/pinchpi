@@ -296,16 +296,35 @@ register_builtins(Ctx) ->
     {ok, ExcMembers} = pinchpi_parser:parse(
         <<
             "<?php "
-            "function __construct(public string $message = '', public int $code = 0) {} "
+            "function __construct("
+            "public string $message = '', public int $code = 0, public ?Throwable $previous = null"
+            ") {} "
             "function getMessage(): string { return $this->message; } "
-            "function getCode(): int { return $this->code; }"
+            "function getCode(): int { return $this->code; } "
+            "function getFile(): string { return '/eval'; } "
+            "function getLine(): int { return 1; } "
+            "function getTrace(): array { return []; } "
+            "function getTraceAsString(): string { return ''; } "
+            "function getPrevious(): ?Throwable { return $this->previous; } "
+            "function __toString(): string { return get_class($this) . ': ' . $this->message; }"
         >>
     ),
     ExcClass = pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => ExcMembers}),
+    {ok, SpvMembers} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "function __construct(private mixed $value) {} "
+            "function getValue(): mixed { return $this->value; }"
+        >>
+    ),
+    SpvClass = pinchpi_struct:ast(class_def, #{
+        name => <<"SensitiveParameterValue">>, members => SpvMembers
+    }),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = register_class(Ctx1, <<"ReflectionClass">>, RcClass),
     Ctx1b = register_class(Ctx1a, <<"Fiber">>, FiberClass),
-    Ctx2 = register_class(Ctx1b, <<"Throwable">>, Throwable),
+    Ctx1c = register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
+    Ctx2 = register_class(Ctx1c, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"Error">>, undefined, [<<"Throwable">>]},

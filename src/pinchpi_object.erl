@@ -133,19 +133,32 @@ clone_instance(
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
-call_static(<<"Fiber">>, <<"suspend">>, ArgNodes, Ctx) ->
-    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-    Val = first_arg_val(EvalArgs),
-    Parent = erlang:get(pinchpi_fiber_parent),
-    Parent ! {fiber_suspend, self(), Val, Ctx1},
-    receive
-        {fiber_resume, ResumeVal} -> {ResumeVal, Ctx1}
-    after 5000 ->
-        {undefined, Ctx1}
-    end;
 call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) ->
     ClassName = resolve_class_ref(RawClassRef, Ctx),
-    invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx);
+    case {string:lowercase(string:trim(ClassName, leading, [$\\])), MethodName} of
+        {<<"fiber">>, <<"suspend">>} ->
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+            Val = first_arg_val(EvalArgs),
+            case erlang:get(pinchpi_fiber_parent) of
+                undefined ->
+                    throw_fiber_error(<<"Cannot suspend outside of a fiber">>, Ctx1);
+                Parent ->
+                    Parent ! {fiber_suspend, self(), Val, Ctx1},
+                    receive
+                        {fiber_resume, ResumeVal} -> {ResumeVal, Ctx1};
+                        {fiber_throw, ExcObj} -> {{throw, ExcObj}, Ctx1}
+                    after 5000 ->
+                        {undefined, Ctx1}
+                    end
+            end;
+        {<<"fiber">>, <<"getCurrent">>} ->
+            case erlang:get(pinchpi_current_fiber) of
+                undefined -> {undefined, Ctx};
+                FiberObj -> {FiberObj, Ctx}
+            end;
+        _ ->
+            invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx)
+    end;
 call_static(ClassExpr, MethodName, ArgNodes, Ctx) ->
     {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
     case Target of
@@ -531,19 +544,32 @@ find_method(ClassName, MethodName, Ctx) ->
 ) -> {term(), pinchpi_context:ctx()}.
 invoke_fiber(
     <<"start">>,
-    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref} = Obj,
     EvalArgs,
     Ctx
 ) ->
     PropMap = read_props(Ref, Ctx),
-    Cb = maps:get(<<"callback">>, PropMap, undefined),
-    Parent = self(),
-    Pid = spawn_link(fun() ->
-        erlang:put(pinchpi_fiber_parent, Parent),
-        {Res, FiberCtx} = pinchpi_func:invoke_callable(Cb, EvalArgs, Ctx),
-        Parent ! {fiber_done, self(), Res, FiberCtx}
-    end),
-    await_fiber(Pid, Ref, Ctx);
+    case maps:get(<<"__state">>, PropMap, <<"init">>) of
+        <<"init">> ->
+            Cb = maps:get(<<"callback">>, PropMap, undefined),
+            Parent = self(),
+            {Pid, MonRef} = spawn_monitor(fun() ->
+                erlang:put(pinchpi_fiber_parent, Parent),
+                erlang:put(pinchpi_current_fiber, Obj),
+                try pinchpi_func:invoke_callable(Cb, EvalArgs, Ctx) of
+                    {{throw, ExcObj}, ErrCtx} ->
+                        Parent ! {fiber_exception, self(), ExcObj, ErrCtx};
+                    {Res, FiberCtx} ->
+                        Parent ! {fiber_done, self(), Res, FiberCtx}
+                catch
+                    _Class:Reason ->
+                        Parent ! {fiber_crash, self(), Reason}
+                end
+            end),
+            await_fiber(Pid, MonRef, Ref, Ctx);
+        _ ->
+            throw_fiber_error(<<"Cannot start a fiber that has already been started">>, Ctx)
+    end;
 invoke_fiber(
     <<"resume">>,
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
@@ -551,10 +577,33 @@ invoke_fiber(
     Ctx
 ) ->
     PropMap = read_props(Ref, Ctx),
-    Pid = maps:get(<<"__pid">>, PropMap),
-    Val = first_arg_val(EvalArgs),
-    Pid ! {fiber_resume, Val},
-    await_fiber(Pid, Ref, Ctx);
+    case maps:get(<<"__state">>, PropMap, <<"init">>) of
+        <<"suspended">> ->
+            Pid = maps:get(<<"__pid">>, PropMap),
+            MonRef = maps:get(<<"__mon">>, PropMap),
+            Val = first_arg_val(EvalArgs),
+            Pid ! {fiber_resume, Val},
+            await_fiber(Pid, MonRef, Ref, Ctx);
+        _ ->
+            throw_fiber_error(<<"Cannot resume a fiber that is not suspended">>, Ctx)
+    end;
+invoke_fiber(
+    <<"throw">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    EvalArgs,
+    Ctx
+) ->
+    PropMap = read_props(Ref, Ctx),
+    case maps:get(<<"__state">>, PropMap, <<"init">>) of
+        <<"suspended">> ->
+            Pid = maps:get(<<"__pid">>, PropMap),
+            MonRef = maps:get(<<"__mon">>, PropMap),
+            ExcObj = first_arg_val(EvalArgs),
+            Pid ! {fiber_throw, ExcObj},
+            await_fiber(Pid, MonRef, Ref, Ctx);
+        _ ->
+            throw_fiber_error(<<"Cannot resume a fiber that is not suspended">>, Ctx)
+    end;
 invoke_fiber(
     <<"isTerminated">>,
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
@@ -582,27 +631,56 @@ invoke_fiber(
     _Args,
     Ctx
 ) ->
-    {maps:get(<<"__ret">>, read_props(Ref, Ctx), undefined), Ctx};
+    PropMap = read_props(Ref, Ctx),
+    case maps:get(<<"__state">>, PropMap, <<"init">>) of
+        <<"terminated">> -> {maps:get(<<"__ret">>, PropMap, undefined), Ctx};
+        _ -> throw_fiber_error(<<"Cannot get fiber return value: The fiber has not returned">>, Ctx)
+    end;
 invoke_fiber(_, _, _, Ctx) ->
     {undefined, Ctx}.
 
--spec await_fiber(pid(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+-spec await_fiber(pid(), reference(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
-await_fiber(Pid, Ref, Ctx) ->
+await_fiber(Pid, MonRef, Ref, Ctx) ->
     receive
         {fiber_suspend, Pid, Val, _FiberCtx} ->
-            Props1 = (read_props(Ref, Ctx))#{<<"__pid">> => Pid, <<"__state">> => <<"suspended">>},
+            Props1 = (read_props(Ref, Ctx))#{
+                <<"__pid">> => Pid, <<"__mon">> => MonRef, <<"__state">> => <<"suspended">>
+            },
             ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
             {Val, Ctx};
         {fiber_done, Pid, RetVal, _FiberCtx} ->
+            erlang:demonitor(MonRef, [flush]),
             Props1 = (read_props(Ref, Ctx))#{
                 <<"__state">> => <<"terminated">>, <<"__ret">> => RetVal
             },
             ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
-            {undefined, Ctx}
+            {undefined, Ctx};
+        {fiber_exception, Pid, ExcObj, _ErrCtx} ->
+            erlang:demonitor(MonRef, [flush]),
+            Props1 = (read_props(Ref, Ctx))#{<<"__state">> => <<"terminated">>},
+            ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
+            {{throw, ExcObj}, Ctx};
+        {fiber_crash, Pid, Reason} ->
+            erlang:demonitor(MonRef, [flush]),
+            Props1 = (read_props(Ref, Ctx))#{<<"__state">> => <<"terminated">>},
+            ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
+            erlang:error(Reason);
+        {'DOWN', MonRef, process, Pid, Reason} ->
+            Props1 = (read_props(Ref, Ctx))#{<<"__state">> => <<"terminated">>},
+            ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
+            erlang:error(Reason)
     after 5000 ->
         {undefined, Ctx}
     end.
+
+-spec throw_fiber_error(binary(), pinchpi_context:ctx()) ->
+    {{throw, term()}, pinchpi_context:ctx()}.
+throw_fiber_error(Msg, Ctx) ->
+    MsgNode = pinchpi_struct:ast(literal, #{value => Msg, kind => string, line => 1}),
+    ArgNode = pinchpi_struct:ast(arg, #{value => MsgNode, line => 1}),
+    {ExcObj, Ctx1} = new_instance(<<"FiberError">>, [ArgNode], Ctx),
+    {{throw, ExcObj}, Ctx1}.
 
 -spec first_arg_val([{binary() | undefined, term()}]) -> term().
 first_arg_val([{_, V} | _]) -> V;

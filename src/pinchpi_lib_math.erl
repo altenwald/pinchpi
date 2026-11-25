@@ -26,6 +26,8 @@ dispatch(<<"sqrt">>, [N]) when is_number(N) ->
     {ok, math:sqrt(N)};
 dispatch(<<"intdiv">>, [A, B]) when is_integer(A), is_integer(B), B =/= 0 ->
     {ok, A div B};
+dispatch(<<"fdiv">>, [A, B]) when is_number(A), is_number(B), B /= 0 ->
+    {ok, float(A) / float(B)};
 dispatch(<<"sin">>, [N]) when is_number(N) ->
     {ok, math:sin(N)};
 dispatch(<<"cos">>, [N]) when is_number(N) ->

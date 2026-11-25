@@ -105,6 +105,12 @@ expectf_to_regex(<<"%S", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, "[^\\n]*">>);
 expectf_to_regex(<<"%a", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, ".*">>);
+expectf_to_regex(<<"%A", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, ".*">>);
+expectf_to_regex(<<"%w", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "\\s*">>);
+expectf_to_regex(<<"%e", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "/">>);
 expectf_to_regex(<<"%d", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, "[+-]?[0-9]+">>);
 expectf_to_regex(<<"%i", Rest/binary>>, Acc) ->
@@ -115,6 +121,11 @@ expectf_to_regex(<<"%x", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, "[0-9a-fA-F]+">>);
 expectf_to_regex(<<"%c", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, ".">>);
+expectf_to_regex(<<"%r", Rest/binary>>, Acc) ->
+    case binary:split(Rest, <<"%r">>) of
+        [Rx, Tail] -> expectf_to_regex(Tail, <<Acc/binary, Rx/binary>>);
+        _ -> expectf_to_regex(Rest, <<Acc/binary, "%r">>)
+    end;
 expectf_to_regex(<<C, Rest/binary>>, Acc) ->
     Esc =
         case lists:member(C, "\\.^$*+?()[]{}|") of

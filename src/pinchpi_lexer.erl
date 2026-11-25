@@ -277,11 +277,15 @@ start_heredoc(Bin, #lex{line = Line} = Lex) ->
 
 -spec parse_heredoc_header(binary()) -> {heredoc | nowdoc, binary(), binary()}.
 parse_heredoc_header(<<"'", Rest/binary>>) ->
-    {Label, <<"'", Rem/binary>>} = take_ident(Rest),
-    {nowdoc, Label, Rem};
+    case take_ident(Rest) of
+        {Label, <<"'", Rem/binary>>} -> {nowdoc, Label, Rem};
+        {Label, Rem} -> {nowdoc, Label, Rem}
+    end;
 parse_heredoc_header(<<"\"", Rest/binary>>) ->
-    {Label, <<"\"", Rem/binary>>} = take_ident(Rest),
-    {heredoc, Label, Rem};
+    case take_ident(Rest) of
+        {Label, <<"\"", Rem/binary>>} -> {heredoc, Label, Rem};
+        {Label, Rem} -> {heredoc, Label, Rem}
+    end;
 parse_heredoc_header(Bin) ->
     {Label, Rem} = take_ident(Bin),
     {heredoc, Label, Rem}.

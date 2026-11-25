@@ -15,7 +15,7 @@ Nonterminals
     switch_cases switch_case
     iface_members iface_member
     encapsed_parts encapsed_part
-    name close_echo var_list declare_list declare_item.
+    name member_name close_echo var_list declare_list declare_item.
 
 Terminals
     t_inline_html t_open_tag t_open_tag_with_echo t_close_tag
@@ -251,8 +251,12 @@ expr -> primary : '$1'.
 expr -> '(' expr ')' : '$2'.
 expr -> t_fn '(' param_list ')' opt_return_type t_double_arrow expr :
     ast(arrow_fn, #{params => '$3', return_type => '$5', expr => '$7', static => false, line => line('$1')}).
+expr -> t_fn '&' '(' param_list ')' opt_return_type t_double_arrow expr :
+    ast(arrow_fn, #{params => '$4', return_type => '$6', expr => '$8', static => false, by_ref => true, line => line('$1')}).
 expr -> t_static t_fn '(' param_list ')' opt_return_type t_double_arrow expr :
     ast(arrow_fn, #{params => '$4', return_type => '$6', expr => '$8', static => true, line => line('$2')}).
+expr -> t_static t_fn '&' '(' param_list ')' opt_return_type t_double_arrow expr :
+    ast(arrow_fn, #{params => '$5', return_type => '$7', expr => '$9', static => true, by_ref => true, line => line('$2')}).
 expr -> t_cast expr : ast(cast_expr, #{type => val('$1'), expr => '$2', line => line('$1')}).
 expr -> t_print expr : ast(echo_stmt, #{exprs => ['$2'], line => line('$1')}).
 expr -> t_throw expr : ast(throw_expr, #{expr => '$2', line => line('$1')}).
@@ -326,10 +330,10 @@ expr -> expr '[' opt_expr ']' :
     ast(array_access, #{target => '$1', index => '$3', line => line('$2')}).
 expr -> expr '(' arg_list ')' :
     make_call('$1', '$3', line('$2')).
-expr -> expr t_object_operator t_string :
-    ast(prop_access, #{target => '$1', prop => val('$3'), nullsafe => false, line => line('$2')}).
-expr -> expr t_nullsafe_object_operator t_string :
-    ast(prop_access, #{target => '$1', prop => val('$3'), nullsafe => true, line => line('$2')}).
+expr -> expr t_object_operator member_name :
+    ast(prop_access, #{target => '$1', prop => '$3', nullsafe => false, line => line('$2')}).
+expr -> expr t_nullsafe_object_operator member_name :
+    ast(prop_access, #{target => '$1', prop => '$3', nullsafe => true, line => line('$2')}).
 
 primary -> t_lnumber : ast(literal, #{value => val('$1'), kind => int, line => line('$1')}).
 primary -> t_dnumber : ast(literal, #{value => val('$1'), kind => float, line => line('$1')}).
@@ -337,16 +341,16 @@ primary -> t_constant_encapsed_string : ast(literal, #{value => val('$1'), kind 
 primary -> t_variable : ast(variable, #{name => val('$1'), line => line('$1')}).
 primary -> name : ident_or_const('$1', 1).
 primary -> name '(' arg_list ')' : ast(call, #{name => '$1', args => '$3', line => line('$2')}).
-primary -> name t_paamayim_nekudotayim t_string '(' arg_list ')' :
-    ast(static_call, #{class => '$1', method => val('$3'), args => '$5', line => line('$2')}).
-primary -> t_variable t_paamayim_nekudotayim t_string '(' arg_list ')' :
-    ast(static_call, #{class => ast(variable, #{name => val('$1'), line => line('$1')}), method => val('$3'), args => '$5', line => line('$2')}).
-primary -> t_static t_paamayim_nekudotayim t_string '(' arg_list ')' :
-    ast(static_call, #{class => <<"static">>, method => val('$3'), args => '$5', line => line('$2')}).
-primary -> name t_paamayim_nekudotayim t_string :
-    ast(static_access, #{class => '$1', member => val('$3'), line => line('$2')}).
-primary -> t_static t_paamayim_nekudotayim t_string :
-    ast(static_access, #{class => <<"static">>, member => val('$3'), line => line('$2')}).
+primary -> name t_paamayim_nekudotayim member_name '(' arg_list ')' :
+    ast(static_call, #{class => '$1', method => '$3', args => '$5', line => line('$2')}).
+primary -> t_variable t_paamayim_nekudotayim member_name '(' arg_list ')' :
+    ast(static_call, #{class => ast(variable, #{name => val('$1'), line => line('$1')}), method => '$3', args => '$5', line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim member_name '(' arg_list ')' :
+    ast(static_call, #{class => <<"static">>, method => '$3', args => '$5', line => line('$2')}).
+primary -> name t_paamayim_nekudotayim member_name :
+    ast(static_access, #{class => '$1', member => '$3', line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim member_name :
+    ast(static_access, #{class => <<"static">>, member => '$3', line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_variable :
     ast(static_access, #{class => '$1', member => <<"$", (val('$3'))/binary>>, line => line('$2')}).
 primary -> t_static t_paamayim_nekudotayim t_variable :
@@ -390,8 +394,12 @@ primary -> t_match '(' expr ')' '{' match_arms '}' :
     ast(match_expr, #{subject => '$3', arms => '$6', line => line('$1')}).
 primary -> t_function '(' param_list ')' opt_use opt_return_type block :
     ast(closure_expr, #{params => '$3', use_vars => '$5', return_type => '$6', body => '$7', static => false, line => line('$1')}).
+primary -> t_function '&' '(' param_list ')' opt_use opt_return_type block :
+    ast(closure_expr, #{params => '$4', use_vars => '$6', return_type => '$7', body => '$8', static => false, by_ref => true, line => line('$1')}).
 primary -> t_static t_function '(' param_list ')' opt_use opt_return_type block :
     ast(closure_expr, #{params => '$4', use_vars => '$6', return_type => '$7', body => '$8', static => true, line => line('$2')}).
+primary -> t_static t_function '&' '(' param_list ')' opt_use opt_return_type block :
+    ast(closure_expr, #{params => '$5', use_vars => '$7', return_type => '$8', body => '$9', static => true, by_ref => true, line => line('$2')}).
 primary -> '"' encapsed_parts '"' :
     ast(interp_string, #{parts => '$2', line => line('$1')}).
 primary -> t_start_heredoc encapsed_parts t_end_heredoc :
@@ -407,7 +415,9 @@ array_item_list -> array_item : ['$1'].
 array_item_list -> array_item_list ',' array_item : '$1' ++ ['$3'].
 
 array_item -> expr : ast(array_item, #{value => '$1', line => maps:get(line, '$1', 1)}).
+array_item -> '&' expr : ast(array_item, #{value => '$2', by_ref => true, line => line('$1')}).
 array_item -> expr t_double_arrow expr : ast(array_item, #{key => '$1', value => '$3', line => line('$2')}).
+array_item -> expr t_double_arrow '&' expr : ast(array_item, #{key => '$1', value => '$4', by_ref => true, line => line('$2')}).
 array_item -> t_ellipsis expr : ast(array_item, #{value => '$2', unpack => true, line => line('$1')}).
 
 arg_list -> '$empty' : [].
@@ -473,6 +483,8 @@ opt_type -> type_expr : '$1'.
 
 opt_return_type -> '$empty' : undefined.
 opt_return_type -> ':' type_expr : '$2'.
+opt_return_type -> ':' t_static : <<"static">>.
+opt_return_type -> ':' '?' t_static : <<"?static">>.
 
 type_expr -> simple_type : '$1'.
 type_expr -> '?' simple_type : <<"?", ('$2')/binary>>.
@@ -481,7 +493,6 @@ type_expr -> type_expr '|' simple_type : <<('$1')/binary, "|", ('$3')/binary>>.
 simple_type -> name : '$1'.
 simple_type -> t_array : <<"array">>.
 simple_type -> t_callable : <<"callable">>.
-simple_type -> t_static : <<"static">>.
 
 opt_default -> '$empty' : undefined.
 opt_default -> '=' expr : '$2'.
@@ -493,6 +504,7 @@ use_list -> use_var : ['$1'].
 use_list -> use_list ',' use_var : '$1' ++ ['$3'].
 
 use_var -> t_variable : ast(variable, #{name => val('$1'), line => line('$1')}).
+use_var -> '&' t_variable : ast(variable, #{name => val('$2'), line => line('$1')}).
 
 %% Attributes, Classes, Enums
 
@@ -626,6 +638,23 @@ encapsed_part -> t_curly_open expr '}' : '$2'.
 name -> t_string : val('$1').
 name -> t_ns_separator t_string : <<"\\", (val('$2'))/binary>>.
 name -> name t_ns_separator t_string : <<('$1')/binary, "\\", (val('$3'))/binary>>.
+
+member_name -> t_string : val('$1').
+member_name -> t_throw : <<"throw">>.
+member_name -> t_list : <<"list">>.
+member_name -> t_match : <<"match">>.
+member_name -> t_fn : <<"fn">>.
+member_name -> t_empty : <<"empty">>.
+member_name -> t_isset : <<"isset">>.
+member_name -> t_clone : <<"clone">>.
+member_name -> t_new : <<"new">>.
+member_name -> t_default : <<"default">>.
+member_name -> t_yield : <<"yield">>.
+member_name -> t_use : <<"use">>.
+member_name -> t_enum : <<"enum">>.
+member_name -> t_readonly : <<"readonly">>.
+member_name -> t_array : <<"array">>.
+member_name -> t_callable : <<"callable">>.
 
 Erlang code.
 
