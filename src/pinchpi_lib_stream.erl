@@ -15,13 +15,19 @@ is_stream_builtin(Name) ->
         <<"fseek">>,
         <<"rewind">>,
         <<"ftell">>,
-        <<"stream_get_contents">>
+        <<"stream_get_contents">>,
+        <<"file_get_contents">>,
+        <<"file_exists">>,
+        <<"is_file">>,
+        <<"is_dir">>
     ]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()}.
 dispatch(<<"fopen">>, [Path, Mode | _], Ctx) when is_binary(Path), is_binary(Mode) ->
     case Path of
+        <<"php://output">> ->
+            {ok, pinchpi_struct:runtime(resource, #{type => output_stream, handle => output}), Ctx};
         <<"php://memory">> ->
             open_mem_stream(<<>>, Mode, Ctx);
         <<"php://temp", _/binary>> ->
@@ -169,8 +175,38 @@ dispatch(<<"stream_get_contents">>, [Res | _], Ctx) ->
         end,
         false
     );
+dispatch(<<"file_get_contents">>, [Path | _], Ctx) when is_binary(Path) ->
+    case pinchpi_context:resolve_include(Ctx, include, Path) of
+        {ok, NormPath, FsMod, FsOpts, Ctx1} ->
+            case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
+                {ok, Bin} -> {ok, Bin, Ctx1};
+                {error, _} -> {ok, false, Ctx1}
+            end;
+        _ ->
+            {ok, false, Ctx}
+    end;
+dispatch(<<"file_exists">>, [Path], Ctx) when is_binary(Path) ->
+    check_fs_regular(Path, Ctx);
+dispatch(<<"is_file">>, [Path], Ctx) when is_binary(Path) ->
+    check_fs_regular(Path, Ctx);
+dispatch(<<"is_dir">>, [Path], Ctx) when is_binary(Path) ->
+    {FsMod, FsOpts} = fs_cfg(Ctx),
+    {ok, pinchpi_fs:is_dir(FsMod, Path, FsOpts), Ctx};
 dispatch(_, _, Ctx) ->
     {ok, false, Ctx}.
+
+-spec check_fs_regular(binary(), pinchpi_context:ctx()) -> {ok, boolean(), pinchpi_context:ctx()}.
+check_fs_regular(Path, Ctx) ->
+    case pinchpi_context:resolve_include(Ctx, include, Path) of
+        {ok, NormPath, FsMod, FsOpts, Ctx1} ->
+            {ok, pinchpi_fs:is_regular(FsMod, NormPath, FsOpts), Ctx1};
+        _ ->
+            {ok, false, Ctx}
+    end.
+
+-spec fs_cfg(pinchpi_context:ctx()) -> {module(), map()}.
+fs_cfg(_Ctx) ->
+    {pinchpi_fs_sandbox, #{}}.
 
 -spec open_mem_stream(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
@@ -180,6 +216,12 @@ open_mem_stream(InitBuf, Mode, Ctx) ->
 
 -spec write_stream(term(), binary(), pinchpi_context:ctx()) ->
     {ok, integer() | false, pinchpi_context:ctx()}.
+write_stream(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Resource', type := output_stream},
+    Data,
+    Ctx
+) ->
+    {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
 write_stream(Res, Data, Ctx) ->
     with_stream(
         Res,

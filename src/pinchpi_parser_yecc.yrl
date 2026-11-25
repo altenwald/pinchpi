@@ -103,8 +103,8 @@ stmt -> t_static t_variable ';' :
 stmt -> t_static t_variable '=' expr ';' :
     ast(global_stmt, #{vars => [{static, val('$2'), '$4'}], line => line('$1')}).
 stmt -> t_unset '(' expr_list ')' ';' : ast(unset_stmt, #{vars => '$3', line => line('$1')}).
-stmt -> t_const t_string '=' expr ';' :
-    ast(const_def, #{name => val('$2'), value => '$4', line => line('$1')}).
+stmt -> t_const const_decls ';' : '$2'.
+stmt -> attr_list t_const const_decls ';' : '$3'.
 stmt -> t_return ';' : ast(return_stmt, #{expr => undefined, line => line('$1')}).
 stmt -> t_return expr ';' : ast(return_stmt, #{expr => '$2', line => line('$1')}).
 stmt -> t_if '(' expr ')' stmt else_if_list opt_else :
@@ -398,6 +398,8 @@ primary -> t_new t_class '(' arg_list ')' opt_extends opt_implements '{' class_m
     }).
 primary -> t_match '(' expr ')' '{' match_arms '}' :
     ast(match_expr, #{subject => '$3', arms => '$6', line => line('$1')}).
+primary -> attr_list t_function '(' param_list ')' opt_use opt_return_type block :
+    ast(closure_expr, #{params => '$4', use_vars => '$6', return_type => '$7', body => '$8', static => false, line => line('$2')}).
 primary -> t_function '(' param_list ')' opt_use opt_return_type block :
     ast(closure_expr, #{params => '$3', use_vars => '$5', return_type => '$6', body => '$7', static => false, line => line('$1')}).
 primary -> t_function '&' '(' param_list ')' opt_use opt_return_type block :
@@ -447,6 +449,15 @@ param_list -> param_nonempty ',' : '$1'.
 param_nonempty -> param : ['$1'].
 param_nonempty -> param_nonempty ',' param : '$1' ++ ['$3'].
 
+param -> attr_list opt_visibility opt_readonly opt_type t_variable opt_default :
+    ast(param, #{
+        name => val('$5'),
+        type => '$4',
+        default => '$6',
+        visibility => '$2',
+        readonly => '$3',
+        line => line('$5')
+    }).
 param -> opt_visibility opt_readonly opt_type t_ellipsis t_variable :
     ast(param, #{
         name => val('$5'),

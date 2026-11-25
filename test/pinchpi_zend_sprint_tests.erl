@@ -654,3 +654,19 @@ batch26_streams_visibility_abstract_final_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"hello|world|1|p|1|1">>, Out).
+
+batch27_grammar_and_fs_stream_test() ->
+    Code =
+        <<
+            "<?php "
+            "#[A1] const C1 = 10, C2 = 20; "
+            "class K { public const X = 30; } "
+            "$fn = #[A2] function(#[A3] int $a): int { return $a + 1; }; "
+            "$out = fopen('php://output', 'w'); "
+            "fwrite($out, 'hi:'); "
+            "fclose($out); "
+            "echo C1 + C2, '|', K::X, '|', $fn(4), '|', "
+            "(file_exists('/etc/passwd') ? 'Y' : 'N');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"hi:30|30|5|N">>, Out).
