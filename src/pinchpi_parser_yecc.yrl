@@ -310,10 +310,14 @@ expr -> t_clone expr : ast(unary_op, #{op => clone, expr => '$2', line => line('
 expr -> t_yield : ast(unary_op, #{op => yield, expr => undefined, line => line('$1')}).
 expr -> t_yield expr : ast(unary_op, #{op => yield, expr => '$2', line => line('$1')}).
 expr -> t_yield expr t_double_arrow expr : binop(yield_kv, '$2', '$4', line('$1')).
-expr -> t_include expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
-expr -> t_include_once expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
-expr -> t_require expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
-expr -> t_require_once expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
+expr -> t_include expr :
+    binop(include, ast(literal, #{value => include, kind => raw, line => line('$1')}), '$2', line('$1')).
+expr -> t_include_once expr :
+    binop(include, ast(literal, #{value => include_once, kind => raw, line => line('$1')}), '$2', line('$1')).
+expr -> t_require expr :
+    binop(include, ast(literal, #{value => require, kind => raw, line => line('$1')}), '$2', line('$1')).
+expr -> t_require_once expr :
+    binop(include, ast(literal, #{value => require_once, kind => raw, line => line('$1')}), '$2', line('$1')).
 expr -> t_inc expr : ast(unary_op, #{op => pre_inc, expr => '$2', line => line('$1')}).
 expr -> t_dec expr : ast(unary_op, #{op => pre_dec, expr => '$2', line => line('$1')}).
 expr -> expr t_inc : ast(unary_op, #{op => post_inc, expr => '$1', line => line('$2')}).

@@ -457,3 +457,53 @@ batch20_reflection_alias_uncaught_vardump_include_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"Greeter:7:1|ok:ok|1">>, Out).
+
+sandboxed_include_require_test() ->
+    Base = list_to_binary(
+        "/tmp/pinchpi_inc_" ++ integer_to_list(erlang:unique_integer([positive]))
+    ),
+    AllowedDir = <<Base/binary, "/allowed">>,
+    AllowedFile = <<AllowedDir/binary, "/lib.php">>,
+    SecretFile = <<Base/binary, "/secret.php">>,
+    TraversalFile = <<AllowedDir/binary, "/../secret.php">>,
+    ok = filelib:ensure_dir(binary_to_list(AllowedFile)),
+    ok = file:write_file(AllowedFile, <<"<?php $cnt++; return 99;">>),
+    ok = file:write_file(SecretFile, <<"<?php echo 'LEAKED';">>),
+    try
+        Code =
+            <<
+                "<?php "
+                "$cnt = 0; "
+                "$r1 = include '",
+                AllowedFile/binary,
+                "'; "
+                "$r2 = include_once '",
+                AllowedFile/binary,
+                "'; "
+                "$r3 = include '",
+                TraversalFile/binary,
+                "'; "
+                "$r4 = include 'relative.php'; "
+                "echo $cnt, '|', $r1, '|', ($r2 === true ? '1' : '0'), '|', "
+                "($r3 === false ? 'blk' : 'bad'), '|', ($r4 === false ? 'rel' : 'bad');"
+            >>,
+        {ok, Out1, _} = pinchpi_eval:run(Code, #{
+            include_paths => [<<AllowedDir/binary, "/*.php">>]
+        }),
+        ?assertEqual(<<"1|99|1|blk|rel">>, Out1),
+        ReqCode =
+            <<
+                "<?php "
+                "try { require '",
+                AllowedFile/binary,
+                "'; echo 'NO'; } "
+                "catch (Error $e) { echo 'DENIED'; }"
+            >>,
+        {ok, Out2, _} = pinchpi_eval:run(ReqCode),
+        ?assertEqual(<<"DENIED">>, Out2)
+    after
+        _ = file:delete(AllowedFile),
+        _ = file:delete(SecretFile),
+        _ = file:del_dir(AllowedDir),
+        _ = file:del_dir(Base)
+    end.

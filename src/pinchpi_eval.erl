@@ -402,6 +402,18 @@ eval_node(
     {V, Ctx2} = eval_node(VExpr, Ctx1),
     record_yield({kv, K, V}),
     {V, Ctx2};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.BinaryOp',
+        op := include,
+        left := #{value := Kind},
+        right := PathExpr
+    },
+    Ctx
+) ->
+    {PathVal, Ctx1} = eval_node(PathExpr, Ctx),
+    RawPath = to_php_string(PathVal),
+    eval_include(Kind, RawPath, Ctx1);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     {LVal, Ctx1} = eval_node(L, Ctx),
     {RVal, Ctx2} = eval_node(R, Ctx1),
@@ -1006,6 +1018,34 @@ format_uncaught(
         " in /eval:1\nStack trace:\n#0 {main}\n">>;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
+
+-spec eval_include(atom(), binary(), pinchpi_context:ctx()) -> {term(), pinchpi_context:ctx()}.
+eval_include(Kind, RawPath, Ctx) ->
+    case pinchpi_context:resolve_include(Ctx, Kind, RawPath) of
+        {already_included, Ctx1} ->
+            {true, Ctx1};
+        {ok, NormPath, Ctx1} ->
+            {ok, Bin} = file:read_file(NormPath),
+            case pinchpi_parser:parse(Bin) of
+                {ok, AST} ->
+                    case eval_stmts(AST, Ctx1) of
+                        {{return, V}, Ctx2} -> {V, Ctx2};
+                        {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                        {_, Ctx2} -> {1, Ctx2}
+                    end;
+                {error, _} ->
+                    {false, Ctx1}
+            end;
+        error when Kind =:= require orelse Kind =:= require_once ->
+            Msg = <<"Failed opening required '", RawPath/binary, "'">>,
+            Arg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+            }),
+            {ErrObj, Ctx1} = pinchpi_object:new_instance(<<"Error">>, [Arg], Ctx),
+            {{throw, ErrObj}, Ctx1};
+        error ->
+            {false, Ctx}
+    end.
 
 -spec eval_match_arms(term(), [{term(), pinchpi_struct:struct_map()}], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
