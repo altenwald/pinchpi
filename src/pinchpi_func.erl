@@ -62,10 +62,13 @@ make_arrow(
 
 -spec call(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
-call(<<"array_splice">>, [FirstArg | _] = ArgNodes, Ctx) ->
+call(Name, [FirstArg | _] = ArgNodes, Ctx) when
+    Name =:= <<"array_splice">> orelse Name =:= <<"array_push">> orelse
+        Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse Name =:= <<"sort">>
+->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     {PosArgs, _Named} = split_args(EvalArgs),
-    {Removed, NewArr} = pinchpi_lib_array:array_splice_mut(PosArgs),
+    {Res, NewArr} = pinchpi_lib_array:mutate_array(Name, PosArgs),
     Ctx2 =
         case FirstArg of
             #{
@@ -76,7 +79,7 @@ call(<<"array_splice">>, [FirstArg | _] = ArgNodes, Ctx) ->
             _ ->
                 Ctx1
         end,
-    {Removed, Ctx2};
+    {Res, Ctx2};
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     invoke_callable(Name, EvalArgs, Ctx1);

@@ -16,6 +16,38 @@ dispatch(<<"strtoupper">>, [S]) when is_binary(S) ->
     {ok, string:uppercase(S)};
 dispatch(<<"trim">>, [S]) when is_binary(S) ->
     {ok, string:trim(S)};
+dispatch(<<"trim">>, [S, Chars]) when is_binary(S) andalso is_binary(Chars) ->
+    {ok, string:trim(S, both, binary_to_list(Chars))};
+dispatch(<<"ltrim">>, [S]) when is_binary(S) ->
+    {ok, string:trim(S, leading)};
+dispatch(<<"ltrim">>, [S, Chars]) when is_binary(S) andalso is_binary(Chars) ->
+    {ok, string:trim(S, leading, binary_to_list(Chars))};
+dispatch(<<"rtrim">>, [S]) when is_binary(S) ->
+    {ok, string:trim(S, trailing)};
+dispatch(<<"rtrim">>, [S, Chars]) when is_binary(S) andalso is_binary(Chars) ->
+    {ok, string:trim(S, trailing, binary_to_list(Chars))};
+dispatch(<<"ucfirst">>, [<<C, Rest/binary>>]) ->
+    {ok, <<(string:uppercase(<<C>>))/binary, Rest/binary>>};
+dispatch(<<"ucfirst">>, [<<>>]) ->
+    {ok, <<>>};
+dispatch(<<"lcfirst">>, [<<C, Rest/binary>>]) ->
+    {ok, <<(string:lowercase(<<C>>))/binary, Rest/binary>>};
+dispatch(<<"lcfirst">>, [<<>>]) ->
+    {ok, <<>>};
+dispatch(<<"strpos">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strpos(Hay, Needle, 0)};
+dispatch(<<"strpos">>, [Hay, Needle, Offset]) when
+    is_binary(Hay) andalso is_binary(Needle) andalso is_integer(Offset)
+->
+    {ok, php_strpos(Hay, Needle, Offset)};
+dispatch(<<"stripos">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strpos(string:lowercase(Hay), string:lowercase(Needle), 0)};
+dispatch(<<"strrpos">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strrpos(Hay, Needle)};
+dispatch(<<"strstr">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strstr(Hay, Needle, false)};
+dispatch(<<"strstr">>, [Hay, Needle, Before]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strstr(Hay, Needle, Before)};
 dispatch(<<"substr">>, [S, Offset]) when is_binary(S) andalso is_integer(Offset) ->
     {ok, php_substr(S, Offset, undefined)};
 dispatch(<<"substr">>, [S, Offset, Len]) when
@@ -172,6 +204,38 @@ php_str_pad(S, Len, Pad) ->
             Reps = (Need div byte_size(Pad)) + 1,
             Extra = binary:part(binary:copy(Pad, Reps), 0, Need),
             <<S/binary, Extra/binary>>
+    end.
+
+-spec php_strpos(binary(), binary(), integer()) -> integer() | false.
+php_strpos(_Hay, <<>>, Offset) when Offset >= 0 ->
+    Offset;
+php_strpos(Hay, Needle, Offset) when Offset >= 0 andalso Offset =< byte_size(Hay) ->
+    case binary:match(Hay, Needle, [{scope, {Offset, byte_size(Hay) - Offset}}]) of
+        {Pos, _} -> Pos;
+        nomatch -> false
+    end;
+php_strpos(_, _, _) ->
+    false.
+
+-spec php_strrpos(binary(), binary()) -> integer() | false.
+php_strrpos(_Hay, <<>>) ->
+    false;
+php_strrpos(Hay, Needle) ->
+    case binary:matches(Hay, Needle) of
+        [] -> false;
+        Matches -> element(1, lists:last(Matches))
+    end.
+
+-spec php_strstr(binary(), binary(), term()) -> binary() | false.
+php_strstr(Hay, Needle, true) ->
+    case binary:match(Hay, Needle) of
+        {Pos, _} -> binary:part(Hay, 0, Pos);
+        nomatch -> false
+    end;
+php_strstr(Hay, Needle, _) ->
+    case binary:match(Hay, Needle) of
+        {Pos, _} -> binary:part(Hay, Pos, byte_size(Hay) - Pos);
+        nomatch -> false
     end.
 
 %% Internal helpers

@@ -1,6 +1,6 @@
 -module(pinchpi_lib_array).
 
--export([dispatch/3, array_splice_mut/1]).
+-export([dispatch/3, array_splice_mut/1, mutate_array/2]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -97,6 +97,22 @@ dispatch(<<"in_array">>, [Needle, Arr, Strict], Ctx) ->
     {ok, in_array(Needle, Arr, is_truthy(Strict)), Ctx};
 dispatch(<<"array_map">>, [Fn, Arr], Ctx) ->
     fold_arr(Fn, fun(K, _V, Res, Acc) -> [{K, Res} | Acc] end, Arr, Ctx);
+dispatch(<<"array_reverse">>, [Arr], Ctx) ->
+    {ok, array_reverse(Arr, false), Ctx};
+dispatch(<<"array_reverse">>, [Arr, Preserve], Ctx) ->
+    {ok, array_reverse(Arr, is_truthy(Preserve)), Ctx};
+dispatch(<<"array_filter">>, [Arr], Ctx) ->
+    Res = lists:foldl(
+        fun({K, V}, Acc) ->
+            case is_truthy(V) of
+                true -> pinchpi_array:put(Acc, K, V);
+                false -> Acc
+            end
+        end,
+        pinchpi_array:new(),
+        pinchpi_array:to_list(Arr)
+    ),
+    {ok, Res, Ctx};
 dispatch(<<"array_filter">>, [Arr, Fn], Ctx) ->
     fold_arr(
         Fn,
@@ -161,6 +177,44 @@ rekey_splice(Pairs) ->
         pinchpi_array:new(),
         Pairs
     ).
+
+-spec mutate_array(binary(), [term()]) -> {term(), pinchpi_array:php_array()}.
+mutate_array(<<"array_splice">>, Args) ->
+    array_splice_mut(Args);
+mutate_array(<<"array_push">>, [Arr | Vals]) ->
+    NewArr = lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, Arr, Vals),
+    {pinchpi_array:size(NewArr), NewArr};
+mutate_array(<<"array_pop">>, [Arr]) ->
+    case lists:reverse(pinchpi_array:to_list(Arr)) of
+        [] ->
+            {undefined, Arr};
+        [{K, V} | _] ->
+            {V, pinchpi_array:delete(Arr, K)}
+    end;
+mutate_array(<<"array_shift">>, [Arr]) ->
+    case pinchpi_array:to_list(Arr) of
+        [] ->
+            {undefined, Arr};
+        [{_K, V} | Rest] ->
+            {V, rekey_splice(Rest)}
+    end;
+mutate_array(<<"sort">>, [Arr]) ->
+    Sorted = lists:sort(pinchpi_array:values(Arr)),
+    {true, from_values(Sorted)};
+mutate_array(_, [Arr | _]) ->
+    {false, Arr};
+mutate_array(_, _) ->
+    {false, pinchpi_array:new()}.
+
+-spec array_reverse(pinchpi_array:php_array(), boolean()) -> pinchpi_array:php_array().
+array_reverse(Arr, true) ->
+    lists:foldl(
+        fun({K, V}, Acc) -> pinchpi_array:put(Acc, K, V) end,
+        pinchpi_array:new(),
+        lists:reverse(pinchpi_array:to_list(Arr))
+    );
+array_reverse(Arr, false) ->
+    rekey_splice(lists:reverse(pinchpi_array:to_list(Arr))).
 
 -spec array_slice(pinchpi_array:php_array(), integer(), integer() | undefined) ->
     pinchpi_array:php_array().

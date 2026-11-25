@@ -350,3 +350,22 @@ batch14_static_var_type_builtins_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"1:2|42:3.5:99:1|1|true">>, Out).
+
+batch15_string_array_mut_ob_test() ->
+    Code =
+        <<
+            "<?php "
+            "$a = [3, 1, 2]; "
+            "sort($a); "
+            "array_push($a, 4); "
+            "$last = array_pop($a); "
+            "$first = array_shift($a); "
+            "$rev = array_reverse($a); "
+            "$filt = array_values(array_filter([0, 1, '', 2, false])); "
+            "echo $last, ':', $first, ':', $rev[0], '|', "
+            "count($filt), ':', $filt[1], '|', "
+            "strpos('hello world', 'world'), ':', strrpos('ababa', 'a'), ':', "
+            "ucfirst('hi'), ':', strstr('a=1', '=');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"4:1:3|2:2|6:4:Hi:=1">>, Out).
