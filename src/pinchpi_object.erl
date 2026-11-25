@@ -9,7 +9,8 @@
     clone_instance/2,
     static_access/3,
     instance_of/3,
-    to_string/2
+    to_string/2,
+    method_exists/3
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -39,27 +40,53 @@ new_instance(ClassName, ArgNodes, Ctx) ->
 get_prop(undefined, _Prop, true, Ctx) ->
     {undefined, Ctx};
 get_prop(
-    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Props},
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Props} =
+        Obj,
     Prop,
     _Nullsafe,
     Ctx
 ) ->
     PropMap = read_props(Props, Ctx),
-    {maps:get(Prop, PropMap, undefined), Ctx};
+    case maps:find(Prop, PropMap) of
+        {ok, Val} ->
+            {Val, Ctx};
+        error ->
+            case find_method(ClassName, <<"__get">>, Ctx) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+                    PrevClass = pinchpi_context:get_current_class(Ctx),
+                    Ctx1 = pinchpi_context:set_current_class(Ctx, ClassName),
+                    {Res, Ctx2} = pinchpi_func:invoke_body(
+                        P, #{<<"this">> => Obj}, B, [{undefined, Prop}], Ctx1
+                    ),
+                    {Res, pinchpi_context:set_current_class(Ctx2, PrevClass)};
+                error ->
+                    {undefined, Ctx}
+            end
+    end;
 get_prop(_, _Prop, _Nullsafe, Ctx) ->
     {undefined, Ctx}.
 
 -spec set_prop(term(), binary(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 set_prop(
-    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Ref} = Obj,
     Prop,
     Val,
     Ctx
 ) when is_map(Ref) ->
     PropMap = read_props(Ref, Ctx),
-    ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
-    {Val, Ctx};
+    case not maps:is_key(Prop, PropMap) andalso find_method(ClassName, <<"__set">>, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+            PrevClass = pinchpi_context:get_current_class(Ctx),
+            Ctx1 = pinchpi_context:set_current_class(Ctx, ClassName),
+            {_Res, Ctx2} = pinchpi_func:invoke_body(
+                P, #{<<"this">> => Obj}, B, [{undefined, Prop}, {undefined, Val}], Ctx1
+            ),
+            {Val, pinchpi_context:set_current_class(Ctx2, PrevClass)};
+        _ ->
+            ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
+            {Val, Ctx}
+    end;
 set_prop(_, _Prop, Val, Ctx) ->
     {Val, Ctx}.
 
@@ -185,6 +212,14 @@ to_string(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName}
         error ->
             error
     end.
+
+-spec method_exists(term(), binary(), pinchpi_context:ctx()) -> boolean().
+method_exists(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Method, Ctx) ->
+    find_method(Cls, Method, Ctx) =/= error;
+method_exists(Cls, Method, Ctx) when is_binary(Cls) ->
+    find_method(Cls, Method, Ctx) =/= error;
+method_exists(_, _, _) ->
+    false.
 
 -spec static_access(
     binary() | pinchpi_struct:struct_map(),

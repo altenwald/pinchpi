@@ -1,6 +1,6 @@
 -module(pinchpi_lib_array).
 
--export([dispatch/3, array_splice_mut/1, mutate_array/2]).
+-export([dispatch/3, array_splice_mut/1, mutate_array/2, usort_with/3]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -169,6 +169,10 @@ dispatch(<<"array_filter">>, [Arr, Fn], Ctx) ->
         Arr,
         Ctx
     );
+dispatch(<<"array_reduce">>, [Arr, Fn], Ctx) ->
+    reduce_arr(pinchpi_array:values(Arr), Fn, undefined, Ctx);
+dispatch(<<"array_reduce">>, [Arr, Fn, Init], Ctx) ->
+    reduce_arr(pinchpi_array:values(Arr), Fn, Init, Ctx);
 dispatch(_, _, _) ->
     error.
 
@@ -282,6 +286,47 @@ array_reverse(Arr, false) ->
 -spec put_pairs([{pinchpi_array:array_key(), term()}]) -> pinchpi_array:php_array().
 put_pairs(Pairs) ->
     lists:foldl(fun({K, V}, Acc) -> pinchpi_array:put(Acc, K, V) end, pinchpi_array:new(), Pairs).
+
+-spec reduce_arr([term()], term(), term(), pinchpi_context:ctx()) ->
+    {ok, term(), pinchpi_context:ctx()}.
+reduce_arr([], _Fn, Acc, Ctx) ->
+    {ok, Acc, Ctx};
+reduce_arr([V | Rest], Fn, Acc, Ctx) ->
+    {NextAcc, Ctx1} = invoke_pair(Fn, Acc, V, Ctx),
+    reduce_arr(Rest, Fn, NextAcc, Ctx1).
+
+-spec usort_with(pinchpi_array:php_array(), term(), pinchpi_context:ctx()) ->
+    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+usort_with(Arr, Cmp, Ctx) ->
+    {Sorted, Ctx1} = ins_sort(pinchpi_array:values(Arr), Cmp, [], Ctx),
+    {from_values(Sorted), Ctx1}.
+
+-spec ins_sort([term()], term(), [term()], pinchpi_context:ctx()) ->
+    {[term()], pinchpi_context:ctx()}.
+ins_sort([], _Cmp, Acc, Ctx) ->
+    {Acc, Ctx};
+ins_sort([X | Xs], Cmp, Acc, Ctx) ->
+    {Acc1, Ctx1} = insert_cmp(X, Acc, Cmp, Ctx),
+    ins_sort(Xs, Cmp, Acc1, Ctx1).
+
+-spec insert_cmp(term(), [term()], term(), pinchpi_context:ctx()) ->
+    {[term()], pinchpi_context:ctx()}.
+insert_cmp(X, [], _Cmp, Ctx) ->
+    {[X], Ctx};
+insert_cmp(X, [Y | Ys], Cmp, Ctx) ->
+    {Res, Ctx1} = invoke_pair(Cmp, X, Y, Ctx),
+    case Res =< 0 of
+        true ->
+            {[X, Y | Ys], Ctx1};
+        false ->
+            {Tail, Ctx2} = insert_cmp(X, Ys, Cmp, Ctx1),
+            {[Y | Tail], Ctx2}
+    end.
+
+-spec invoke_pair(term(), term(), term(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_pair(Fn, A, B, Ctx) ->
+    pinchpi_func:invoke_callable(Fn, [{undefined, A}, {undefined, B}], Ctx).
 
 -spec array_slice(pinchpi_array:php_array(), integer(), integer() | undefined) ->
     pinchpi_array:php_array().

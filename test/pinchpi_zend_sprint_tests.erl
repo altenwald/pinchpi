@@ -416,3 +416,25 @@ batch18_catch_hierarchy_magic_call_tostring_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"E:bad|M|foo:2">>, Out).
+
+batch19_magic_get_set_usort_reduce_reflection_test() ->
+    Code =
+        <<
+            "<?php "
+            "class Bag { "
+            "  private array $d = []; "
+            "  public function __set($k, $v) { $this->d[$k] = $v; } "
+            "  public function __get($k) { return $this->d[$k] ?? null; } "
+            "  public function ping() { return 1; } "
+            "} "
+            "$b = new Bag(); "
+            "$b->x = 42; "
+            "$nums = [3, 1, 2]; "
+            "usort($nums, fn($a, $b) => $b <=> $a); "
+            "$sum = array_reduce($nums, fn($acc, $n) => $acc + $n, 10); "
+            "echo $b->x, '|', $nums[0], ':', $nums[2], '|', $sum, '|', "
+            "(method_exists($b, 'ping') && is_a($b, 'Bag') ? '1' : '0'), '|', "
+            "strrev('abc'), ':', strcmp('a', 'b');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"42|3:1|16|1|cba:-1">>, Out).

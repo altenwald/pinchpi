@@ -89,6 +89,14 @@ dispatch(<<"str_split">>, [S]) when is_binary(S) ->
     {ok, str_split(S, 1)};
 dispatch(<<"str_split">>, [S, Len]) when is_binary(S) andalso is_integer(Len) andalso Len > 0 ->
     {ok, str_split(S, Len)};
+dispatch(<<"strrev">>, [S]) when is_binary(S) ->
+    {ok, list_to_binary(lists:reverse(binary_to_list(S)))};
+dispatch(<<"strcmp">>, [A, B]) when is_binary(A) andalso is_binary(B) ->
+    {ok, cmp_bin(A, B)};
+dispatch(<<"strcasecmp">>, [A, B]) when is_binary(A) andalso is_binary(B) ->
+    {ok, cmp_bin(string:lowercase(A), string:lowercase(B))};
+dispatch(<<"strncmp">>, [A, B, N]) when is_binary(A) andalso is_binary(B) andalso is_integer(N) ->
+    {ok, cmp_bin(binary:part(A, 0, min(N, byte_size(A))), binary:part(B, 0, min(N, byte_size(B))))};
 dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->
     {ok, sprintf(Fmt, Args)};
 dispatch(<<"chr">>, [Code]) when is_integer(Code) ->
@@ -257,6 +265,11 @@ str_split_loop(S, Len, Acc) when byte_size(S) =< Len ->
 str_split_loop(S, Len, Acc) ->
     <<Chunk:Len/binary, Rest/binary>> = S,
     str_split_loop(Rest, Len, pinchpi_array:append(Acc, Chunk)).
+
+-spec cmp_bin(binary(), binary()) -> -1 | 0 | 1.
+cmp_bin(A, B) when A < B -> -1;
+cmp_bin(A, B) when A > B -> 1;
+cmp_bin(_, _) -> 0.
 
 %% Internal helpers
 

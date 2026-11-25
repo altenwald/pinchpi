@@ -138,6 +138,26 @@ dispatch_ctx(<<"trait_exists">>, [Name | _], Ctx) when is_binary(Name) ->
     {ok, Exists, Ctx};
 dispatch_ctx(<<"get_parent_class">>, [Arg], Ctx) ->
     {ok, parent_class_of(Arg, Ctx), Ctx};
+dispatch_ctx(<<"method_exists">>, [ObjOrCls, Method], Ctx) when is_binary(Method) ->
+    {ok, pinchpi_object:method_exists(ObjOrCls, Method, Ctx), Ctx};
+dispatch_ctx(<<"is_a">>, [Obj, Cls | _], Ctx) when is_binary(Cls) ->
+    {ok, pinchpi_object:instance_of(Obj, Cls, Ctx), Ctx};
+dispatch_ctx(<<"is_subclass_of">>, [ObjOrCls, Cls | _], Ctx) when is_binary(Cls) ->
+    Ok =
+        case ObjOrCls of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} ->
+                C =/= Cls andalso pinchpi_object:instance_of(ObjOrCls, Cls, Ctx);
+            C when is_binary(C) ->
+                C =/= Cls andalso
+                    pinchpi_object:instance_of(
+                        pinchpi_struct:runtime(object, #{class => C, properties => #{}, id => 0}),
+                        Cls,
+                        Ctx
+                    );
+            _ ->
+                false
+        end,
+    {ok, Ok, Ctx};
 dispatch_ctx(<<"call_user_func">>, [Fn | Args], Ctx) ->
     invoke_user_func(Fn, Args, Ctx);
 dispatch_ctx(<<"call_user_func_array">>, [Fn, Arr], Ctx) ->
@@ -212,6 +232,9 @@ has_builtin(Name) when is_binary(Name) ->
         <<"interface_exists">>,
         <<"trait_exists">>,
         <<"get_parent_class">>,
+        <<"method_exists">>,
+        <<"is_a">>,
+        <<"is_subclass_of">>,
         <<"function_exists">>,
         <<"call_user_func">>,
         <<"call_user_func_array">>,
@@ -245,6 +268,10 @@ has_builtin(Name) when is_binary(Name) ->
         <<"implode">>,
         <<"str_repeat">>,
         <<"str_split">>,
+        <<"strrev">>,
+        <<"strcmp">>,
+        <<"strcasecmp">>,
+        <<"strncmp">>,
         <<"chr">>,
         <<"ord">>,
         <<"substr_count">>,
@@ -323,7 +350,9 @@ has_builtin(Name) when is_binary(Name) ->
         <<"array_reverse">>,
         <<"array_map">>,
         <<"array_filter">>,
+        <<"array_reduce">>,
         <<"sort">>,
+        <<"usort">>,
         <<"abs">>,
         <<"min">>,
         <<"max">>,

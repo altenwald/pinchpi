@@ -62,6 +62,11 @@ make_arrow(
 
 -spec call(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
+call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
+    {EvalArgs, Ctx1} = eval_args([FirstArg, CmpArg], Ctx),
+    {[{_, Arr}, {_, Cmp}], _} = {EvalArgs, ok},
+    {Sorted, Ctx2} = pinchpi_lib_array:usort_with(Arr, Cmp, Ctx1),
+    {true, maybe_update_var(FirstArg, Sorted, Ctx2)};
 call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     Name =:= <<"array_splice">> orelse Name =:= <<"array_push">> orelse
         Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse
@@ -72,17 +77,7 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     {PosArgs, _Named} = split_args(EvalArgs),
     {Res, NewArr} = pinchpi_lib_array:mutate_array(Name, PosArgs),
-    Ctx2 =
-        case FirstArg of
-            #{
-                '__struct__' := 'Elixir.PinchPi.AST.Arg',
-                value := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName}
-            } ->
-                pinchpi_context:set_var(Ctx1, VarName, NewArr);
-            _ ->
-                Ctx1
-        end,
-    {Res, Ctx2};
+    {Res, maybe_update_var(FirstArg, NewArr, Ctx1)};
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     invoke_callable(Name, EvalArgs, Ctx1);
@@ -96,6 +91,20 @@ call(CalleeNode, ArgNodes, Ctx) ->
     end.
 
 %% Internal helpers
+
+-spec maybe_update_var(pinchpi_struct:struct_map(), term(), pinchpi_context:ctx()) ->
+    pinchpi_context:ctx().
+maybe_update_var(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Arg',
+        value := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName}
+    },
+    Val,
+    Ctx
+) ->
+    pinchpi_context:set_var(Ctx, VarName, Val);
+maybe_update_var(_, _, Ctx) ->
+    Ctx.
 
 -spec invoke_callable(term(), [{binary() | undefined, term()}], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
