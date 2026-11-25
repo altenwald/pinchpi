@@ -28,7 +28,7 @@
     get_const/2,
     write_output/2,
     get_output/1,
-    set_output/2,
+    io_op/2,
     get_env/1,
     resolve_include/3
 ]).
@@ -46,8 +46,9 @@
     env = #{} :: #{binary() => binary()},
     fs_mod = pinchpi_fs_sandbox :: module(),
     fs_opts = #{} :: map(),
-    included_files = #{} :: #{binary() => true},
-    output = [] :: [binary()]
+    io_mod = pinchpi_io_buffer :: module(),
+    io_state = #{} :: term(),
+    included_files = #{} :: #{binary() => true}
 }).
 
 -opaque ctx() :: #ctx{}.
@@ -64,13 +65,21 @@ new(Opts) when is_map(Opts) ->
         #{include_paths => maps:get(include_paths, Opts, [])},
         maps:get(fs_opts, Opts, #{})
     ),
+    IoMod = maps:get(io_mod, Opts, pinchpi_io_buffer),
+    IoOpts = maps:merge(
+        #{stdin => maps:get(stdin, Opts, <<>>)},
+        maps:get(io_opts, Opts, #{})
+    ),
+    IoState = pinchpi_io:init(IoMod, IoOpts),
     RootFrame = pinchpi_array:init_superglobals(Opts, Env),
     Ctx0 = #ctx{
         heap = pinchpi_mem:new(),
         frames = [RootFrame],
         env = Env,
         fs_mod = FsMod,
-        fs_opts = FsOpts
+        fs_opts = FsOpts,
+        io_mod = IoMod,
+        io_state = IoState
     },
     pinchpi_lib:register_builtins(Ctx0).
 
@@ -209,16 +218,24 @@ get_const(#ctx{constants = Consts}, Name) ->
     maps:find(Name, Consts).
 
 -spec write_output(ctx(), binary()) -> ctx().
-write_output(#ctx{output = Out} = Ctx, Bin) when is_binary(Bin) ->
-    Ctx#ctx{output = [Bin | Out]}.
+write_output(#ctx{io_mod = IoMod, io_state = IoState} = Ctx, Bin) when is_binary(Bin) ->
+    Ctx#ctx{io_state = pinchpi_io:write_stdout(IoMod, Bin, IoState)}.
 
 -spec get_output(ctx()) -> binary().
-get_output(#ctx{output = Out}) ->
-    iolist_to_binary(lists:reverse(Out)).
+get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
+    pinchpi_io:get_stdout(IoMod, IoState).
 
--spec set_output(ctx(), binary()) -> ctx().
-set_output(Ctx, Bin) when is_binary(Bin) ->
-    Ctx#ctx{output = [Bin]}.
+-spec io_op({set_stdout | write_stderr, binary()} | {read_stdin, term()} | get_stderr, ctx()) ->
+    term().
+io_op({set_stdout, Bin}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) when is_binary(Bin) ->
+    Ctx#ctx{io_state = pinchpi_io:set_stdout(IoMod, Bin, IoState)};
+io_op({write_stderr, Bin}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) when is_binary(Bin) ->
+    Ctx#ctx{io_state = pinchpi_io:write_stderr(IoMod, Bin, IoState)};
+io_op({read_stdin, Req}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) ->
+    {ok, Res, NewState} = pinchpi_io:read_stdin(IoMod, Req, IoState),
+    {Res, Ctx#ctx{io_state = NewState}};
+io_op(get_stderr, #ctx{io_mod = IoMod, io_state = IoState}) ->
+    pinchpi_io:get_stderr(IoMod, IoState).
 
 -spec get_env(ctx()) -> #{binary() => binary()}.
 get_env(#ctx{env = Env}) ->

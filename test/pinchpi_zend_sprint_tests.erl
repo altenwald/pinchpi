@@ -670,3 +670,24 @@ batch27_grammar_and_fs_stream_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"hi:30|30|5|N">>, Out).
+
+batch28_io_behaviour_stdin_stdout_stderr_test() ->
+    Code =
+        <<
+            "<?php "
+            "$in = fopen('php://stdin', 'r'); "
+            "$l1 = fgets($in); "
+            "$rest = stream_get_contents($in); "
+            "$out = fopen('php://stdout', 'w'); "
+            "fwrite($out, 'OUT:'); "
+            "$err = fopen('php://stderr', 'w'); "
+            "fwrite($err, 'ERR_MSG'); "
+            "echo trim($l1), '|', $rest;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code, #{stdin => <<"line1\nrest">>}),
+    ?assertEqual(<<"OUT:line1|rest">>, Out),
+    {ok, InputOut, _} = pinchpi_eval:run(
+        <<"<?php echo file_get_contents('php://input');">>,
+        #{stdin => <<"raw_body">>}
+    ),
+    ?assertEqual(<<"raw_body">>, InputOut).

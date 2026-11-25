@@ -28,6 +28,14 @@ dispatch(<<"fopen">>, [Path, Mode | _], Ctx) when is_binary(Path), is_binary(Mod
     case Path of
         <<"php://output">> ->
             {ok, pinchpi_struct:runtime(resource, #{type => output_stream, handle => output}), Ctx};
+        <<"php://stdout">> ->
+            {ok, pinchpi_struct:runtime(resource, #{type => output_stream, handle => stdout}), Ctx};
+        <<"php://stderr">> ->
+            {ok, pinchpi_struct:runtime(resource, #{type => stderr_stream, handle => stderr}), Ctx};
+        <<"php://stdin">> ->
+            {ok, pinchpi_struct:runtime(resource, #{type => stdin_stream, handle => stdin}), Ctx};
+        <<"php://input">> ->
+            {ok, pinchpi_struct:runtime(resource, #{type => stdin_stream, handle => input}), Ctx};
         <<"php://memory">> ->
             open_mem_stream(<<>>, Mode, Ctx);
         <<"php://temp", _/binary>> ->
@@ -57,6 +65,17 @@ dispatch(<<"fwrite">>, [Res, Data | _], Ctx) when is_binary(Data) ->
     write_stream(Res, Data, Ctx);
 dispatch(<<"fputs">>, [Res, Data | _], Ctx) when is_binary(Data) ->
     write_stream(Res, Data, Ctx);
+dispatch(
+    <<"fread">>,
+    [#{'__struct__' := 'Elixir.PinchPi.Runtime.Resource', type := stdin_stream}, Len],
+    Ctx
+) when
+    is_integer(Len), Len >= 0
+->
+    case pinchpi_context:io_op({read_stdin, Len}, Ctx) of
+        {eof, Ctx1} -> {ok, <<>>, Ctx1};
+        {Chunk, Ctx1} -> {ok, Chunk, Ctx1}
+    end;
 dispatch(<<"fread">>, [Res, Len], Ctx) when is_integer(Len), Len >= 0 ->
     with_stream(
         Res,
@@ -73,6 +92,15 @@ dispatch(<<"fread">>, [Res, Len], Ctx) when is_integer(Len), Len >= 0 ->
         end,
         false
     );
+dispatch(
+    <<"fgets">>,
+    [#{'__struct__' := 'Elixir.PinchPi.Runtime.Resource', type := stdin_stream} | _],
+    Ctx
+) ->
+    case pinchpi_context:io_op({read_stdin, line}, Ctx) of
+        {eof, Ctx1} -> {ok, false, Ctx1};
+        {Line, Ctx1} -> {ok, Line, Ctx1}
+    end;
 dispatch(<<"fgets">>, [Res | _], Ctx) ->
     with_stream(
         Res,
@@ -160,6 +188,12 @@ dispatch(<<"fseek">>, [Res, Offset | Rest], Ctx) when is_integer(Offset) ->
         end,
         -1
     );
+dispatch(
+    <<"stream_get_contents">>,
+    [#{'__struct__' := 'Elixir.PinchPi.Runtime.Resource', type := stdin_stream} | _],
+    Ctx
+) ->
+    read_stdin_req(all, <<>>, Ctx);
 dispatch(<<"stream_get_contents">>, [Res | _], Ctx) ->
     with_stream(
         Res,
@@ -175,6 +209,8 @@ dispatch(<<"stream_get_contents">>, [Res | _], Ctx) ->
         end,
         false
     );
+dispatch(<<"file_get_contents">>, [<<"php://input">> | _], Ctx) ->
+    read_stdin_req(all, <<>>, Ctx);
 dispatch(<<"file_get_contents">>, [Path | _], Ctx) when is_binary(Path) ->
     case pinchpi_context:resolve_include(Ctx, include, Path) of
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
@@ -208,6 +244,13 @@ check_fs_regular(Path, Ctx) ->
 fs_cfg(_Ctx) ->
     {pinchpi_fs_sandbox, #{}}.
 
+-spec read_stdin_req(term(), term(), pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
+read_stdin_req(Req, EofVal, Ctx) ->
+    case pinchpi_context:io_op({read_stdin, Req}, Ctx) of
+        {eof, Ctx1} -> {ok, EofVal, Ctx1};
+        {Val, Ctx1} -> {ok, Val, Ctx1}
+    end.
+
 -spec open_mem_stream(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
 open_mem_stream(InitBuf, Mode, Ctx) ->
@@ -222,6 +265,12 @@ write_stream(
     Ctx
 ) ->
     {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
+write_stream(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Resource', type := stderr_stream},
+    Data,
+    Ctx
+) ->
+    {ok, byte_size(Data), pinchpi_context:io_op({write_stderr, Data}, Ctx)};
 write_stream(Res, Data, Ctx) ->
     with_stream(
         Res,

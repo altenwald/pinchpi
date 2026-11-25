@@ -60,13 +60,13 @@ dispatch_ctx(<<"ob_start">>, _, Ctx) ->
             _ -> []
         end,
     erlang:put(pinchpi_ob_stack, [pinchpi_context:get_output(Ctx) | Stack]),
-    {ok, true, pinchpi_context:set_output(Ctx, <<>>)};
+    {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
 dispatch_ctx(<<"ob_get_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
         [Prev | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
             erlang:put(pinchpi_ob_stack, Rest),
-            {ok, Cur, pinchpi_context:set_output(Ctx, Prev)};
+            {ok, Cur, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
         _ ->
             {ok, false, Ctx}
     end;
@@ -79,7 +79,7 @@ dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
         [Prev | Rest] ->
             erlang:put(pinchpi_ob_stack, Rest),
-            {ok, true, pinchpi_context:set_output(Ctx, Prev)};
+            {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
         _ ->
             {ok, false, Ctx}
     end;
