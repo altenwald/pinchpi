@@ -119,6 +119,13 @@ dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
 dispatch_ctx(<<"class_exists">>, [Name | _], Ctx) when is_binary(Name) ->
     {ok, pinchpi_context:get_class(Ctx, Name) =/= error, Ctx};
+dispatch_ctx(<<"class_alias">>, [Orig, Alias | _], Ctx) when
+    is_binary(Orig) andalso is_binary(Alias)
+->
+    case pinchpi_context:get_class(Ctx, Orig) of
+        {ok, Def} -> {ok, true, pinchpi_context:register_class(Ctx, Alias, Def)};
+        error -> {ok, false, Ctx}
+    end;
 dispatch_ctx(<<"function_exists">>, [Name], Ctx) when is_binary(Name) ->
     Exists = pinchpi_context:get_func(Ctx, Name) =/= error orelse has_builtin(Name),
     {ok, Exists, Ctx};
@@ -229,6 +236,7 @@ has_builtin(Name) when is_binary(Name) ->
         <<"printf">>,
         <<"sprintf">>,
         <<"class_exists">>,
+        <<"class_alias">>,
         <<"interface_exists">>,
         <<"trait_exists">>,
         <<"get_parent_class">>,

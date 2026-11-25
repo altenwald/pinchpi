@@ -158,7 +158,19 @@ format_dump(
         integer_to_binary(maps:size(PropMap)),
         <<") {\n">>
     ],
-    format_entries(Header, lists:sort(maps:to_list(PropMap)), Indent, Ctx).
+    format_entries(Header, lists:sort(maps:to_list(PropMap)), Indent, Ctx);
+format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}, Indent, _Ctx) ->
+    Pad = indent_pad(Indent),
+    [Pad, <<"object(Closure)#0 (0) {\n">>, Pad, <<"}\n">>];
+format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Indent, Ctx) ->
+    Val =
+        case pinchpi_context:read_heap(Ctx, Ref) of
+            {ok, V} -> V;
+            error -> undefined
+        end,
+    format_dump(Val, Indent, Ctx);
+format_dump(_Other, Indent, _Ctx) ->
+    [indent_pad(Indent), <<"NULL\n">>].
 
 -spec format_entries(
     iodata(),

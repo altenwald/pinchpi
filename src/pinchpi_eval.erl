@@ -13,7 +13,7 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
             Ctx0 = pinchpi_context:new(Opts),
             try
                 {Result, Ctx1} = eval_stmts(AST, Ctx0),
-                Output = pinchpi_context:get_output(Ctx1),
+                Output = format_uncaught(Result, pinchpi_context:get_output(Ctx1), Ctx1),
                 {ok, Output, unwrap_val(Result)}
             after
                 [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
@@ -985,6 +985,27 @@ make_fcc(BuildCall, Env) ->
 -spec unwrap_val(term()) -> term().
 unwrap_val({return, V}) -> V;
 unwrap_val(V) -> V.
+
+-spec format_uncaught(term(), binary(), pinchpi_context:ctx()) -> binary().
+format_uncaught(
+    {throw, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Ref}},
+    Out,
+    Ctx
+) ->
+    Msg =
+        case pinchpi_context:read_heap(Ctx, Ref) of
+            {ok, #{<<"message">> := M}} when is_binary(M) -> M;
+            _ -> <<>>
+        end,
+    Sep =
+        case Msg of
+            <<>> -> <<>>;
+            _ -> <<": ", Msg/binary>>
+        end,
+    <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
+        " in /eval:1\nStack trace:\n#0 {main}\n">>;
+format_uncaught(_Res, Out, _Ctx) ->
+    Out.
 
 -spec eval_match_arms(term(), [{term(), pinchpi_struct:struct_map()}], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

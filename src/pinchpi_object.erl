@@ -153,6 +153,12 @@ call_static(ClassExpr, MethodName, ArgNodes, Ctx) ->
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
+invoke_in_class(<<"ReflectionClass">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_reflection(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
 invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
     case find_method(ClassName, MethodName, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
@@ -220,6 +226,104 @@ method_exists(Cls, Method, Ctx) when is_binary(Cls) ->
     find_method(Cls, Method, Ctx) =/= error;
 method_exists(_, _, _) ->
     false.
+
+-spec invoke_reflection(binary(), term(), [term()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+invoke_reflection(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Args, Ctx
+) ->
+    TargetRaw = maps:get(<<"target">>, read_props(Ref, Ctx), <<>>),
+    TargetCls =
+        case TargetRaw of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
+            B when is_binary(B) -> B;
+            _ -> <<>>
+        end,
+    case MethodName of
+        <<"getName">> ->
+            {TargetCls, Ctx};
+        <<"getShortName">> ->
+            {lists:last(binary:split(TargetCls, <<"\\">>, [global])), Ctx};
+        <<"hasMethod">> ->
+            [M | _] = Args,
+            {method_exists(TargetCls, M, Ctx), Ctx};
+        <<"hasConstant">> ->
+            [K | _] = Args,
+            {find_const(TargetCls, K, Ctx) =/= error, Ctx};
+        <<"getConstant">> ->
+            [K | _] = Args,
+            case find_const(TargetCls, K, Ctx) of
+                {ok, ValExpr} -> pinchpi_eval:eval_expr(ValExpr, Ctx);
+                error -> {false, Ctx}
+            end;
+        <<"isInterface">> ->
+            IsIface =
+                case pinchpi_context:get_class(Ctx, TargetCls) of
+                    {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'}} -> true;
+                    _ -> false
+                end,
+            {IsIface, Ctx};
+        <<"newInstance">> ->
+            ArgNodes = [
+                pinchpi_struct:ast(arg, #{
+                    value => pinchpi_struct:ast(literal, #{value => V, kind => raw})
+                })
+             || V <- Args
+            ],
+            new_instance(TargetCls, ArgNodes, Ctx);
+        <<"newInstanceArgs">> ->
+            Vals =
+                case Args of
+                    [A | _] -> pinchpi_array:values(A);
+                    [] -> []
+                end,
+            ArgNodes = [
+                pinchpi_struct:ast(arg, #{
+                    value => pinchpi_struct:ast(literal, #{value => V, kind => raw})
+                })
+             || V <- Vals
+            ],
+            new_instance(TargetCls, ArgNodes, Ctx);
+        <<"getParentClass">> ->
+            case pinchpi_context:get_class(Ctx, TargetCls) of
+                {ok, #{extends := Ext}} when is_binary(Ext) ->
+                    Arg = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{value => Ext, kind => string})
+                    }),
+                    new_instance(<<"ReflectionClass">>, [Arg], Ctx);
+                _ ->
+                    {false, Ctx}
+            end;
+        _ ->
+            {undefined, Ctx}
+    end;
+invoke_reflection(_, _, _, Ctx) ->
+    {undefined, Ctx}.
+
+-spec find_const(binary(), binary(), pinchpi_context:ctx()) ->
+    {ok, pinchpi_struct:struct_map()} | error.
+find_const(ClassName, ConstName, Ctx) ->
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{members := Members} = Def} ->
+            case
+                [
+                    ValExpr
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N, value := ValExpr} <-
+                        Members,
+                    N =:= ConstName
+                ]
+            of
+                [ValExpr | _] ->
+                    {ok, ValExpr};
+                [] ->
+                    case maps:get(extends, Def, undefined) of
+                        Parent when is_binary(Parent) -> find_const(Parent, ConstName, Ctx);
+                        _ -> error
+                    end
+            end;
+        _ ->
+            error
+    end.
 
 -spec static_access(
     binary() | pinchpi_struct:struct_map(),

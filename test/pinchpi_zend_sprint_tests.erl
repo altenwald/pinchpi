@@ -438,3 +438,22 @@ batch19_magic_get_set_usort_reduce_reflection_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"42|3:1|16|1|cba:-1">>, Out).
+
+batch20_reflection_alias_uncaught_vardump_include_test() ->
+    Code =
+        <<
+            "<?php "
+            "if (false) { require_once 'nope.php'; } "
+            "class Greeter { public const V = 7; public function hi(): string { return 'ok'; } } "
+            "class_alias('Greeter', 'Hi'); "
+            "$rc = new ReflectionClass('Greeter'); "
+            "$inst = $rc->newInstance(); "
+            "$fn = fn($x) => $x; "
+            "ob_start(); var_dump($fn); $d = ob_get_clean(); "
+            "echo $rc->getName(), ':', $rc->getConstant('V'), ':', "
+            "($rc->hasMethod('hi') ? '1' : '0'), '|', "
+            "(new Hi())->hi(), ':', $inst->hi(), '|', "
+            "(str_contains($d, 'Closure') ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"Greeter:7:1|ok:ok|1">>, Out).

@@ -26,6 +26,7 @@ Terminals
     t_switch t_break t_continue
     t_try t_catch t_finally t_throw
     t_declare t_global t_unset t_isset t_empty t_const t_var t_list t_clone
+    t_include t_include_once t_require t_require_once
     t_function t_fn t_use t_match t_new t_class t_interface t_trait t_abstract t_final t_yield
     t_namespace t_extends t_implements
     t_enum t_case t_default t_array t_callable t_public t_protected t_private t_static t_readonly
@@ -50,7 +51,7 @@ Right 50 t_double_arrow.
 Left 100 t_logical_or.
 Left 200 t_logical_xor.
 Left 300 t_logical_and.
-Right 350 t_print.
+Right 350 t_print t_include t_include_once t_require t_require_once.
 Right 400 '=' t_plus_equal t_minus_equal t_mul_equal t_div_equal t_mod_equal
       t_concat_equal t_and_equal t_or_equal t_xor_equal t_sl_equal t_sr_equal
       t_pow_equal t_coalesce_equal.
@@ -309,6 +310,10 @@ expr -> t_clone expr : ast(unary_op, #{op => clone, expr => '$2', line => line('
 expr -> t_yield : ast(unary_op, #{op => yield, expr => undefined, line => line('$1')}).
 expr -> t_yield expr : ast(unary_op, #{op => yield, expr => '$2', line => line('$1')}).
 expr -> t_yield expr t_double_arrow expr : binop(yield_kv, '$2', '$4', line('$1')).
+expr -> t_include expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
+expr -> t_include_once expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
+expr -> t_require expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
+expr -> t_require_once expr : ast(literal, #{value => false, kind => bool, line => line('$1')}).
 expr -> t_inc expr : ast(unary_op, #{op => pre_inc, expr => '$2', line => line('$1')}).
 expr -> t_dec expr : ast(unary_op, #{op => pre_dec, expr => '$2', line => line('$1')}).
 expr -> expr t_inc : ast(unary_op, #{op => post_inc, expr => '$1', line => line('$2')}).

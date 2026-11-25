@@ -241,6 +241,12 @@ ensure_ref(Heap, Frame, Name) ->
 register_builtins(Ctx) ->
     StdClass = pinchpi_struct:ast(class_def, #{name => <<"stdClass">>}),
     Throwable = pinchpi_struct:ast(interface_def, #{name => <<"Throwable">>}),
+    {ok, RcMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(public string|object $target = '') {}">>
+    ),
+    RcClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionClass">>, members => RcMembers
+    }),
     {ok, ExcMembers} = pinchpi_parser:parse(
         <<
             "<?php "
@@ -251,7 +257,8 @@ register_builtins(Ctx) ->
     ),
     ExcClass = pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => ExcMembers}),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
-    Ctx2 = register_class(Ctx1, <<"Throwable">>, Throwable),
+    Ctx1a = register_class(Ctx1, <<"ReflectionClass">>, RcClass),
+    Ctx2 = register_class(Ctx1a, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"Error">>, undefined, [<<"Throwable">>]},
