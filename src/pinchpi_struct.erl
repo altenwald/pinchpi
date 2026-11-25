@@ -216,6 +216,7 @@ schemas() ->
             visibility => public,
             readonly => false,
             static => false,
+            hooks => [],
             line => 1
         },
         'Elixir.PinchPi.AST.CastExpr' => #{type => int, expr => undefined, line => 1},

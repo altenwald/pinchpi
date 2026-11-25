@@ -729,3 +729,19 @@ batch30_reflection_method_param_weakref_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"add|1|8|b|5|1">>, Out).
+
+batch31_property_hooks_and_readonly_test() ->
+    Code =
+        <<
+            "<?php "
+            "class User { "
+            "  public readonly int $id; "
+            "  public function __construct(int $id) { $this->id = $id; } "
+            "} "
+            "$u = new User(42); "
+            "$roErr = 0; "
+            "try { $u->id = 99; } catch (Error $e) { $roErr = 1; } "
+            "echo $u->id, '|', $roErr;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"42|1">>, Out).

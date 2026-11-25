@@ -52,21 +52,19 @@ get_prop(
     _Nullsafe,
     Ctx
 ) ->
-    PropMap = read_props(Props, Ctx),
-    case maps:find(Prop, PropMap) of
-        {ok, Val} ->
-            {Val, Ctx};
+    PropDef = find_prop_def(ClassName, Prop, Ctx),
+    case find_prop_hook(<<"get">>, PropDef) of
+        {ok, Params, Body} ->
+            run_prop_hook(ClassName, Obj, Params, Body, [], Ctx);
         error ->
-            case find_method(ClassName, <<"__get">>, Ctx) of
-                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
-                    PrevClass = pinchpi_context:get_current_class(Ctx),
-                    Ctx1 = pinchpi_context:set_current_class(Ctx, ClassName),
-                    {Res, Ctx2} = pinchpi_func:invoke_body(
-                        P, #{<<"this">> => Obj}, B, [{undefined, Prop}], Ctx1
-                    ),
-                    {Res, pinchpi_context:set_current_class(Ctx2, PrevClass)};
+            PropMap = read_props(Props, Ctx),
+            case maps:find(Prop, PropMap) of
+                {ok, Val} ->
+                    {Val, Ctx};
                 error ->
-                    {undefined, Ctx}
+                    invoke_magic_prop(
+                        ClassName, <<"__get">>, Obj, [{undefined, Prop}], undefined, Ctx
+                    )
             end
     end;
 get_prop(_, _Prop, _Nullsafe, Ctx) ->
@@ -80,18 +78,30 @@ set_prop(
     Val,
     Ctx
 ) when is_map(Ref) ->
+    PropDef = find_prop_def(ClassName, Prop, Ctx),
     PropMap = read_props(Ref, Ctx),
-    case not maps:is_key(Prop, PropMap) andalso find_method(ClassName, <<"__set">>, Ctx) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
-            PrevClass = pinchpi_context:get_current_class(Ctx),
-            Ctx1 = pinchpi_context:set_current_class(Ctx, ClassName),
-            {_Res, Ctx2} = pinchpi_func:invoke_body(
-                P, #{<<"this">> => Obj}, B, [{undefined, Prop}, {undefined, Val}], Ctx1
-            ),
-            {Val, pinchpi_context:set_current_class(Ctx2, PrevClass)};
-        _ ->
-            ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
-            {Val, Ctx}
+    case
+        maps:get(readonly, PropDef, false) andalso maps:get(Prop, PropMap, undefined) =/= undefined
+    of
+        true ->
+            throw_obj_error(
+                <<"Cannot modify readonly property ", ClassName/binary, "::$", Prop/binary>>, Ctx
+            );
+        false ->
+            case find_prop_hook(<<"set">>, PropDef) of
+                {ok, Params, Body} ->
+                    HookParams =
+                        case Params of
+                            [] -> [pinchpi_struct:ast(param, #{name => <<"value">>})];
+                            _ -> Params
+                        end,
+                    {_Res, Ctx1} = run_prop_hook(
+                        ClassName, Obj, HookParams, Body, [{undefined, Val}], Ctx
+                    ),
+                    {Val, Ctx1};
+                error ->
+                    set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx)
+            end
     end;
 set_prop(_, _Prop, Val, Ctx) ->
     {Val, Ctx}.
@@ -755,6 +765,67 @@ invoke_refl_param(
 invoke_refl_param(_, _, _, Ctx) ->
     {undefined, Ctx}.
 
+-spec find_prop_hook(binary(), map()) ->
+    {ok, [pinchpi_struct:struct_map()], pinchpi_struct:struct_map()} | error.
+find_prop_hook(Kind, #{hooks := Hooks}) when is_list(Hooks) ->
+    case lists:keyfind(Kind, 1, Hooks) of
+        {Kind, Params, Body} -> {ok, Params, Body};
+        false -> error
+    end;
+find_prop_hook(_, _) ->
+    error.
+
+-spec run_prop_hook(
+    binary(),
+    pinchpi_struct:struct_map(),
+    [pinchpi_struct:struct_map()],
+    pinchpi_struct:struct_map(),
+    [{binary() | undefined, term()}],
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+run_prop_hook(ClassName, Obj, Params, Body, Args, Ctx) ->
+    PrevClass = pinchpi_context:get_current_class(Ctx),
+    Ctx1 = pinchpi_context:set_current_class(Ctx, ClassName),
+    {Res, Ctx2} = pinchpi_func:invoke_body(Params, #{<<"this">> => Obj}, Body, Args, Ctx1),
+    {Res, pinchpi_context:set_current_class(Ctx2, PrevClass)}.
+
+-spec invoke_magic_prop(
+    binary(),
+    binary(),
+    pinchpi_struct:struct_map(),
+    [{binary() | undefined, term()}],
+    term(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
+    case find_method(ClassName, Method, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+            run_prop_hook(ClassName, Obj, P, B, Args, Ctx);
+        error ->
+            {Fallback, Ctx}
+    end.
+
+-spec set_normal_prop(
+    binary(),
+    pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map(),
+    map(),
+    binary(),
+    term(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
+    case not maps:is_key(Prop, PropMap) andalso find_method(ClassName, <<"__set">>, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+            {_, Ctx1} = run_prop_hook(
+                ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
+            ),
+            {Val, Ctx1};
+        _ ->
+            ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
+            {Val, Ctx}
+    end.
+
 -spec find_const(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.
 find_const(ClassName, ConstName, Ctx) ->
@@ -858,9 +929,7 @@ run_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
             Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
-            {_, Ctx3} = pinchpi_func:invoke_body(
-                Params, #{<<"this">> => Obj}, Body, EvalArgs, Ctx2
-            ),
+            {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
             {Obj, Ctx3};
         error ->
             {Obj, Ctx}
