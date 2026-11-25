@@ -1,0 +1,487 @@
+-module(pinchpi_parser_rd).
+
+-export([
+    parse/1,
+    parse_block/1,
+    parse_stmt/1,
+    parse_class_members/1,
+    parse_param_list/1,
+    parse_attr_list/1,
+    parse_type_opt/1,
+    parse_return_type_opt/1,
+    parse_extends_opt/1,
+    parse_implements_opt/1,
+    parse_name/1,
+    syntax_error/1,
+    tok_line/1,
+    tok_val/1
+]).
+
+-spec ast(atom(), map()) -> pinchpi_struct:struct_map().
+ast(Kind, Fields) ->
+    pinchpi_struct:ast(Kind, Fields).
+
+-spec parse([pinchpi_lexer:token()]) ->
+    {ok, [pinchpi_struct:struct_map()]} | {error, {syntax_error, pos_integer(), term()}}.
+parse(Tokens) ->
+    try
+        {AST, _Rest} = parse_top_items(Tokens, []),
+        {ok, lists:flatten(AST)}
+    catch
+        error:{pinchpi_syntax, Line, Msg} ->
+            {error, {syntax_error, Line, Msg}}
+    end.
+
+%% Delegations used by pinchpi_parser_expr
+parse_class_members(T) -> pinchpi_parser_decl:parse_class_members(T).
+parse_param_list(T) -> pinchpi_parser_decl:parse_param_list(T).
+parse_attr_list(T) -> pinchpi_parser_decl:parse_attr_list(T).
+parse_type_opt(T) -> pinchpi_parser_decl:parse_type_opt(T).
+parse_return_type_opt(T) -> pinchpi_parser_decl:parse_return_type_opt(T).
+parse_extends_opt(T) -> pinchpi_parser_decl:parse_extends_opt(T).
+parse_implements_opt(T) -> pinchpi_parser_decl:parse_implements_opt(T).
+parse_name(T) -> pinchpi_parser_decl:parse_name(T).
+
+-spec tok_line(pinchpi_lexer:token()) -> pos_integer().
+tok_line({_, L}) -> L;
+tok_line({_, L, _}) -> L.
+
+-spec tok_val(pinchpi_lexer:token()) -> term().
+tok_val({_, _, V}) -> V.
+
+-spec syntax_error([pinchpi_lexer:token()]) -> no_return().
+syntax_error([]) ->
+    erlang:error({pinchpi_syntax, 1, <<"unexpected end of input">>});
+syntax_error([Tok | _]) ->
+    Line = tok_line(Tok),
+    Msg = iolist_to_binary(io_lib:format("syntax error before: ~p", [Tok])),
+    erlang:error({pinchpi_syntax, Line, Msg}).
+
+%%--------------------------------------------------------------------
+%% Top-level items
+%%--------------------------------------------------------------------
+
+parse_top_items([], Acc) ->
+    {lists:reverse(Acc), []};
+parse_top_items([{t_inline_html, Line, Text} | Rest], Acc) ->
+    Node = ast(inline_html, #{text => Text, line => Line}),
+    parse_top_items(Rest, [Node | Acc]);
+parse_top_items([{t_open_tag, _} | Rest], Acc) ->
+    {Stmts, Rest1} = parse_stmt_list(Rest, []),
+    Rest2 =
+        case Rest1 of
+            [{t_close_tag, _} | R] -> R;
+            _ -> Rest1
+        end,
+    parse_top_items(Rest2, [Stmts | Acc]);
+parse_top_items([{t_open_tag_with_echo, Line} | Rest], Acc) ->
+    {Exprs, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
+    Rest2 =
+        case Rest1 of
+            [{';', _}, {t_close_tag, _} | R] -> R;
+            [{t_close_tag, _} | R] -> R;
+            [{';', _} | R] -> R;
+            [] -> [];
+            _ -> syntax_error(Rest1)
+        end,
+    Node = ast(echo_stmt, #{exprs => Exprs, line => Line}),
+    parse_top_items(Rest2, [Node | Acc]);
+parse_top_items(Tokens, _Acc) ->
+    syntax_error(Tokens).
+
+%%--------------------------------------------------------------------
+%% Blocks & Statements
+%%--------------------------------------------------------------------
+
+-spec parse_block([pinchpi_lexer:token()]) ->
+    {pinchpi_struct:struct_map(), [pinchpi_lexer:token()]}.
+parse_block([{'{', Line} | Rest]) ->
+    {Stmts, Rest1} = parse_stmt_list(Rest, []),
+    case Rest1 of
+        [{'}', _} | Rest2] ->
+            {ast(block, #{stmts => lists:flatten(Stmts), line => Line}), Rest2};
+        _ ->
+            syntax_error(Rest1)
+    end;
+parse_block(Tokens) ->
+    syntax_error(Tokens).
+
+parse_stmt_list([], Acc) ->
+    {lists:reverse(Acc), []};
+parse_stmt_list([{'}', _} | _] = Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens};
+parse_stmt_list([{t_close_tag, _} | _] = Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens};
+parse_stmt_list(Tokens, Acc) ->
+    {Stmt, Rest} = parse_stmt(Tokens),
+    parse_stmt_list(Rest, [Stmt | Acc]).
+
+-spec parse_stmt([pinchpi_lexer:token()]) ->
+    {pinchpi_struct:struct_map() | [pinchpi_struct:struct_map()], [pinchpi_lexer:token()]}.
+parse_stmt([{';', _} | Rest]) ->
+    {[], Rest};
+parse_stmt([{'{', _} | _] = Tokens) ->
+    parse_block(Tokens);
+parse_stmt([{t_echo, Line} | Rest]) ->
+    {Exprs, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
+    {ast(echo_stmt, #{exprs => Exprs, line => Line}), expect_stmt_end(Rest1)};
+parse_stmt([{t_declare, _}, {'(', _} | Rest]) ->
+    Rest1 = skip_parens(Rest, 1),
+    case Rest1 of
+        [{';', _} | R] -> {[], R};
+        [{t_close_tag, _} | _] -> {[], Rest1};
+        [{'{', _} | _] -> parse_block(Rest1);
+        _ -> syntax_error(Rest1)
+    end;
+parse_stmt([{t_global, Line} | Rest]) ->
+    {Vars, Rest1} = parse_var_list(Rest, []),
+    {ast(global_stmt, #{vars => Vars, line => Line}), expect_stmt_end(Rest1)};
+parse_stmt([{t_static, Line}, {t_variable, _, _} | _] = Tokens) ->
+    [_ | Rest] = Tokens,
+    {Vars, Rest1} = parse_static_var_list(Rest, []),
+    {ast(global_stmt, #{vars => Vars, line => Line}), expect_stmt_end(Rest1)};
+parse_stmt([{t_unset, Line}, {'(', _} | Rest]) ->
+    {Vars, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
+    Rest2 = expect_rparen(Rest1),
+    {ast(unset_stmt, #{vars => Vars, line => Line}), expect_stmt_end(Rest2)};
+parse_stmt([{t_const, _} | Rest]) ->
+    {Decls, Rest1} = pinchpi_parser_decl:parse_const_decls(Rest),
+    {Decls, expect_stmt_end(Rest1)};
+parse_stmt([{t_return, Line} | Rest]) ->
+    case is_stmt_end(Rest) of
+        true ->
+            {ast(return_stmt, #{expr => undefined, line => Line}), expect_stmt_end(Rest)};
+        false ->
+            {Expr, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+            {ast(return_stmt, #{expr => Expr, line => Line}), expect_stmt_end(Rest1)}
+    end;
+parse_stmt([{t_goto, Line}, {t_string, _, Label} | Rest]) ->
+    {ast(goto_stmt, #{label => Label, line => Line}), expect_stmt_end(Rest)};
+parse_stmt([{t_string, Line, Name}, {':', _} | Rest]) ->
+    {ast(label_stmt, #{name => Name, line => Line}), Rest};
+parse_stmt([{t_if, Line} | Rest]) ->
+    parse_if(Rest, Line);
+parse_stmt([{t_while, Line}, {'(', _} | Rest]) ->
+    {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    Rest2 = expect_rparen(Rest1),
+    {Body, Rest3} = parse_stmt(Rest2),
+    {ast(while_stmt, #{'cond' => Cond, body => Body, line => Line}), Rest3};
+parse_stmt([{t_do, Line} | Rest]) ->
+    {Body, Rest1} = parse_stmt(Rest),
+    case Rest1 of
+        [{t_while, _}, {'(', _} | Rest2] ->
+            {Cond, Rest3} = pinchpi_parser_expr:parse_expr(Rest2),
+            Rest4 = expect_rparen(Rest3),
+            {
+                ast(do_while_stmt, #{'cond' => Cond, body => Body, line => Line}),
+                expect_stmt_end(Rest4)
+            };
+        _ ->
+            syntax_error(Rest1)
+    end;
+parse_stmt([{t_switch, Line}, {'(', _} | Rest]) ->
+    parse_switch(Rest, Line);
+parse_stmt([{t_break, Line} | Rest]) ->
+    parse_break_continue(break_stmt, Line, Rest);
+parse_stmt([{t_continue, Line} | Rest]) ->
+    parse_break_continue(continue_stmt, Line, Rest);
+parse_stmt([{t_namespace, _}, {t_ns_separator, _} | _] = Tokens) ->
+    parse_expr_stmt(Tokens);
+parse_stmt([{t_namespace, Line} | Rest]) ->
+    parse_namespace(Rest, Line);
+parse_stmt([{t_use, _} | Rest]) ->
+    {[], skip_until_semi(Rest)};
+parse_stmt([{t_for, Line} | Rest]) ->
+    parse_for(Rest, Line);
+parse_stmt([{t_foreach, Line} | Rest]) ->
+    parse_foreach(Rest, Line);
+parse_stmt([{t_try, Line} | Rest]) ->
+    parse_try(Rest, Line);
+parse_stmt([{t_attribute, _} | _] = Tokens) ->
+    {Attrs, Rest} = pinchpi_parser_decl:parse_attr_list(Tokens),
+    parse_attributed_stmt(Rest, Attrs);
+parse_stmt([{t_function, Line} | Rest]) ->
+    pinchpi_parser_decl:parse_function_def(Rest, Line, #{});
+parse_stmt([{Mod, _} | _] = Tokens) when
+    Mod =:= t_abstract orelse Mod =:= t_final orelse Mod =:= t_readonly
+->
+    parse_attributed_stmt(Tokens, []);
+parse_stmt([{Kind, _} | _] = Tokens) when
+    Kind =:= t_class orelse Kind =:= t_interface orelse Kind =:= t_trait orelse Kind =:= t_enum
+->
+    pinchpi_parser_decl:parse_class_like(Tokens, [], #{});
+parse_stmt(Tokens) ->
+    parse_expr_stmt(Tokens).
+
+parse_expr_stmt(Tokens) ->
+    {Expr, Rest} = pinchpi_parser_expr:parse_expr(Tokens),
+    {Expr, expect_stmt_end(Rest)}.
+
+parse_attributed_stmt([{t_function, Line} | Rest], _Attrs) ->
+    pinchpi_parser_decl:parse_function_def(Rest, Line, #{});
+parse_attributed_stmt([{t_const, _} | Rest], _Attrs) ->
+    {Decls, Rest1} = pinchpi_parser_decl:parse_const_decls(Rest),
+    {Decls, expect_stmt_end(Rest1)};
+parse_attributed_stmt(Tokens, Attrs) ->
+    {Mods, Rest} = collect_class_mods(Tokens, #{}),
+    pinchpi_parser_decl:parse_class_like(Rest, Attrs, Mods).
+
+collect_class_mods([{t_abstract, _} | Rest], Acc) ->
+    collect_class_mods(Rest, Acc#{abstract => true});
+collect_class_mods([{t_final, _} | Rest], Acc) ->
+    collect_class_mods(Rest, Acc#{final => true});
+collect_class_mods([{t_readonly, _} | Rest], Acc) ->
+    collect_class_mods(Rest, Acc#{readonly => true});
+collect_class_mods(Tokens, Acc) ->
+    {Acc, Tokens}.
+
+%%--------------------------------------------------------------------
+%% Control Flow
+%%--------------------------------------------------------------------
+
+parse_if([{'(', _} | Rest], Line) ->
+    {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    Rest2 = expect_rparen(Rest1),
+    {Then, Rest3} = parse_stmt(Rest2),
+    {ElseIfs, Rest4} = parse_elseifs(Rest3, []),
+    {Else, Rest5} =
+        case Rest4 of
+            [{t_else, _} | R] -> parse_stmt(R);
+            _ -> {undefined, Rest4}
+        end,
+    FinalElse = lists:foldr(
+        fun({EILine, EICond, EIThen}, Acc) ->
+            ast(if_stmt, #{
+                'cond' => EICond, then_branch => EIThen, else_branch => Acc, line => EILine
+            })
+        end,
+        Else,
+        ElseIfs
+    ),
+    Node = ast(if_stmt, #{
+        'cond' => Cond, then_branch => Then, else_branch => FinalElse, line => Line
+    }),
+    {Node, Rest5};
+parse_if(Tokens, _Line) ->
+    syntax_error(Tokens).
+
+parse_elseifs([{t_elseif, Line}, {'(', _} | Rest], Acc) ->
+    {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    Rest2 = expect_rparen(Rest1),
+    {Then, Rest3} = parse_stmt(Rest2),
+    parse_elseifs(Rest3, [{Line, Cond, Then} | Acc]);
+parse_elseifs(Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens}.
+
+parse_switch(Rest, Line) ->
+    {Expr, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    Rest2 = expect_rparen(Rest1),
+    case Rest2 of
+        [{'{', _} | Rest3] ->
+            Rest4 =
+                case Rest3 of
+                    [{';', _} | R] -> R;
+                    _ -> Rest3
+                end,
+            {Cases, Rest5} = parse_switch_cases(Rest4, []),
+            {ast(switch_stmt, #{expr => Expr, cases => Cases, line => Line}), Rest5};
+        _ ->
+            syntax_error(Rest2)
+    end.
+
+parse_switch_cases([{'}', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_switch_cases([{t_case, Line} | Rest], Acc) ->
+    {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    Rest2 = expect_case_sep(Rest1),
+    {Stmts, Rest3} = parse_case_stmts(Rest2, []),
+    Case = ast(switch_case, #{'cond' => Cond, stmts => lists:flatten(Stmts), line => Line}),
+    parse_switch_cases(Rest3, [Case | Acc]);
+parse_switch_cases([{t_default, Line} | Rest], Acc) ->
+    Rest1 = expect_case_sep(Rest),
+    {Stmts, Rest2} = parse_case_stmts(Rest1, []),
+    Case = ast(switch_case, #{'cond' => undefined, stmts => lists:flatten(Stmts), line => Line}),
+    parse_switch_cases(Rest2, [Case | Acc]);
+parse_switch_cases(Tokens, _Acc) ->
+    syntax_error(Tokens).
+
+expect_case_sep([{':', _} | Rest]) -> Rest;
+expect_case_sep([{';', _} | Rest]) -> Rest;
+expect_case_sep(Tokens) -> syntax_error(Tokens).
+
+parse_case_stmts([{'}', _} | _] = Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens};
+parse_case_stmts([{t_case, _} | _] = Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens};
+parse_case_stmts([{t_default, _} | _] = Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens};
+parse_case_stmts(Tokens, Acc) ->
+    {Stmt, Rest} = parse_stmt(Tokens),
+    parse_case_stmts(Rest, [Stmt | Acc]).
+
+parse_for([{'(', _} | Rest], Line) ->
+    {Init, Rest1} = parse_opt_expr_list(Rest, ';'),
+    {Cond, Rest2} = parse_opt_expr_list(Rest1, ';'),
+    {Step, Rest3} = parse_opt_expr_list(Rest2, ')'),
+    {Body, Rest4} = parse_stmt(Rest3),
+    {
+        ast(for_stmt, #{init => Init, 'cond' => Cond, step => Step, body => Body, line => Line}),
+        Rest4
+    };
+parse_for(Tokens, _Line) ->
+    syntax_error(Tokens).
+
+parse_opt_expr_list([{Sep, _} | Rest], Sep) ->
+    {[], Rest};
+parse_opt_expr_list(Tokens, Sep) ->
+    {Exprs, Rest} = pinchpi_parser_expr:parse_expr_list(Tokens),
+    case Rest of
+        [{Sep, _} | Rest1] -> {Exprs, Rest1};
+        _ -> syntax_error(Rest)
+    end.
+
+parse_foreach([{'(', _} | Rest], Line) ->
+    {Expr, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    case Rest1 of
+        [{t_as, _} | Rest2] ->
+            {Key, Val, ByRef, Rest3} = parse_foreach_target(Rest2),
+            Rest4 = expect_rparen(Rest3),
+            {Body, Rest5} = parse_stmt(Rest4),
+            Node = ast(foreach_stmt, #{
+                expr => Expr,
+                key => Key,
+                value => Val,
+                by_ref => ByRef,
+                body => Body,
+                line => Line
+            }),
+            {Node, Rest5};
+        _ ->
+            syntax_error(Rest1)
+    end;
+parse_foreach(Tokens, _Line) ->
+    syntax_error(Tokens).
+
+parse_foreach_target([{'&', _} | Rest]) ->
+    {Val, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    {undefined, Val, true, Rest1};
+parse_foreach_target(Tokens) ->
+    {First, Rest} = pinchpi_parser_expr:parse_expr(Tokens),
+    case Rest of
+        [{t_double_arrow, _}, {'&', _} | Rest1] ->
+            {Val, Rest2} = pinchpi_parser_expr:parse_expr(Rest1),
+            {First, Val, true, Rest2};
+        [{t_double_arrow, _} | Rest1] ->
+            {Val, Rest2} = pinchpi_parser_expr:parse_expr(Rest1),
+            {First, Val, false, Rest2};
+        _ ->
+            {undefined, First, false, Rest}
+    end.
+
+parse_try(Tokens, Line) ->
+    {Body, Rest1} = parse_block(Tokens),
+    {Catches, Rest2} = parse_catches(Rest1, []),
+    {Finally, Rest3} =
+        case Rest2 of
+            [{t_finally, _} | R] -> parse_block(R);
+            _ -> {undefined, Rest2}
+        end,
+    {
+        ast(try_stmt, #{body => Body, catches => Catches, finally_body => Finally, line => Line}),
+        Rest3
+    }.
+
+parse_catches([{t_catch, Line}, {'(', _} | Rest], Acc) ->
+    {Types, Rest1} = parse_catch_types(Rest, []),
+    {Var, Rest2} =
+        case Rest1 of
+            [{t_variable, VLine, VName} | R2] ->
+                {ast(variable, #{name => VName, line => VLine}), R2};
+            _ ->
+                {undefined, Rest1}
+        end,
+    Rest3 = expect_rparen(Rest2),
+    {Body, Rest4} = parse_block(Rest3),
+    Clause = ast(catch_clause, #{types => Types, var => Var, body => Body, line => Line}),
+    parse_catches(Rest4, [Clause | Acc]);
+parse_catches(Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens}.
+
+parse_catch_types(Tokens, Acc) ->
+    {Name, Rest} = parse_name(Tokens),
+    Acc1 = [Name | Acc],
+    case Rest of
+        [{'|', _} | R] -> parse_catch_types(R, Acc1);
+        _ -> {lists:reverse(Acc1), Rest}
+    end.
+
+%%--------------------------------------------------------------------
+%% Helpers
+%%--------------------------------------------------------------------
+
+parse_break_continue(Kind, Line, [{t_lnumber, _, Level} | Rest]) ->
+    {ast(Kind, #{level => Level, line => Line}), expect_stmt_end(Rest)};
+parse_break_continue(Kind, Line, Rest) ->
+    {ast(Kind, #{level => 1, line => Line}), expect_stmt_end(Rest)}.
+
+parse_namespace([{'{', _} | _] = Tokens, Line) ->
+    {Block, Rest} = parse_block(Tokens),
+    {[ast(namespace_stmt, #{name => <<>>, line => Line}), Block], Rest};
+parse_namespace(Tokens, Line) ->
+    {Name, Rest} = parse_name(Tokens),
+    case Rest of
+        [{'{', _} | _] ->
+            {Block, Rest1} = parse_block(Rest),
+            {[ast(namespace_stmt, #{name => Name, line => Line}), Block], Rest1};
+        _ ->
+            {ast(namespace_stmt, #{name => Name, line => Line}), expect_stmt_end(Rest)}
+    end.
+
+parse_var_list([{t_variable, _Line, Name} | Rest], Acc) ->
+    Acc1 = [Name | Acc],
+    case Rest of
+        [{',', _} | R] -> parse_var_list(R, Acc1);
+        _ -> {lists:reverse(Acc1), Rest}
+    end;
+parse_var_list(Tokens, _Acc) ->
+    syntax_error(Tokens).
+
+parse_static_var_list([{t_variable, _, Name} | Rest], Acc) ->
+    {Entry, Rest1} =
+        case Rest of
+            [{'=', _} | R] ->
+                {Expr, R1} = pinchpi_parser_expr:parse_expr(R),
+                {{static, Name, Expr}, R1};
+            _ ->
+                {{static, Name, undefined}, Rest}
+        end,
+    Acc1 = [Entry | Acc],
+    case Rest1 of
+        [{',', _} | R2] -> parse_static_var_list(R2, Acc1);
+        _ -> {lists:reverse(Acc1), Rest1}
+    end;
+parse_static_var_list(Tokens, _Acc) ->
+    syntax_error(Tokens).
+
+is_stmt_end([{';', _} | _]) -> true;
+is_stmt_end([{t_close_tag, _} | _]) -> true;
+is_stmt_end([]) -> true;
+is_stmt_end(_) -> false.
+
+expect_stmt_end([{';', _} | Rest]) -> Rest;
+expect_stmt_end([{t_close_tag, _} | _] = Tokens) -> Tokens;
+expect_stmt_end([]) -> [];
+expect_stmt_end(Tokens) -> syntax_error(Tokens).
+
+expect_rparen([{')', _} | Rest]) -> Rest;
+expect_rparen(Tokens) -> syntax_error(Tokens).
+
+skip_parens([{')', _} | Rest], 1) -> Rest;
+skip_parens([{')', _} | Rest], D) -> skip_parens(Rest, D - 1);
+skip_parens([{'(', _} | Rest], D) -> skip_parens(Rest, D + 1);
+skip_parens([_ | Rest], D) -> skip_parens(Rest, D);
+skip_parens([], _D) -> syntax_error([]).
+
+skip_until_semi([{';', _} | Rest]) -> Rest;
+skip_until_semi([_ | Rest]) -> skip_until_semi(Rest);
+skip_until_semi([]) -> [].

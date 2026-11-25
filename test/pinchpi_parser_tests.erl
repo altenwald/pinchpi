@@ -177,6 +177,27 @@ parser_errors_test() ->
     ?assertMatch({error, {syntax_error, 1, _}}, pinchpi_parser:parse(<<"<?php $x = ;">>)),
     ?assertMatch({error, {unterminated_string, 1}}, pinchpi_parser:parse(<<"<?php 'abc">>)).
 
+php8_rd_unlocked_syntax_test() ->
+    Code =
+        <<
+            "<?php "
+            "$a = namespace\\Sub\\helper(); "
+            "function dnf((Countable&Traversable)|null $x): (A&B)|C { return $x; } "
+            "class Box { "
+            "  public const int|string VER = 1; "
+            "  public string $label { get => 'ok'; set($v) { $this->label = $v; } } "
+            "}"
+        >>,
+    {ok, [CallAssign, FnDef, ClsDef]} = pinchpi_parser:parse(Code),
+    CallExpr = maps:get(expr, CallAssign),
+    ?assertEqual(<<"namespace\\Sub\\helper">>, maps:get(name, CallExpr)),
+    ?assertEqual(<<"(A&B)|C">>, maps:get(return_type, FnDef)),
+    [Param] = maps:get(params, FnDef),
+    ?assertEqual(<<"(Countable&Traversable)|null">>, maps:get(type, Param)),
+    [ConstDef, PropDef] = maps:get(members, ClsDef),
+    ?assertEqual(<<"VER">>, maps:get(name, ConstDef)),
+    ?assertEqual(2, length(maps:get(hooks, PropDef))).
+
 parse_ok(Code) ->
     {ok, AST} = pinchpi_parser:parse(Code),
     AST.

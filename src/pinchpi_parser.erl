@@ -20,9 +20,4 @@ parse(Bin) when is_binary(Bin) ->
 parse_tokens([]) ->
     {ok, []};
 parse_tokens(Tokens) when is_list(Tokens) ->
-    case pinchpi_parser_yecc:parse(Tokens) of
-        {ok, AST} ->
-            {ok, AST};
-        {error, {Line, _Mod, Msg}} ->
-            {error, {syntax_error, Line, lists:flatten(Msg)}}
-    end.
+    pinchpi_parser_rd:parse(Tokens).
