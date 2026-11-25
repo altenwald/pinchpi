@@ -14,9 +14,15 @@
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
-    {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+    {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
 new_instance(ClassName, ArgNodes, Ctx) ->
     case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{
+            '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
+            name := CanonName,
+            is_abstract := true
+        }} ->
+            throw_obj_error(<<"Cannot instantiate abstract class ", CanonName/binary>>, Ctx);
         {ok,
             #{
                 '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
@@ -105,12 +111,7 @@ call_method(
 ) ->
     invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
 call_method(_, MethodName, _ArgNodes, _Nullsafe, Ctx) ->
-    Msg = <<"Call to a member function ", MethodName/binary, "() on null">>,
-    Arg = pinchpi_struct:ast(arg, #{
-        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
-    }),
-    {ErrObj, Ctx1} = new_instance(<<"Error">>, [Arg], Ctx),
-    {{throw, ErrObj}, Ctx1}.
+    throw_obj_error(<<"Call to a member function ", MethodName/binary, "() on null">>, Ctx).
 
 -spec clone_instance(term(), pinchpi_context:ctx()) ->
     {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
@@ -194,14 +195,73 @@ invoke_in_class(<<"WeakMap">>, MethodName, Env, ArgNodes, Ctx) when
     invoke_weakmap(MethodName, maps:get(<<"this">>, Env, undefined), EvalArgs, Ctx1);
 invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
     case find_method(ClassName, MethodName, Ctx) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+        {ok, #{
+            '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+            params := Params,
+            body := Body,
+            visibility := Vis
+        }} ->
             PrevClass = pinchpi_context:get_current_class(Ctx),
-            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-            Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
-            {Res, Ctx3} = pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2),
-            {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
+            case check_visibility(Vis, ClassName, PrevClass, Ctx) of
+                ok ->
+                    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+                    Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
+                    {Res, Ctx3} = pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2),
+                    {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
+                {error, VisStr} ->
+                    Msg =
+                        <<"Call to ", VisStr/binary, " method ", ClassName/binary, "::",
+                            MethodName/binary, "()">>,
+                    throw_obj_error(Msg, Ctx)
+            end;
         error ->
             invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx)
+    end.
+
+-spec throw_obj_error(binary(), pinchpi_context:ctx()) ->
+    {{throw, term()}, pinchpi_context:ctx()}.
+throw_obj_error(Msg, Ctx) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+    }),
+    {ErrObj, Ctx1} = new_instance(<<"Error">>, [Arg], Ctx),
+    {{throw, ErrObj}, Ctx1}.
+
+-spec check_visibility(
+    public | protected | private, binary(), binary() | undefined, pinchpi_context:ctx()
+) ->
+    ok | {error, binary()}.
+check_visibility(public, _, _, _) ->
+    ok;
+check_visibility(private, DefCls, CurCls, _Ctx) when
+    CurCls =/= undefined
+->
+    case string:lowercase(DefCls) =:= string:lowercase(CurCls) of
+        true -> ok;
+        false -> {error, <<"private">>}
+    end;
+check_visibility(private, _, _, _) ->
+    {error, <<"private">>};
+check_visibility(protected, DefCls, CurCls, Ctx) when is_binary(CurCls) ->
+    case is_subclass_or_same(CurCls, DefCls, Ctx) orelse is_subclass_or_same(DefCls, CurCls, Ctx) of
+        true -> ok;
+        false -> {error, <<"protected">>}
+    end;
+check_visibility(protected, _, _, _) ->
+    {error, <<"protected">>}.
+
+-spec is_subclass_or_same(binary(), binary(), pinchpi_context:ctx()) -> boolean().
+is_subclass_or_same(Sub, Target, Ctx) ->
+    case string:lowercase(Sub) =:= string:lowercase(Target) of
+        true ->
+            true;
+        false ->
+            case pinchpi_context:get_class(Ctx, Sub) of
+                {ok, #{extends := Ext}} when is_binary(Ext) ->
+                    is_subclass_or_same(Ext, Target, Ctx);
+                _ ->
+                    false
+            end
     end.
 
 -spec invoke_magic_call(

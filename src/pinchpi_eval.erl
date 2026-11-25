@@ -209,8 +209,21 @@ eval_node(
     {make_fcc(fun(Args) -> pinchpi_struct:ast(call, #{name => Name, args => Args}) end, #{}), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args}, Ctx) ->
     pinchpi_func:call(Name, Args, Ctx);
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name} = ClassDef, Ctx) ->
-    {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)};
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name, extends := Ext} = ClassDef, Ctx
+) ->
+    case Ext of
+        Parent when is_binary(Parent) ->
+            case pinchpi_context:get_class(Ctx, Parent) of
+                {ok, #{is_final := true}} ->
+                    Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
+                    throw_php_error(<<"Error">>, Msg, Ctx);
+                _ ->
+                    {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+            end;
+        _ ->
+            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := Name} = EnumDef, Ctx) ->
     {undefined, pinchpi_context:register_class(Ctx, Name, EnumDef)};
 eval_node(

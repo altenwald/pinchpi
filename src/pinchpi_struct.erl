@@ -266,7 +266,12 @@ schemas() ->
         'Elixir.PinchPi.AST.ThrowExpr' => #{expr => undefined, line => 1},
         'Elixir.PinchPi.AST.InterpString' => #{parts => [], line => 1},
         'Elixir.PinchPi.AST.FunctionDef' => #{
-            name => <<>>, params => [], return_type => undefined, body => undefined, line => 1
+            name => <<>>,
+            params => [],
+            return_type => undefined,
+            body => undefined,
+            visibility => public,
+            line => 1
         },
         'Elixir.PinchPi.AST.ClassDef' => #{
             name => <<>>,
@@ -274,6 +279,8 @@ schemas() ->
             implements => [],
             members => [],
             attributes => [],
+            is_abstract => false,
+            is_final => false,
             line => 1
         },
         'Elixir.PinchPi.AST.EnumDef' => #{

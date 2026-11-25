@@ -160,6 +160,7 @@ stmt -> t_abstract t_class t_string opt_extends opt_implements '{' class_members
         implements => '$5',
         members => '$7',
         attributes => [],
+        is_abstract => true,
         line => line('$2')
     }).
 stmt -> t_final t_class t_string opt_extends opt_implements '{' class_members '}' :
@@ -169,6 +170,7 @@ stmt -> t_final t_class t_string opt_extends opt_implements '{' class_members '}
         implements => '$5',
         members => '$7',
         attributes => [],
+        is_final => true,
         line => line('$2')
     }).
 stmt -> t_readonly t_class t_string opt_extends opt_implements '{' class_members '}' :
@@ -531,15 +533,15 @@ class_members -> '$empty' : [].
 class_members -> class_members class_member : '$1' ++ lists:flatten(['$2']).
 
 class_member -> opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
-    ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', line => line('$2')}).
+    ast(function_def, #{name => val('$3'), params => '$5', return_type => '$7', body => '$8', visibility => default_pub('$1'), line => line('$2')}).
 class_member -> opt_visibility t_function '&' t_string '(' param_list ')' opt_return_type block :
-    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$2')}).
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', visibility => default_pub('$1'), line => line('$2')}).
 class_member -> opt_visibility t_static t_function t_string '(' param_list ')' opt_return_type block :
-    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', visibility => default_pub('$1'), line => line('$3')}).
 class_member -> t_static opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
-    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', visibility => default_pub('$2'), line => line('$3')}).
 class_member -> attr_list opt_visibility t_function t_string '(' param_list ')' opt_return_type block :
-    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', line => line('$3')}).
+    ast(function_def, #{name => val('$4'), params => '$6', return_type => '$8', body => '$9', visibility => default_pub('$2'), line => line('$3')}).
 class_member -> opt_visibility opt_readonly opt_type t_variable opt_default ';' :
     ast(prop_def, #{
         name => val('$4'),

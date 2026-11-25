@@ -628,3 +628,29 @@ batch25_warnings_and_handlers_test() ->
     %% Without error handler, undefined variable emits Warning
     {ok, WarnOut, _} = pinchpi_eval:run(<<"<?php echo $no_such_var;">>),
     ?assertNotEqual(nomatch, binary:match(WarnOut, <<"Warning: Undefined variable $no_such_var">>)).
+
+batch26_streams_visibility_abstract_final_test() ->
+    Code =
+        <<
+            "<?php "
+            "$fp = fopen('php://memory', 'r+'); "
+            "fwrite($fp, \"hello\\nworld\"); "
+            "rewind($fp); "
+            "$l1 = fgets($fp); "
+            "$rest = stream_get_contents($fp); "
+            "$eof = feof($fp) ? '1' : '0'; "
+            "fclose($fp); "
+            "abstract class Abs { public function ok() { return 'ok'; } } "
+            "final class Fin {} "
+            "class Sec { "
+            "  private function priv() { return 'p'; } "
+            "  public function pub() { return $this->priv(); } "
+            "} "
+            "$s = new Sec(); "
+            "$eAbs = 0; $ePriv = 0; "
+            "try { new Abs(); } catch (Error $e) { $eAbs = 1; } "
+            "try { $s->priv(); } catch (Error $e) { $ePriv = 1; } "
+            "echo trim($l1), '|', $rest, '|', $eof, '|', $s->pub(), '|', $eAbs, '|', $ePriv;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"hello|world|1|p|1|1">>, Out).
