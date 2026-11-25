@@ -1049,19 +1049,22 @@ invoke_fiber(
         <<"init">> ->
             Cb = maps:get(<<"callback">>, PropMap, undefined),
             Parent = self(),
-            {Pid, MonRef} = spawn_monitor(fun() ->
-                erlang:put(pinchpi_fiber_parent, Parent),
-                erlang:put(pinchpi_current_fiber, Obj),
-                try pinchpi_func:invoke_callable(Cb, EvalArgs, Ctx) of
-                    {{throw, ExcObj}, ErrCtx} ->
-                        Parent ! {fiber_exception, self(), ExcObj, ErrCtx};
-                    {Res, FiberCtx} ->
-                        Parent ! {fiber_done, self(), Res, FiberCtx}
-                catch
-                    _Class:Reason ->
-                        Parent ! {fiber_crash, self(), Reason}
-                end
-            end),
+            {Pid, MonRef} = spawn_opt(
+                fun() ->
+                    erlang:put(pinchpi_fiber_parent, Parent),
+                    erlang:put(pinchpi_current_fiber, Obj),
+                    try pinchpi_func:invoke_callable(Cb, EvalArgs, Ctx) of
+                        {{throw, ExcObj}, ErrCtx} ->
+                            Parent ! {fiber_exception, self(), ExcObj, ErrCtx};
+                        {Res, FiberCtx} ->
+                            Parent ! {fiber_done, self(), Res, FiberCtx}
+                    catch
+                        _Class:Reason ->
+                            Parent ! {fiber_crash, self(), Reason}
+                    end
+                end,
+                [link, monitor]
+            ),
             await_fiber(Pid, MonRef, Ref, Ctx);
         _ ->
             throw_fiber_error(<<"Cannot start a fiber that has already been started">>, Ctx)
