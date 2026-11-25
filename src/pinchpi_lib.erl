@@ -260,6 +260,8 @@ has_builtin(Name) when is_binary(Name) ->
         <<"in_array">>,
         <<"array_key_exists">>,
         <<"array_keys">>,
+        <<"array_key_first">>,
+        <<"array_key_last">>,
         <<"array_values">>,
         <<"array_merge">>,
         <<"array_push">>,

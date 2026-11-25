@@ -801,6 +801,21 @@ apply_inc_dec(pre_dec, Old) -> {Old - 1, Old - 1};
 apply_inc_dec(post_dec, Old) -> {Old - 1, Old}.
 
 -spec eval_binop(atom(), term(), term()) -> term().
+eval_binop(
+    '+',
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = L,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = R
+) ->
+    lists:foldl(
+        fun({K, V}, Acc) ->
+            case pinchpi_array:exists(Acc, K) of
+                true -> Acc;
+                false -> pinchpi_array:put(Acc, K, V)
+            end
+        end,
+        L,
+        pinchpi_array:to_list(R)
+    );
 eval_binop('+', L, R) ->
     to_php_num(L) + to_php_num(R);
 eval_binop('-', L, R) ->

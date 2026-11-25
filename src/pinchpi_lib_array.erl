@@ -11,24 +11,13 @@ dispatch(<<"range">>, [Start, End], Ctx) ->
 dispatch(<<"range">>, [Start, End, Step], Ctx) ->
     {ok, php_range(Start, End, Step), Ctx};
 dispatch(<<"current">>, [Arr], Ctx) ->
-    {ok, first_or_false(pinchpi_array:values(Arr)), Ctx};
+    {ok, first_or(pinchpi_array:values(Arr), false), Ctx};
 dispatch(<<"reset">>, [Arr], Ctx) ->
-    {ok, first_or_false(pinchpi_array:values(Arr)), Ctx};
+    {ok, first_or(pinchpi_array:values(Arr), false), Ctx};
 dispatch(<<"end">>, [Arr], Ctx) ->
-    Vals = pinchpi_array:values(Arr),
-    Res =
-        case Vals of
-            [] -> false;
-            _ -> lists:last(Vals)
-        end,
-    {ok, Res, Ctx};
+    {ok, last_or(pinchpi_array:values(Arr), false), Ctx};
 dispatch(<<"key">>, [Arr], Ctx) ->
-    Res =
-        case pinchpi_array:keys(Arr) of
-            [K | _] -> K;
-            [] -> undefined
-        end,
-    {ok, Res, Ctx};
+    {ok, first_or(pinchpi_array:keys(Arr), undefined), Ctx};
 dispatch(<<"array_slice">>, [Arr, Offset], Ctx) when is_integer(Offset) ->
     {ok, array_slice(Arr, Offset, undefined), Ctx};
 dispatch(<<"array_slice">>, [Arr, Offset, Len], Ctx) when is_integer(Offset) ->
@@ -87,8 +76,17 @@ dispatch(<<"array_keys">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:keys(Arr)), Ctx};
 dispatch(<<"array_values">>, [Arr], Ctx) ->
     {ok, from_values(pinchpi_array:values(Arr)), Ctx};
-dispatch(<<"array_merge">>, [A, B], Ctx) ->
-    {ok, pinchpi_array:merge(A, B), Ctx};
+dispatch(<<"array_merge">>, Args, Ctx) ->
+    Res = lists:foldl(
+        fun(A, Acc) -> pinchpi_array:merge(Acc, A) end,
+        pinchpi_array:new(),
+        Args
+    ),
+    {ok, Res, Ctx};
+dispatch(<<"array_key_first">>, [Arr], Ctx) ->
+    {ok, first_or(pinchpi_array:keys(Arr), undefined), Ctx};
+dispatch(<<"array_key_last">>, [Arr], Ctx) ->
+    {ok, last_or(pinchpi_array:keys(Arr), undefined), Ctx};
 dispatch(<<"array_key_exists">>, [Key, Arr], Ctx) ->
     {ok, pinchpi_array:exists(Arr, Key), Ctx};
 dispatch(<<"in_array">>, [Needle, Arr], Ctx) ->
@@ -130,9 +128,13 @@ dispatch(_, _, _) ->
 
 %% Internal helpers
 
--spec first_or_false([term()]) -> term().
-first_or_false([V | _]) -> V;
-first_or_false([]) -> false.
+-spec first_or([term()], term()) -> term().
+first_or([V | _], _Default) -> V;
+first_or([], Default) -> Default.
+
+-spec last_or([term()], term()) -> term().
+last_or([], Default) -> Default;
+last_or(List, _Default) -> lists:last(List).
 
 -spec chunk_vals([term()], pos_integer()) -> [pinchpi_array:php_array()].
 chunk_vals([], _Size) ->

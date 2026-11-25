@@ -369,3 +369,16 @@ batch15_string_array_mut_ob_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"4:1:3|2:2|6:4:Hi:=1">>, Out).
+
+batch16_array_union_consts_merge_keys_test() ->
+    Code =
+        <<
+            "<?php "
+            "$u = ['a' => 1, 0 => 'x'] + ['a' => 9, 'b' => 2]; "
+            "$m = array_merge([1], [2], [3]); "
+            "echo $u['a'], ':', $u['b'], '|', count($m), ':', $m[2], '|', "
+            "array_key_first($u), ':', array_key_last($u), '|', "
+            "implode(['h', 'i']), '|', PHP_INT_SIZE, ':', (PHP_INT_MAX > 0 ? '1' : '0');"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"1:2|3:3|a:b|hi|8:1">>, Out).

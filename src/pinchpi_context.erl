@@ -261,11 +261,27 @@ register_builtins(Ctx) ->
         <<"RangeException">>,
         <<"BadMethodCallException">>
     ],
-    lists:foldl(
+    Ctx3 = lists:foldl(
         fun(N, Acc) -> register_class(Acc, N, ExcClass#{name := N}) end,
         Ctx2,
         ExcNames
-    ).
+    ),
+    Consts = [
+        {<<"PHP_INT_MAX">>, 9223372036854775807},
+        {<<"PHP_INT_MIN">>, -9223372036854775808},
+        {<<"PHP_INT_SIZE">>, 8},
+        {<<"PHP_EOL">>, <<"\n">>},
+        {<<"PHP_VERSION">>, <<"8.4.0">>},
+        {<<"PHP_MAJOR_VERSION">>, 8},
+        {<<"PHP_MINOR_VERSION">>, 4},
+        {<<"DIRECTORY_SEPARATOR">>, <<"/">>},
+        {<<"E_ALL">>, 32767},
+        {<<"E_ERROR">>, 1},
+        {<<"E_WARNING">>, 2},
+        {<<"E_NOTICE">>, 8},
+        {<<"E_DEPRECATED">>, 8192}
+    ],
+    lists:foldl(fun({K, V}, Acc) -> define_const(Acc, K, V) end, Ctx3, Consts).
 
 -spec init_superglobals(map(), map()) -> #{binary() => pinchpi_array:php_array()}.
 init_superglobals(Opts, Env) ->
