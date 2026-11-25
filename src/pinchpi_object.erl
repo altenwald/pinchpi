@@ -187,6 +187,11 @@ invoke_in_class(<<"Fiber">>, MethodName, Env, ArgNodes, Ctx) when
 ->
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     invoke_fiber(MethodName, maps:get(<<"this">>, Env, undefined), EvalArgs, Ctx1);
+invoke_in_class(<<"WeakMap">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    invoke_weakmap(MethodName, maps:get(<<"this">>, Env, undefined), EvalArgs, Ctx1);
 invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
     case find_method(ClassName, MethodName, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
@@ -681,6 +686,59 @@ throw_fiber_error(Msg, Ctx) ->
     ArgNode = pinchpi_struct:ast(arg, #{value => MsgNode, line => 1}),
     {ExcObj, Ctx1} = new_instance(<<"FiberError">>, [ArgNode], Ctx),
     {{throw, ExcObj}, Ctx1}.
+
+-spec invoke_weakmap(
+    binary(),
+    term(),
+    [{binary() | undefined, term()}],
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+invoke_weakmap(
+    <<"offsetSet">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    [{_, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}}, {_, Val} | _],
+    Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    Entries = maps:get(<<"__wm">>, Props, #{}),
+    ok = pinchpi_context:write_heap(Ctx, Ref, Props#{<<"__wm">> => Entries#{ObjId => Val}}),
+    {undefined, Ctx};
+invoke_weakmap(
+    <<"offsetGet">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    [{_, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}} | _],
+    Ctx
+) ->
+    Entries = maps:get(<<"__wm">>, read_props(Ref, Ctx), #{}),
+    {maps:get(ObjId, Entries, undefined), Ctx};
+invoke_weakmap(
+    <<"offsetExists">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    [{_, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}} | _],
+    Ctx
+) ->
+    Entries = maps:get(<<"__wm">>, read_props(Ref, Ctx), #{}),
+    {maps:is_key(ObjId, Entries), Ctx};
+invoke_weakmap(
+    <<"offsetUnset">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    [{_, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}} | _],
+    Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    Entries = maps:get(<<"__wm">>, Props, #{}),
+    ok = pinchpi_context:write_heap(Ctx, Ref, Props#{<<"__wm">> => maps:remove(ObjId, Entries)}),
+    {undefined, Ctx};
+invoke_weakmap(
+    <<"count">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    _Args,
+    Ctx
+) ->
+    Entries = maps:get(<<"__wm">>, read_props(Ref, Ctx), #{}),
+    {maps:size(Entries), Ctx};
+invoke_weakmap(_, _, _, Ctx) ->
+    {undefined, Ctx}.
 
 -spec first_arg_val([{binary() | undefined, term()}]) -> term().
 first_arg_val([{_, V} | _]) -> V;

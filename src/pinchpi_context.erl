@@ -320,11 +320,13 @@ register_builtins(Ctx) ->
     SpvClass = pinchpi_struct:ast(class_def, #{
         name => <<"SensitiveParameterValue">>, members => SpvMembers
     }),
+    WeakMapClass = pinchpi_struct:ast(class_def, #{name => <<"WeakMap">>}),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = register_class(Ctx1, <<"ReflectionClass">>, RcClass),
     Ctx1b = register_class(Ctx1a, <<"Fiber">>, FiberClass),
     Ctx1c = register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
-    Ctx2 = register_class(Ctx1c, <<"Throwable">>, Throwable),
+    Ctx1d = register_class(Ctx1c, <<"WeakMap">>, WeakMapClass),
+    Ctx2 = register_class(Ctx1d, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"Error">>, undefined, [<<"Throwable">>]},

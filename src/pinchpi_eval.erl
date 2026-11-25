@@ -55,23 +55,16 @@ eval_stmts([Stmt | Rest], Ctx) ->
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InlineHtml', text := Text}, Ctx) ->
     {undefined, pinchpi_context:write_output(Ctx, Text)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EchoStmt', exprs := Exprs}, Ctx) ->
-    Ctx1 = lists:foldl(
-        fun(Expr, AccCtx) ->
-            {Val, NextCtx} = eval_node(Expr, AccCtx),
-            {Str, FinalCtx} = to_php_string_ctx(Val, NextCtx),
-            pinchpi_context:write_output(FinalCtx, Str)
-        end,
-        Ctx,
-        Exprs
-    ),
-    {undefined, Ctx1};
+    eval_echo_list(Exprs, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Block', stmts := Stmts}, Ctx) ->
     eval_stmts(Stmts, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := undefined}, Ctx) ->
     {{return, undefined}, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr}, Ctx) ->
-    {Val, Ctx1} = eval_node(Expr, Ctx),
-    {{return, Val}, Ctx1};
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} -> {{return, Val}, Ctx1}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     {{throw, Val}, Ctx1};
@@ -247,6 +240,13 @@ eval_node(
     pinchpi_object:call_method(Obj, Method, Args, NS, Ctx1);
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
+) when is_map(Member) ->
+    case eval_node(Member, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} -> pinchpi_object:static_access(Class, to_php_string(Val), Ctx1)
+    end;
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
 ) ->
     pinchpi_object:static_access(Class, Member, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterpString', parts := Parts}, Ctx) ->
@@ -364,8 +364,10 @@ eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Target, expr := Expr},
     Ctx
 ) ->
-    {Val, Ctx1} = eval_node(Expr, Ctx),
-    assign_target(Target, Val, Ctx1);
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} -> assign_target(Target, Val, Ctx1)
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.Ternary',
@@ -375,10 +377,14 @@ eval_node(
     },
     Ctx
 ) ->
-    {CondVal, Ctx1} = eval_node(Cond, Ctx),
-    case to_php_bool(CondVal) of
-        true -> eval_node(Then, Ctx1);
-        false -> eval_node(Else, Ctx1)
+    case eval_node(Cond, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {CondVal, Ctx1} ->
+            case to_php_bool(CondVal) of
+                true -> eval_node(Then, Ctx1);
+                false -> eval_node(Else, Ctx1)
+            end
     end;
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := '??', left := L, right := R}, Ctx
@@ -415,29 +421,15 @@ eval_node(
     RawPath = to_php_string(PathVal),
     eval_include(Kind, RawPath, Ctx1);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
-    {LVal, Ctx1} = eval_node(L, Ctx),
-    {RVal, Ctx2} = eval_node(R, Ctx1),
-    case unsupported_arith(Op, LVal, RVal) of
-        {true, Msg} ->
-            Arg = pinchpi_struct:ast(arg, #{
-                value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
-            }),
-            {ErrObj, Ctx3} = pinchpi_object:new_instance(<<"TypeError">>, [Arg], Ctx2),
-            {{throw, ErrObj}, Ctx3};
-        false ->
-            case (Op =:= '/' orelse Op =:= '%') andalso to_php_num(RVal) == 0 of
-                true ->
-                    Arg = pinchpi_struct:ast(arg, #{
-                        value => pinchpi_struct:ast(literal, #{
-                            value => <<"Division by zero">>, kind => string
-                        })
-                    }),
-                    {ErrObj, Ctx3} = pinchpi_object:new_instance(
-                        <<"DivisionByZeroError">>, [Arg], Ctx2
-                    ),
-                    {{throw, ErrObj}, Ctx3};
-                false ->
-                    {eval_binop(Op, LVal, RVal), Ctx2}
+    case eval_node(L, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {LVal, Ctx1} ->
+            case eval_node(R, Ctx1) of
+                {{throw, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {RVal, Ctx2} ->
+                    eval_checked_binop(Op, LVal, RVal, Ctx2)
             end
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := Op, expr := Expr}, Ctx) ->
@@ -1081,12 +1073,66 @@ unsupported_arith(Op, L, R) when
     case BadArr orelse IsLObj orelse IsRObj of
         true ->
             OpBin = atom_to_binary(Op, utf8),
-            {true, <<"Unsupported operand types: ", OpBin/binary>>};
+            LType = php_type_name(L),
+            RType = php_type_name(R),
+            {true,
+                <<"Unsupported operand types: ", LType/binary, " ", OpBin/binary, " ",
+                    RType/binary>>};
         false ->
             false
     end;
 unsupported_arith(_, _, _) ->
     false.
+
+-spec php_type_name(term()) -> binary().
+php_type_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}) -> Cls;
+php_type_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"array">>;
+php_type_name(V) when is_integer(V) -> <<"int">>;
+php_type_name(V) when is_float(V) -> <<"float">>;
+php_type_name(V) when is_binary(V) -> <<"string">>;
+php_type_name(V) when is_boolean(V) -> <<"bool">>;
+php_type_name(undefined) -> <<"null">>;
+php_type_name(_) -> <<"mixed">>.
+
+-spec eval_echo_list([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_echo_list([], Ctx) ->
+    {undefined, Ctx};
+eval_echo_list([Expr | Rest], Ctx) ->
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Val, NextCtx} ->
+            {Str, FinalCtx} = to_php_string_ctx(Val, NextCtx),
+            eval_echo_list(Rest, pinchpi_context:write_output(FinalCtx, Str))
+    end.
+
+-spec eval_checked_binop(atom(), term(), term(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_checked_binop(Op, LVal, RVal, Ctx) ->
+    case unsupported_arith(Op, LVal, RVal) of
+        {true, Msg} ->
+            Arg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+            }),
+            {ErrObj, Ctx1} = pinchpi_object:new_instance(<<"TypeError">>, [Arg], Ctx),
+            {{throw, ErrObj}, Ctx1};
+        false ->
+            case (Op =:= '/' orelse Op =:= '%') andalso to_php_num(RVal) == 0 of
+                true ->
+                    Arg = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{
+                            value => <<"Division by zero">>, kind => string
+                        })
+                    }),
+                    {ErrObj, Ctx1} = pinchpi_object:new_instance(
+                        <<"DivisionByZeroError">>, [Arg], Ctx
+                    ),
+                    {{throw, ErrObj}, Ctx1};
+                false ->
+                    {eval_binop(Op, LVal, RVal), Ctx}
+            end
+    end.
 
 -spec eval_match_arms(term(), [{term(), pinchpi_struct:struct_map()}], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

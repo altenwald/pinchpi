@@ -64,9 +64,14 @@ make_arrow(
     {term(), pinchpi_context:ctx()}.
 call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
     {EvalArgs, Ctx1} = eval_args([FirstArg, CmpArg], Ctx),
-    {[{_, Arr}, {_, Cmp}], _} = {EvalArgs, ok},
-    {Sorted, Ctx2} = pinchpi_lib_array:usort_with(Arr, Cmp, Ctx1),
-    {true, maybe_update_var(FirstArg, Sorted, Ctx2)};
+    case first_throw(EvalArgs) of
+        {ok, Sig} ->
+            {Sig, Ctx1};
+        error ->
+            {[{_, Arr}, {_, Cmp}], _} = {EvalArgs, ok},
+            {Sorted, Ctx2} = pinchpi_lib_array:usort_with(Arr, Cmp, Ctx1),
+            {true, maybe_update_var(FirstArg, Sorted, Ctx2)}
+    end;
 call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     Name =:= <<"array_splice">> orelse Name =:= <<"array_push">> orelse
         Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse
@@ -75,9 +80,14 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
         Name =:= <<"asort">> orelse Name =:= <<"arsort">>
 ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
-    {PosArgs, _Named} = split_args(EvalArgs),
-    {Res, NewArr} = pinchpi_lib_array:mutate_array(Name, PosArgs),
-    {Res, maybe_update_var(FirstArg, NewArr, Ctx1)};
+    case first_throw(EvalArgs) of
+        {ok, Sig} ->
+            {Sig, Ctx1};
+        error ->
+            {PosArgs, _Named} = split_args(EvalArgs),
+            {Res, NewArr} = pinchpi_lib_array:mutate_array(Name, PosArgs),
+            {Res, maybe_update_var(FirstArg, NewArr, Ctx1)}
+    end;
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     invoke_callable(Name, EvalArgs, Ctx1);
@@ -108,7 +118,15 @@ maybe_update_var(_, _, Ctx) ->
 
 -spec invoke_callable(term(), [{binary() | undefined, term()}], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
-invoke_callable(
+invoke_callable(Callee, EvalArgs, Ctx) ->
+    case first_throw(EvalArgs) of
+        {ok, Sig} -> {Sig, Ctx};
+        error -> do_invoke_callable(Callee, EvalArgs, Ctx)
+    end.
+
+-spec do_invoke_callable(term(), [{binary() | undefined, term()}], pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+do_invoke_callable(
     #{
         '__struct__' := 'Elixir.PinchPi.Runtime.Closure',
         params := Params,
@@ -119,14 +137,14 @@ invoke_callable(
     Ctx
 ) ->
     invoke_body(Params, Env, Body, EvalArgs, Ctx);
-invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, EvalArgs, Ctx) ->
+do_invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, EvalArgs, Ctx) ->
     {PosArgs, _Named} = split_args(EvalArgs),
     ArgNodes = [
         pinchpi_struct:ast(arg, #{value => pinchpi_struct:ast(literal, #{value => V, kind => raw})})
      || V <- PosArgs
     ],
     pinchpi_object:call_method(Obj, <<"__invoke">>, ArgNodes, false, Ctx);
-invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, EvalArgs, Ctx) ->
+do_invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, EvalArgs, Ctx) ->
     {PosArgs, _Named} = split_args(EvalArgs),
     ArgNodes = [
         pinchpi_struct:ast(arg, #{value => pinchpi_struct:ast(literal, #{value => V, kind => raw})})
@@ -140,7 +158,7 @@ invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, EvalArg
         _ ->
             erlang:error({undefined_function, <<"Array">>})
     end;
-invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
+do_invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
             invoke_body(Params, #{}, Body, EvalArgs, Ctx);
@@ -151,7 +169,7 @@ invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
                 error -> erlang:error({undefined_function, Name})
             end
     end;
-invoke_callable(_Other, _EvalArgs, Ctx) ->
+do_invoke_callable(_Other, _EvalArgs, Ctx) ->
     Arg = pinchpi_struct:ast(arg, #{
         value => pinchpi_struct:ast(literal, #{
             value => <<"Value is not callable">>, kind => string
@@ -214,12 +232,30 @@ unwrap_arrow_or_block(_Expr, Res) ->
 -spec eval_args([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {[{binary() | undefined, term()}], pinchpi_context:ctx()}.
 eval_args(ArgNodes, Ctx) ->
-    {RevArgs, Ctx1} = lists:foldl(
-        fun(Arg, {Acc, CurCtx}) -> eval_single_arg(Arg, Acc, CurCtx) end,
-        {[], Ctx},
-        ArgNodes
-    ),
-    {lists:reverse(RevArgs), Ctx1}.
+    eval_arg_list(ArgNodes, [], Ctx).
+
+-spec eval_arg_list(
+    [pinchpi_struct:struct_map()],
+    [{binary() | undefined, term()}],
+    pinchpi_context:ctx()
+) -> {[{binary() | undefined, term()}], pinchpi_context:ctx()}.
+eval_arg_list([], Acc, Ctx) ->
+    {lists:reverse(Acc), Ctx};
+eval_arg_list([Arg | Rest], Acc, Ctx) ->
+    case eval_single_arg(Arg, Acc, Ctx) of
+        {[{undefined, {throw, _}} = Sig], Ctx1} ->
+            {[Sig], Ctx1};
+        {Acc1, Ctx1} ->
+            eval_arg_list(Rest, Acc1, Ctx1)
+    end.
+
+-spec first_throw([{binary() | undefined, term()}]) -> {ok, {throw, term()}} | error.
+first_throw([]) ->
+    error;
+first_throw([{_, {throw, _} = Sig} | _]) ->
+    {ok, Sig};
+first_throw([_ | Rest]) ->
+    first_throw(Rest).
 
 -spec eval_single_arg(
     pinchpi_struct:struct_map(),
@@ -231,16 +267,22 @@ eval_single_arg(
     Acc,
     Ctx
 ) ->
-    {Arr, Ctx1} = pinchpi_eval:eval_expr(Expr, Ctx),
-    Expanded = [{undefined, V} || V <- pinchpi_array:values(Arr)],
-    {lists:reverse(Expanded) ++ Acc, Ctx1};
+    case pinchpi_eval:eval_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {[{undefined, Sig}], Ctx1};
+        {Arr, Ctx1} ->
+            Expanded = [{undefined, V} || V <- pinchpi_array:values(Arr)],
+            {lists:reverse(Expanded) ++ Acc, Ctx1}
+    end;
 eval_single_arg(
     #{'__struct__' := 'Elixir.PinchPi.AST.Arg', name := Name, value := Expr},
     Acc,
     Ctx
 ) ->
-    {Val, Ctx1} = pinchpi_eval:eval_expr(Expr, Ctx),
-    {[{Name, Val} | Acc], Ctx1}.
+    case pinchpi_eval:eval_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {[{undefined, Sig}], Ctx1};
+        {Val, Ctx1} -> {[{Name, Val} | Acc], Ctx1}
+    end.
 
 -spec bind_params(
     [pinchpi_struct:struct_map()],

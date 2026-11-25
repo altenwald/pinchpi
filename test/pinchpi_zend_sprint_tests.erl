@@ -568,3 +568,25 @@ batch22_fiber_syntax_exception_test() ->
         >>,
     {ok, Out2, _} = pinchpi_eval:run(Code2),
     ?assertEqual(<<"1|sec|2.5|root">>, Out2).
+
+batch23_exception_prop_type_names_weakmap_test() ->
+    Code =
+        <<
+            "<?php "
+            "$m1 = ''; $m2 = ''; "
+            "try { var_dump([1] + 5); } catch (TypeError $e) { $m1 = $e->getMessage(); } "
+            "try { var_dump((new stdClass()) + [1]); } "
+            "catch (TypeError $e) { $m2 = $e->getMessage(); } "
+            "$wm = new WeakMap(); "
+            "$o = new stdClass(); "
+            "$wm->offsetSet($o, 42); "
+            "class C { const X = 'ok'; } "
+            "$k = 'X'; "
+            "echo $m1, '|', $m2, '|', $wm->offsetGet($o), '|', "
+            "($wm->offsetExists($o) ? '1' : '0'), '|', $wm->count(), '|', C::{$k};"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    Expected =
+        <<"Unsupported operand types: array + int|",
+            "Unsupported operand types: stdClass + array|42|1|1|ok">>,
+    ?assertEqual(Expected, Out).

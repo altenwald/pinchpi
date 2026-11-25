@@ -357,6 +357,10 @@ primary -> t_static t_paamayim_nekudotayim t_variable :
     ast(static_access, #{class => <<"static">>, member => <<"$", (val('$3'))/binary>>, line => line('$2')}).
 primary -> name t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => '$1', member => <<"class">>, line => line('$2')}).
+primary -> name t_paamayim_nekudotayim '{' expr '}' :
+    ast(static_access, #{class => '$1', member => '$4', line => line('$2')}).
+primary -> t_static t_paamayim_nekudotayim '{' expr '}' :
+    ast(static_access, #{class => <<"static">>, member => '$4', line => line('$2')}).
 primary -> t_variable t_paamayim_nekudotayim t_class :
     ast(static_access, #{class => ast(variable, #{name => val('$1'), line => line('$1')}), member => <<"class">>, line => line('$2')}).
 primary -> t_static t_paamayim_nekudotayim t_class :
