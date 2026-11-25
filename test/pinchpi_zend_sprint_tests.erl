@@ -382,3 +382,20 @@ batch16_array_union_consts_merge_keys_test() ->
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
     ?assertEqual(<<"1:2|3:3|a:b|hi|8:1">>, Out).
+
+batch17_ob_array_sort_sum_diff_vardump_float_test() ->
+    Code =
+        <<
+            "<?php "
+            "ob_start(); "
+            "echo 'buf'; "
+            "$cap = ob_get_clean(); "
+            "$m = ['b' => 2, 'a' => 1]; "
+            "ksort($m); "
+            "$d = array_values(array_diff([1, 2, 3], [2])); "
+            "$chars = str_split('ab'); "
+            "echo $cap, '|', array_key_first($m), '|', array_sum($d), ':', $d[1], '|', "
+            "$chars[1], '|', count(array_count_values(['x', 'x', 'y']));"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"buf|a|4:3|b|2">>, Out).

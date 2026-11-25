@@ -48,6 +48,43 @@ try_stateless([Fun | Rest], Name, Args) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"ob_start">>, _, Ctx) ->
+    Stack =
+        case erlang:get(pinchpi_ob_stack) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    erlang:put(pinchpi_ob_stack, [pinchpi_context:get_output(Ctx) | Stack]),
+    {ok, true, pinchpi_context:set_output(Ctx, <<>>)};
+dispatch_ctx(<<"ob_get_clean">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [Prev | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            erlang:put(pinchpi_ob_stack, Rest),
+            {ok, Cur, pinchpi_context:set_output(Ctx, Prev)};
+        _ ->
+            {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_get_contents">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [_ | _] -> {ok, pinchpi_context:get_output(Ctx), Ctx};
+        _ -> {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [Prev | Rest] ->
+            erlang:put(pinchpi_ob_stack, Rest),
+            {ok, true, pinchpi_context:set_output(Ctx, Prev)};
+        _ ->
+            {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_get_level">>, _, Ctx) ->
+    Lvl =
+        case erlang:get(pinchpi_ob_stack) of
+            L when is_list(L) -> length(L);
+            _ -> 0
+        end,
+    {ok, Lvl, Ctx};
 dispatch_ctx(<<"print_r">>, [Val], Ctx) ->
     Out = pinchpi_lib_misc:format_print_r(Val, 0),
     {ok, true, pinchpi_context:write_output(Ctx, Out)};
@@ -207,6 +244,7 @@ has_builtin(Name) when is_binary(Name) ->
         <<"explode">>,
         <<"implode">>,
         <<"str_repeat">>,
+        <<"str_split">>,
         <<"chr">>,
         <<"ord">>,
         <<"substr_count">>,
@@ -223,6 +261,21 @@ has_builtin(Name) when is_binary(Name) ->
         <<"array_combine">>,
         <<"array_chunk">>,
         <<"array_fill">>,
+        <<"array_sum">>,
+        <<"array_product">>,
+        <<"array_count_values">>,
+        <<"array_diff">>,
+        <<"array_intersect">>,
+        <<"rsort">>,
+        <<"ksort">>,
+        <<"krsort">>,
+        <<"asort">>,
+        <<"arsort">>,
+        <<"ob_start">>,
+        <<"ob_get_clean">>,
+        <<"ob_get_contents">>,
+        <<"ob_end_clean">>,
+        <<"ob_get_level">>,
         <<"array_splice">>,
         <<"iterator_to_array">>,
         <<"array_pad">>,

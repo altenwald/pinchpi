@@ -27,6 +27,7 @@
     get_const/2,
     write_output/2,
     get_output/1,
+    set_output/2,
     get_env/1
 ]).
 
@@ -202,6 +203,10 @@ write_output(#ctx{output = Out} = Ctx, Bin) when is_binary(Bin) ->
 -spec get_output(ctx()) -> binary().
 get_output(#ctx{output = Out}) ->
     iolist_to_binary(lists:reverse(Out)).
+
+-spec set_output(ctx(), binary()) -> ctx().
+set_output(Ctx, Bin) when is_binary(Bin) ->
+    Ctx#ctx{output = [Bin]}.
 
 -spec get_env(ctx()) -> #{binary() => binary()}.
 get_env(#ctx{env = Env}) ->

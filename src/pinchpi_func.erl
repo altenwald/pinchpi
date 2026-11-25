@@ -64,7 +64,10 @@ make_arrow(
     {term(), pinchpi_context:ctx()}.
 call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     Name =:= <<"array_splice">> orelse Name =:= <<"array_push">> orelse
-        Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse Name =:= <<"sort">>
+        Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse
+        Name =:= <<"sort">> orelse Name =:= <<"rsort">> orelse
+        Name =:= <<"ksort">> orelse Name =:= <<"krsort">> orelse
+        Name =:= <<"asort">> orelse Name =:= <<"arsort">>
 ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     {PosArgs, _Named} = split_args(EvalArgs),

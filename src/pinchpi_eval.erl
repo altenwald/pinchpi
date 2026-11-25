@@ -17,6 +17,7 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
                 {ok, Output, unwrap_val(Result)}
             after
                 [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
+                erlang:erase(pinchpi_ob_stack),
                 pinchpi_context:destroy(Ctx0)
             end;
         {error, _} = Err ->

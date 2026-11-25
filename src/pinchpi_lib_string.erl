@@ -85,6 +85,10 @@ dispatch(<<"str_repeat">>, [S, Times]) when
     is_binary(S) andalso is_integer(Times) andalso Times >= 0
 ->
     {ok, binary:copy(S, Times)};
+dispatch(<<"str_split">>, [S]) when is_binary(S) ->
+    {ok, str_split(S, 1)};
+dispatch(<<"str_split">>, [S, Len]) when is_binary(S) andalso is_integer(Len) andalso Len > 0 ->
+    {ok, str_split(S, Len)};
 dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->
     {ok, sprintf(Fmt, Args)};
 dispatch(<<"chr">>, [Code]) when is_integer(Code) ->
@@ -239,6 +243,20 @@ php_strstr(Hay, Needle, _) ->
         {Pos, _} -> binary:part(Hay, Pos, byte_size(Hay) - Pos);
         nomatch -> false
     end.
+
+-spec str_split(binary(), pos_integer()) -> pinchpi_array:php_array().
+str_split(S, Len) ->
+    str_split_loop(S, Len, pinchpi_array:new()).
+
+-spec str_split_loop(binary(), pos_integer(), pinchpi_array:php_array()) ->
+    pinchpi_array:php_array().
+str_split_loop(<<>>, _Len, Acc) ->
+    Acc;
+str_split_loop(S, Len, Acc) when byte_size(S) =< Len ->
+    pinchpi_array:append(Acc, S);
+str_split_loop(S, Len, Acc) ->
+    <<Chunk:Len/binary, Rest/binary>> = S,
+    str_split_loop(Rest, Len, pinchpi_array:append(Acc, Chunk)).
 
 %% Internal helpers
 

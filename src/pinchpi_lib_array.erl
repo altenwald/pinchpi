@@ -87,6 +87,52 @@ dispatch(<<"array_key_first">>, [Arr], Ctx) ->
     {ok, first_or(pinchpi_array:keys(Arr), undefined), Ctx};
 dispatch(<<"array_key_last">>, [Arr], Ctx) ->
     {ok, last_or(pinchpi_array:keys(Arr), undefined), Ctx};
+dispatch(<<"array_sum">>, [Arr], Ctx) ->
+    Sum = lists:foldl(fun(V, Acc) -> Acc + to_num(V) end, 0, pinchpi_array:values(Arr)),
+    {ok, Sum, Ctx};
+dispatch(<<"array_product">>, [Arr], Ctx) ->
+    Prod = lists:foldl(fun(V, Acc) -> Acc * to_num(V) end, 1, pinchpi_array:values(Arr)),
+    {ok, Prod, Ctx};
+dispatch(<<"array_count_values">>, [Arr], Ctx) ->
+    Res = lists:foldl(
+        fun(V, Acc) ->
+            Cur =
+                case pinchpi_array:find(Acc, V) of
+                    {ok, N} -> N;
+                    error -> 0
+                end,
+            pinchpi_array:put(Acc, V, Cur + 1)
+        end,
+        pinchpi_array:new(),
+        pinchpi_array:values(Arr)
+    ),
+    {ok, Res, Ctx};
+dispatch(<<"array_diff">>, [Arr | Others], Ctx) ->
+    Excl = sets:from_list(lists:flatmap(fun pinchpi_array:values/1, Others), [{version, 2}]),
+    Res = lists:foldl(
+        fun({K, V}, Acc) ->
+            case sets:is_element(V, Excl) of
+                true -> Acc;
+                false -> pinchpi_array:put(Acc, K, V)
+            end
+        end,
+        pinchpi_array:new(),
+        pinchpi_array:to_list(Arr)
+    ),
+    {ok, Res, Ctx};
+dispatch(<<"array_intersect">>, [Arr | Others], Ctx) ->
+    OtherSets = [sets:from_list(pinchpi_array:values(O), [{version, 2}]) || O <- Others],
+    Res = lists:foldl(
+        fun({K, V}, Acc) ->
+            case lists:all(fun(S) -> sets:is_element(V, S) end, OtherSets) of
+                true -> pinchpi_array:put(Acc, K, V);
+                false -> Acc
+            end
+        end,
+        pinchpi_array:new(),
+        pinchpi_array:to_list(Arr)
+    ),
+    {ok, Res, Ctx};
 dispatch(<<"array_key_exists">>, [Key, Arr], Ctx) ->
     {ok, pinchpi_array:exists(Arr, Key), Ctx};
 dispatch(<<"in_array">>, [Needle, Arr], Ctx) ->
@@ -203,6 +249,21 @@ mutate_array(<<"array_shift">>, [Arr]) ->
 mutate_array(<<"sort">>, [Arr]) ->
     Sorted = lists:sort(pinchpi_array:values(Arr)),
     {true, from_values(Sorted)};
+mutate_array(<<"rsort">>, [Arr]) ->
+    Sorted = lists:reverse(lists:sort(pinchpi_array:values(Arr))),
+    {true, from_values(Sorted)};
+mutate_array(<<"ksort">>, [Arr]) ->
+    Sorted = lists:keysort(1, pinchpi_array:to_list(Arr)),
+    {true, put_pairs(Sorted)};
+mutate_array(<<"krsort">>, [Arr]) ->
+    Sorted = lists:reverse(lists:keysort(1, pinchpi_array:to_list(Arr))),
+    {true, put_pairs(Sorted)};
+mutate_array(<<"asort">>, [Arr]) ->
+    Sorted = lists:keysort(2, pinchpi_array:to_list(Arr)),
+    {true, put_pairs(Sorted)};
+mutate_array(<<"arsort">>, [Arr]) ->
+    Sorted = lists:reverse(lists:keysort(2, pinchpi_array:to_list(Arr))),
+    {true, put_pairs(Sorted)};
 mutate_array(_, [Arr | _]) ->
     {false, Arr};
 mutate_array(_, _) ->
@@ -217,6 +278,10 @@ array_reverse(Arr, true) ->
     );
 array_reverse(Arr, false) ->
     rekey_splice(lists:reverse(pinchpi_array:to_list(Arr))).
+
+-spec put_pairs([{pinchpi_array:array_key(), term()}]) -> pinchpi_array:php_array().
+put_pairs(Pairs) ->
+    lists:foldl(fun({K, V}, Acc) -> pinchpi_array:put(Acc, K, V) end, pinchpi_array:new(), Pairs).
 
 -spec array_slice(pinchpi_array:php_array(), integer(), integer() | undefined) ->
     pinchpi_array:php_array().
