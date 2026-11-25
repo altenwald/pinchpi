@@ -378,16 +378,22 @@ php_var_export(_) ->
 
 -spec trim_float_zeros(binary()) -> binary().
 trim_float_zeros(Bin) ->
-    case
-        binary:match(Bin, [<<".">>]) =/= nomatch andalso
-            binary:match(Bin, [<<"e">>, <<"E">>]) =:= nomatch
-    of
-        true ->
+    case binary:split(Bin, [<<"e">>, <<"E">>]) of
+        [Mant, Exp] ->
+            <<(trim_mantissa_zeros(Mant))/binary, "e", Exp/binary>>;
+        [Mant] ->
+            trim_mantissa_zeros(Mant)
+    end.
+
+-spec trim_mantissa_zeros(binary()) -> binary().
+trim_mantissa_zeros(Bin) ->
+    case binary:match(Bin, [<<".">>]) of
+        {_, _} ->
             Trimmed = string:trim(Bin, trailing, "0"),
             case binary:last(Trimmed) of
                 $. -> <<Trimmed/binary, "0">>;
                 _ -> Trimmed
             end;
-        false ->
+        nomatch ->
             Bin
     end.

@@ -417,17 +417,28 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     {LVal, Ctx1} = eval_node(L, Ctx),
     {RVal, Ctx2} = eval_node(R, Ctx1),
-    case (Op =:= '/' orelse Op =:= '%') andalso to_php_num(RVal) == 0 of
-        true ->
+    case unsupported_arith(Op, LVal, RVal) of
+        {true, Msg} ->
             Arg = pinchpi_struct:ast(arg, #{
-                value => pinchpi_struct:ast(literal, #{
-                    value => <<"Division by zero">>, kind => string
-                })
+                value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
             }),
-            {ErrObj, Ctx3} = pinchpi_object:new_instance(<<"DivisionByZeroError">>, [Arg], Ctx2),
+            {ErrObj, Ctx3} = pinchpi_object:new_instance(<<"TypeError">>, [Arg], Ctx2),
             {{throw, ErrObj}, Ctx3};
         false ->
-            {eval_binop(Op, LVal, RVal), Ctx2}
+            case (Op =:= '/' orelse Op =:= '%') andalso to_php_num(RVal) == 0 of
+                true ->
+                    Arg = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{
+                            value => <<"Division by zero">>, kind => string
+                        })
+                    }),
+                    {ErrObj, Ctx3} = pinchpi_object:new_instance(
+                        <<"DivisionByZeroError">>, [Arg], Ctx2
+                    ),
+                    {{throw, ErrObj}, Ctx3};
+                false ->
+                    {eval_binop(Op, LVal, RVal), Ctx2}
+            end
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := Op, expr := Expr}, Ctx) ->
     eval_unary(Op, Expr, Ctx).
@@ -1024,17 +1035,10 @@ eval_include(Kind, RawPath, Ctx) ->
     case pinchpi_context:resolve_include(Ctx, Kind, RawPath) of
         {already_included, Ctx1} ->
             {true, Ctx1};
-        {ok, NormPath, Ctx1} ->
-            {ok, Bin} = file:read_file(NormPath),
-            case pinchpi_parser:parse(Bin) of
-                {ok, AST} ->
-                    case eval_stmts(AST, Ctx1) of
-                        {{return, V}, Ctx2} -> {V, Ctx2};
-                        {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
-                        {_, Ctx2} -> {1, Ctx2}
-                    end;
-                {error, _} ->
-                    {false, Ctx1}
+        {ok, NormPath, FsMod, FsOpts, Ctx1} ->
+            case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
+                {ok, Bin} -> eval_included_bin(Bin, Ctx1);
+                {error, _} -> {false, Ctx1}
             end;
         error when Kind =:= require orelse Kind =:= require_once ->
             Msg = <<"Failed opening required '", RawPath/binary, "'">>,
@@ -1046,6 +1050,43 @@ eval_include(Kind, RawPath, Ctx) ->
         error ->
             {false, Ctx}
     end.
+
+-spec eval_included_bin(binary(), pinchpi_context:ctx()) -> {term(), pinchpi_context:ctx()}.
+eval_included_bin(Bin, Ctx) ->
+    case pinchpi_parser:parse(Bin) of
+        {ok, AST} ->
+            case eval_stmts(AST, Ctx) of
+                {{return, V}, Ctx1} -> {V, Ctx1};
+                {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+                {_, Ctx1} -> {1, Ctx1}
+            end;
+        {error, _} ->
+            {false, Ctx}
+    end.
+
+-spec unsupported_arith(atom(), term(), term()) -> {true, binary()} | false.
+unsupported_arith(Op, L, R) when
+    Op =:= '+' orelse Op =:= '-' orelse Op =:= '*' orelse Op =:= '/' orelse Op =:= '%' orelse
+        Op =:= '**'
+->
+    IsLArr = pinchpi_struct:is_struct(L, 'Elixir.PinchPi.Runtime.Array'),
+    IsRArr = pinchpi_struct:is_struct(R, 'Elixir.PinchPi.Runtime.Array'),
+    IsLObj = pinchpi_struct:is_struct(L, 'Elixir.PinchPi.Runtime.Object'),
+    IsRObj = pinchpi_struct:is_struct(R, 'Elixir.PinchPi.Runtime.Object'),
+    BadArr =
+        case Op of
+            '+' -> (IsLArr andalso not IsRArr) orelse (IsRArr andalso not IsLArr);
+            _ -> IsLArr orelse IsRArr
+        end,
+    case BadArr orelse IsLObj orelse IsRObj of
+        true ->
+            OpBin = atom_to_binary(Op, utf8),
+            {true, <<"Unsupported operand types: ", OpBin/binary>>};
+        false ->
+            false
+    end;
+unsupported_arith(_, _, _) ->
+    false.
 
 -spec eval_match_arms(term(), [{term(), pinchpi_struct:struct_map()}], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

@@ -43,7 +43,8 @@
     current_ns = <<>> :: binary(),
     constants = #{} :: #{binary() => term()},
     env = #{} :: #{binary() => binary()},
-    include_paths = [] :: [binary()],
+    fs_mod = pinchpi_fs_sandbox :: module(),
+    fs_opts = #{} :: map(),
     included_files = #{} :: #{binary() => true},
     output = [] :: [binary()]
 }).
@@ -57,13 +58,18 @@ new() ->
 -spec new(map()) -> ctx().
 new(Opts) when is_map(Opts) ->
     Env = maps:get(env, Opts, #{}),
-    IncludePaths = sanitize_include_paths(maps:get(include_paths, Opts, [])),
+    FsMod = maps:get(fs_mod, Opts, pinchpi_fs_sandbox),
+    FsOpts = maps:merge(
+        #{include_paths => maps:get(include_paths, Opts, [])},
+        maps:get(fs_opts, Opts, #{})
+    ),
     RootFrame = init_superglobals(Opts, Env),
     Ctx0 = #ctx{
         heap = pinchpi_mem:new(),
         frames = [RootFrame],
         env = Env,
-        include_paths = IncludePaths
+        fs_mod = FsMod,
+        fs_opts = FsOpts
     },
     register_builtins(Ctx0).
 
@@ -222,21 +228,23 @@ get_env(#ctx{env = Env}) ->
     Env.
 
 -spec resolve_include(ctx(), atom(), binary()) ->
-    {ok, binary(), ctx()} | {already_included, ctx()} | error.
+    {ok, binary(), module(), map(), ctx()} | {already_included, ctx()} | error.
 resolve_include(
-    #ctx{include_paths = Paths, included_files = Included} = Ctx,
+    #ctx{fs_mod = FsMod, fs_opts = FsOpts, included_files = Included} = Ctx,
     Kind,
     <<"/", _/binary>> = RawPath
 ) ->
-    NormPath = normalize_abs_path(RawPath),
+    NormPath = pinchpi_fs_sandbox:normalize_abs_path(RawPath),
     IsOnce = Kind =:= include_once orelse Kind =:= require_once,
     case IsOnce andalso maps:is_key(NormPath, Included) of
         true ->
             {already_included, Ctx};
         false ->
-            case matches_any_wildcard(NormPath, Paths) andalso filelib:is_regular(NormPath) of
+            case pinchpi_fs:is_regular(FsMod, NormPath, FsOpts) of
                 true ->
-                    {ok, NormPath, Ctx#ctx{included_files = Included#{NormPath => true}}};
+                    {ok, NormPath, FsMod, FsOpts, Ctx#ctx{
+                        included_files = Included#{NormPath => true}
+                    }};
                 false ->
                     error
             end
@@ -279,6 +287,12 @@ register_builtins(Ctx) ->
     RcClass = pinchpi_struct:ast(class_def, #{
         name => <<"ReflectionClass">>, members => RcMembers
     }),
+    {ok, FiberMembers} = pinchpi_parser:parse(
+        <<"<?php function __construct(public mixed $callback = null) {}">>
+    ),
+    FiberClass = pinchpi_struct:ast(class_def, #{
+        name => <<"Fiber">>, members => FiberMembers
+    }),
     {ok, ExcMembers} = pinchpi_parser:parse(
         <<
             "<?php "
@@ -290,7 +304,8 @@ register_builtins(Ctx) ->
     ExcClass = pinchpi_struct:ast(class_def, #{name => <<"Exception">>, members => ExcMembers}),
     Ctx1 = register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = register_class(Ctx1, <<"ReflectionClass">>, RcClass),
-    Ctx2 = register_class(Ctx1a, <<"Throwable">>, Throwable),
+    Ctx1b = register_class(Ctx1a, <<"Fiber">>, FiberClass),
+    Ctx2 = register_class(Ctx1b, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"Error">>, undefined, [<<"Throwable">>]},
@@ -298,6 +313,7 @@ register_builtins(Ctx) ->
         {<<"ValueError">>, <<"Error">>, []},
         {<<"ArithmeticError">>, <<"Error">>, []},
         {<<"DivisionByZeroError">>, <<"Error">>, []},
+        {<<"FiberError">>, <<"Error">>, []},
         {<<"LogicException">>, <<"Exception">>, []},
         {<<"RuntimeException">>, <<"Exception">>, []},
         {<<"InvalidArgumentException">>, <<"LogicException">>, []},
@@ -396,71 +412,3 @@ is_superglobal(Name) ->
         <<"_ENV">>,
         <<"_REQUEST">>
     ]).
-
--spec sanitize_include_paths([binary() | string()]) -> [binary()].
-sanitize_include_paths(Paths) when is_list(Paths) ->
-    lists:filtermap(
-        fun(P) ->
-            Bin =
-                case P of
-                    B when is_binary(B) -> B;
-                    S when is_list(S) -> list_to_binary(S);
-                    _ -> <<>>
-                end,
-            case Bin of
-                <<"/", _/binary>> -> {true, normalize_abs_path(Bin)};
-                _ -> false
-            end
-        end,
-        Paths
-    );
-sanitize_include_paths(_) ->
-    [].
-
--spec normalize_abs_path(binary()) -> binary().
-normalize_abs_path(Path) ->
-    Parts = binary:split(Path, <<"/">>, [global]),
-    Rev = lists:foldl(
-        fun
-            (<<>>, Acc) -> Acc;
-            (<<".">>, Acc) -> Acc;
-            (<<"..">>, [_ | Rest]) -> Rest;
-            (<<"..">>, []) -> [];
-            (Seg, Acc) -> [Seg | Acc]
-        end,
-        [],
-        Parts
-    ),
-    case lists:reverse(Rev) of
-        [] -> <<"/">>;
-        NormParts -> iolist_to_binary([["/", S] || S <- NormParts])
-    end.
-
--spec matches_any_wildcard(binary(), [binary()]) -> boolean().
-matches_any_wildcard(Path, Patterns) ->
-    lists:any(fun(Pat) -> match_wildcard(Path, Pat) end, Patterns).
-
--spec match_wildcard(binary(), binary()) -> boolean().
-match_wildcard(Path, Pattern) ->
-    Regex = wildcard_to_regex(Pattern, <<"^">>),
-    case re:run(Path, Regex, [{capture, none}]) of
-        match -> true;
-        nomatch -> false
-    end.
-
--spec wildcard_to_regex(binary(), binary()) -> binary().
-wildcard_to_regex(<<>>, Acc) ->
-    <<Acc/binary, "$">>;
-wildcard_to_regex(<<"**", Rest/binary>>, Acc) ->
-    wildcard_to_regex(Rest, <<Acc/binary, ".*">>);
-wildcard_to_regex(<<"*", Rest/binary>>, Acc) ->
-    wildcard_to_regex(Rest, <<Acc/binary, "[^/]*">>);
-wildcard_to_regex(<<"?", Rest/binary>>, Acc) ->
-    wildcard_to_regex(Rest, <<Acc/binary, "[^/]">>);
-wildcard_to_regex(<<C, Rest/binary>>, Acc) ->
-    Esc =
-        case lists:member(C, ".+^$()[]{}|\\") of
-            true -> <<$\\, C>>;
-            false -> <<C>>
-        end,
-    wildcard_to_regex(Rest, <<Acc/binary, Esc/binary>>).

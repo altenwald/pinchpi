@@ -507,3 +507,28 @@ sandboxed_include_require_test() ->
         _ = file:del_dir(AllowedDir),
         _ = file:del_dir(Base)
     end.
+
+batch21_fs_behaviour_fiber_typeerror_abstract_test() ->
+    %% 1. Default fs_sandbox rejects overly broad root wildcards like <<"/**">>
+    {ok, BroadOut, _} = pinchpi_eval:run(
+        <<"<?php echo (include '/etc/passwd') === false ? 'blk' : 'bad';">>,
+        #{include_paths => [<<"/**">>, <<"/*">>]}
+    ),
+    ?assertEqual(<<"blk">>, BroadOut),
+    %% 2. Fiber suspend/resume + TypeError on array + int
+    Code =
+        <<
+            "<?php "
+            "$f = new Fiber(function(int $x): string { "
+            "  $y = Fiber::suspend($x + 1); "
+            "  return 'done:' . $y; "
+            "}); "
+            "$v1 = $f->start(10); "
+            "$v2 = $f->resume('go'); "
+            "$terr = 0; "
+            "try { $z = [1] + 5; } catch (TypeError $e) { $terr = 1; } "
+            "echo $v1, '|', ($f->isTerminated() ? '1' : '0'), '|', "
+            "$f->getReturn(), '|', ($v2 === null ? 'N' : 'X'), '|', $terr;"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"11|1|done:go|N|1">>, Out).

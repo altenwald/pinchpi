@@ -18,7 +18,7 @@
 
 -spec new() -> heap().
 new() ->
-    T = ets:new(pinchpi_heap, [set, private]),
+    T = ets:new(pinchpi_heap, [set, public]),
     true = ets:insert(T, {?COUNTER_KEY, 0}),
     T.
 

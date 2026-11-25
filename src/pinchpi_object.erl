@@ -133,6 +133,16 @@ clone_instance(
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
+call_static(<<"Fiber">>, <<"suspend">>, ArgNodes, Ctx) ->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Val = first_arg_val(EvalArgs),
+    Parent = erlang:get(pinchpi_fiber_parent),
+    Parent ! {fiber_suspend, self(), Val, Ctx1},
+    receive
+        {fiber_resume, ResumeVal} -> {ResumeVal, Ctx1}
+    after 5000 ->
+        {undefined, Ctx1}
+    end;
 call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) ->
     ClassName = resolve_class_ref(RawClassRef, Ctx),
     invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx);
@@ -159,6 +169,11 @@ invoke_in_class(<<"ReflectionClass">>, MethodName, Env, ArgNodes, Ctx) when
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     Args = [V || {_, V} <- EvalArgs],
     invoke_reflection(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"Fiber">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    invoke_fiber(MethodName, maps:get(<<"this">>, Env, undefined), EvalArgs, Ctx1);
 invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
     case find_method(ClassName, MethodName, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
@@ -507,6 +522,91 @@ find_method(ClassName, MethodName, Ctx) ->
         _ ->
             error
     end.
+
+-spec invoke_fiber(
+    binary(),
+    term(),
+    [{binary() | undefined, term()}],
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+invoke_fiber(
+    <<"start">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    EvalArgs,
+    Ctx
+) ->
+    PropMap = read_props(Ref, Ctx),
+    Cb = maps:get(<<"callback">>, PropMap, undefined),
+    Parent = self(),
+    Pid = spawn_link(fun() ->
+        erlang:put(pinchpi_fiber_parent, Parent),
+        {Res, FiberCtx} = pinchpi_func:invoke_callable(Cb, EvalArgs, Ctx),
+        Parent ! {fiber_done, self(), Res, FiberCtx}
+    end),
+    await_fiber(Pid, Ref, Ctx);
+invoke_fiber(
+    <<"resume">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    EvalArgs,
+    Ctx
+) ->
+    PropMap = read_props(Ref, Ctx),
+    Pid = maps:get(<<"__pid">>, PropMap),
+    Val = first_arg_val(EvalArgs),
+    Pid ! {fiber_resume, Val},
+    await_fiber(Pid, Ref, Ctx);
+invoke_fiber(
+    <<"isTerminated">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    _Args,
+    Ctx
+) ->
+    {maps:get(<<"__state">>, read_props(Ref, Ctx), <<"init">>) =:= <<"terminated">>, Ctx};
+invoke_fiber(
+    <<"isSuspended">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    _Args,
+    Ctx
+) ->
+    {maps:get(<<"__state">>, read_props(Ref, Ctx), <<"init">>) =:= <<"suspended">>, Ctx};
+invoke_fiber(
+    <<"isStarted">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    _Args,
+    Ctx
+) ->
+    {maps:get(<<"__state">>, read_props(Ref, Ctx), <<"init">>) =/= <<"init">>, Ctx};
+invoke_fiber(
+    <<"getReturn">>,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref},
+    _Args,
+    Ctx
+) ->
+    {maps:get(<<"__ret">>, read_props(Ref, Ctx), undefined), Ctx};
+invoke_fiber(_, _, _, Ctx) ->
+    {undefined, Ctx}.
+
+-spec await_fiber(pid(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+await_fiber(Pid, Ref, Ctx) ->
+    receive
+        {fiber_suspend, Pid, Val, _FiberCtx} ->
+            Props1 = (read_props(Ref, Ctx))#{<<"__pid">> => Pid, <<"__state">> => <<"suspended">>},
+            ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
+            {Val, Ctx};
+        {fiber_done, Pid, RetVal, _FiberCtx} ->
+            Props1 = (read_props(Ref, Ctx))#{
+                <<"__state">> => <<"terminated">>, <<"__ret">> => RetVal
+            },
+            ok = pinchpi_context:write_heap(Ctx, Ref, Props1),
+            {undefined, Ctx}
+    after 5000 ->
+        {undefined, Ctx}
+    end.
+
+-spec first_arg_val([{binary() | undefined, term()}]) -> term().
+first_arg_val([{_, V} | _]) -> V;
+first_arg_val([]) -> undefined.
 
 -spec find_in_members([pinchpi_struct:struct_map()], binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.
