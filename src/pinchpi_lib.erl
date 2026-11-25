@@ -57,6 +57,26 @@ dispatch_ctx(<<"print_r">>, [Val, Ret], Ctx) ->
         true -> {ok, Out, Ctx};
         false -> {ok, true, pinchpi_context:write_output(Ctx, Out)}
     end;
+dispatch_ctx(<<"var_export">>, [Val], Ctx) ->
+    Out = pinchpi_lib_misc:php_var_export(Val),
+    {ok, undefined, pinchpi_context:write_output(Ctx, Out)};
+dispatch_ctx(<<"var_export">>, [Val, Ret], Ctx) ->
+    Out = pinchpi_lib_misc:php_var_export(Val),
+    case to_bool(Ret) of
+        true -> {ok, Out, Ctx};
+        false -> {ok, undefined, pinchpi_context:write_output(Ctx, Out)}
+    end;
+dispatch_ctx(<<"is_callable">>, [Fn | _], Ctx) ->
+    Ok =
+        case Fn of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} ->
+                true;
+            B when is_binary(B) ->
+                pinchpi_context:get_func(Ctx, B) =/= error orelse has_builtin(B);
+            _ ->
+                false
+        end,
+    {ok, Ok, Ctx};
 dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     Bin = pinchpi_lib_string:sprintf(Fmt, Args),
     {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
@@ -147,6 +167,7 @@ dispatch_ctx(_, _, _) ->
 has_builtin(Name) when is_binary(Name) ->
     lists:member(string:lowercase(Name), [
         <<"var_dump">>,
+        <<"var_export">>,
         <<"print_r">>,
         <<"printf">>,
         <<"sprintf">>,
@@ -204,6 +225,13 @@ has_builtin(Name) when is_binary(Name) ->
         <<"is_string">>,
         <<"is_array">>,
         <<"is_object">>,
+        <<"is_numeric">>,
+        <<"is_scalar">>,
+        <<"is_callable">>,
+        <<"intval">>,
+        <<"floatval">>,
+        <<"strval">>,
+        <<"boolval">>,
         <<"get_class">>,
         <<"gettype">>,
         <<"preg_match">>,

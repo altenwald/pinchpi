@@ -16,6 +16,7 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
                 Output = pinchpi_context:get_output(Ctx1),
                 {ok, Output, unwrap_val(Result)}
             after
+                [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
                 pinchpi_context:destroy(Ctx0)
             end;
         {error, _} = Err ->
@@ -285,6 +286,28 @@ eval_node(
     Ctx
 ) ->
     pinchpi_object:call_static(Class, Method, Args, Ctx);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.GlobalStmt',
+        vars := [{static, Name, DefaultExpr}],
+        line := Line
+    },
+    Ctx
+) ->
+    Key = {pinchpi_static, Name, Line},
+    case erlang:get(Key) of
+        undefined ->
+            {InitVal, Ctx1} =
+                case DefaultExpr of
+                    undefined -> {undefined, Ctx};
+                    _ -> eval_node(DefaultExpr, Ctx)
+                end,
+            Ref = pinchpi_context:alloc_heap(Ctx1, InitVal),
+            erlang:put(Key, Ref),
+            {undefined, pinchpi_context:set_var(Ctx1, Name, Ref)};
+        Ref ->
+            {undefined, pinchpi_context:set_var(Ctx, Name, Ref)}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GlobalStmt', vars := Vars}, Ctx) ->
     Ctx1 = lists:foldl(fun(V, Acc) -> pinchpi_context:bind_global(Acc, V) end, Ctx, Vars),
     {undefined, Ctx1};

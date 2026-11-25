@@ -1,6 +1,6 @@
 -module(pinchpi_lib_misc).
 
--export([dispatch/2, var_dump/2, format_print_r/2]).
+-export([dispatch/2, var_dump/2, format_print_r/2, php_var_export/1]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"is_null">>, [V]) ->
@@ -45,6 +45,18 @@ dispatch(<<"unserialize">>, [Bin]) when is_binary(Bin) ->
     {ok, php_unserialize(Bin)};
 dispatch(<<"time">>, []) ->
     {ok, erlang:system_time(second)};
+dispatch(<<"is_numeric">>, [V]) ->
+    {ok, is_php_numeric(V)};
+dispatch(<<"is_scalar">>, [V]) ->
+    {ok, is_integer(V) orelse is_float(V) orelse is_binary(V) orelse is_boolean(V)};
+dispatch(<<"intval">>, [V | _]) ->
+    {ok, to_int_val(V)};
+dispatch(<<"floatval">>, [V]) ->
+    {ok, to_float_num(V)};
+dispatch(<<"strval">>, [V]) ->
+    {ok, to_str_val(V)};
+dispatch(<<"boolval">>, [V]) ->
+    {ok, is_truthy(V)};
 dispatch(<<"assert">>, [Cond | _]) ->
     {ok, is_truthy(Cond)};
 dispatch(_, _) ->
@@ -273,3 +285,79 @@ parse_ser_arr(N, Bin, Acc) when N > 0 ->
 parse_ser_num(Rest, Conv) ->
     [NumBin, After] = binary:split(Rest, <<";">>),
     {Conv(NumBin), After}.
+
+-spec is_php_numeric(term()) -> boolean().
+is_php_numeric(V) when is_number(V) -> true;
+is_php_numeric(B) when is_binary(B) ->
+    T = string:trim(B),
+    case re:run(T, <<"^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$">>) of
+        {match, _} -> true;
+        nomatch -> false
+    end;
+is_php_numeric(_) ->
+    false.
+
+-spec to_int_val(term()) -> integer().
+to_int_val(I) when is_integer(I) -> I;
+to_int_val(F) when is_float(F) -> trunc(F);
+to_int_val(true) ->
+    1;
+to_int_val(false) ->
+    0;
+to_int_val(undefined) ->
+    0;
+to_int_val(B) when is_binary(B) ->
+    case string:to_integer(string:trim(B)) of
+        {I, _} when is_integer(I) -> I;
+        _ -> 0
+    end;
+to_int_val(_) ->
+    0.
+
+-spec to_float_num(term()) -> float().
+to_float_num(F) when is_float(F) -> F;
+to_float_num(I) when is_integer(I) -> float(I);
+to_float_num(true) ->
+    1.0;
+to_float_num(false) ->
+    0.0;
+to_float_num(undefined) ->
+    0.0;
+to_float_num(B) when is_binary(B) ->
+    T = string:trim(B),
+    case string:to_float(T) of
+        {F, _} when is_float(F) -> F;
+        _ -> float(to_int_val(T))
+    end;
+to_float_num(_) ->
+    0.0.
+
+-spec to_str_val(term()) -> binary().
+to_str_val(B) when is_binary(B) -> B;
+to_str_val(I) when is_integer(I) -> integer_to_binary(I);
+to_str_val(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
+to_str_val(true) -> <<"1">>;
+to_str_val(false) -> <<>>;
+to_str_val(undefined) -> <<>>;
+to_str_val(_) -> <<>>.
+
+-spec php_var_export(term()) -> binary().
+php_var_export(undefined) ->
+    <<"NULL">>;
+php_var_export(true) ->
+    <<"true">>;
+php_var_export(false) ->
+    <<"false">>;
+php_var_export(N) when is_number(N) ->
+    to_str_val(N);
+php_var_export(B) when is_binary(B) ->
+    Esc = binary:replace(B, <<"'">>, <<"\\'">>, [global]),
+    <<"'", Esc/binary, "'">>;
+php_var_export(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    Items = [
+        [php_var_export(K), <<" => ">>, php_var_export(V), <<",">>]
+     || {K, V} <- pinchpi_array:to_list(Arr)
+    ],
+    iolist_to_binary([<<"array (\n">>, Items, <<")">>]);
+php_var_export(_) ->
+    <<"NULL">>.

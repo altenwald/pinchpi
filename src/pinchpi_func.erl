@@ -81,9 +81,13 @@ call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
     invoke_callable(Name, EvalArgs, Ctx1);
 call(CalleeNode, ArgNodes, Ctx) ->
-    {Callee, Ctx1} = pinchpi_eval:eval_expr(CalleeNode, Ctx),
-    {EvalArgs, Ctx2} = eval_args(ArgNodes, Ctx1),
-    invoke_callable(Callee, EvalArgs, Ctx2).
+    case pinchpi_eval:eval_expr(CalleeNode, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Callee, Ctx1} ->
+            {EvalArgs, Ctx2} = eval_args(ArgNodes, Ctx1),
+            invoke_callable(Callee, EvalArgs, Ctx2)
+    end.
 
 %% Internal helpers
 
@@ -131,7 +135,15 @@ invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
                 {ok, Res, Ctx1} -> {Res, Ctx1};
                 error -> erlang:error({undefined_function, Name})
             end
-    end.
+    end;
+invoke_callable(_Other, _EvalArgs, Ctx) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{
+            value => <<"Value is not callable">>, kind => string
+        })
+    }),
+    {ErrObj, Ctx1} = pinchpi_object:new_instance(<<"Error">>, [Arg], Ctx),
+    {{throw, ErrObj}, Ctx1}.
 
 -spec invoke_body(
     [pinchpi_struct:struct_map()],

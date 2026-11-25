@@ -331,3 +331,22 @@ sandboxed_superglobals_test() ->
     },
     {ok, OutCustom, _} = pinchpi_eval:run(Code, Opts),
     ?assertEqual(<<"0|0|GET|42:Ada:42:example.test:prod">>, OutCustom).
+
+batch14_static_var_type_builtins_test() ->
+    Code =
+        <<
+            "<?php "
+            "function counter(): int { "
+            "  static $n = 0; "
+            "  $n++; "
+            "  return $n; "
+            "} "
+            "$fn = function() { return 1; }; "
+            "echo counter(), ':', counter(), '|', "
+            "intval('42px'), ':', floatval('3.5'), ':', strval(99), ':', "
+            "(boolval(1) ? '1' : '0'), '|', "
+            "(is_numeric('12.5') && is_scalar('x') && is_callable($fn) ? '1' : '0'), '|', "
+            "var_export(true, true);"
+        >>,
+    {ok, Out, _} = pinchpi_eval:run(Code),
+    ?assertEqual(<<"1:2|42:3.5:99:1|1|true">>, Out).

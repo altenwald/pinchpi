@@ -97,6 +97,10 @@ stmt -> expr ';' : '$1'.
 stmt -> t_echo expr_list ';' : ast(echo_stmt, #{exprs => '$2', line => line('$1')}).
 stmt -> t_declare '(' declare_list ')' ';' : [].
 stmt -> t_global var_list ';' : ast(global_stmt, #{vars => '$2', line => line('$1')}).
+stmt -> t_static t_variable ';' :
+    ast(global_stmt, #{vars => [{static, val('$2'), undefined}], line => line('$1')}).
+stmt -> t_static t_variable '=' expr ';' :
+    ast(global_stmt, #{vars => [{static, val('$2'), '$4'}], line => line('$1')}).
 stmt -> t_unset '(' expr_list ')' ';' : ast(unset_stmt, #{vars => '$3', line => line('$1')}).
 stmt -> t_const t_string '=' expr ';' :
     ast(const_def, #{name => val('$2'), value => '$4', line => line('$1')}).
