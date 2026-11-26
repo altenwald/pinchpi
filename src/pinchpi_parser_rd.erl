@@ -55,11 +55,37 @@ tok_val({_, _, V}) -> V.
 
 -spec syntax_error([pinchpi_lexer:token()]) -> no_return().
 syntax_error([]) ->
-    erlang:error({pinchpi_syntax, 1, <<"unexpected end of input">>});
+    erlang:error({pinchpi_syntax, 1, <<"syntax error, unexpected end of file">>});
 syntax_error([Tok | _]) ->
     Line = tok_line(Tok),
-    Msg = iolist_to_binary(io_lib:format("syntax error before: ~p", [Tok])),
+    Desc = format_unexpected_tok(Tok),
+    Msg = <<"syntax error, unexpected ", Desc/binary>>,
     erlang:error({pinchpi_syntax, Line, Msg}).
+
+format_unexpected_tok({t_variable, _, V}) ->
+    <<"variable \"$", V/binary, "\"">>;
+format_unexpected_tok({t_string, _, V}) ->
+    <<"identifier \"", V/binary, "\"">>;
+format_unexpected_tok({t_lnumber, _, V}) ->
+    <<"integer \"", (integer_to_binary(V))/binary, "\"">>;
+format_unexpected_tok({t_constant_encapsed_string, _, V}) ->
+    <<"single-quoted string \"", V/binary, "\"">>;
+format_unexpected_tok({Tag, _}) ->
+    <<"token \"", (tok_label(Tag))/binary, "\"">>;
+format_unexpected_tok({Tag, _, _}) ->
+    <<"token \"", (tok_label(Tag))/binary, "\"">>.
+
+tok_label(t_namespace) -> <<"namespace">>;
+tok_label(t_function) -> <<"function">>;
+tok_label(t_class) -> <<"class">>;
+tok_label(t_return) -> <<"return">>;
+tok_label(t_echo) -> <<"echo">>;
+tok_label(t_double_arrow) -> <<"=>">>;
+tok_label(t_paamayim_nekudotayim) -> <<"::">>;
+tok_label(t_object_operator) -> <<"->">>;
+tok_label(t_nullsafe_object_operator) -> <<"?->">>;
+tok_label(t_ellipsis) -> <<"...">>;
+tok_label(Tag) -> atom_to_binary(Tag, utf8).
 
 -spec compile_error(pos_integer(), binary()) -> no_return().
 compile_error(Line, Msg) ->
