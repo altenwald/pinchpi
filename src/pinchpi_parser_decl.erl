@@ -193,11 +193,7 @@ parse_param(Tokens) ->
     Vis = maps:get(visibility, Mods, undefined),
     Readonly = maps:get(readonly, Mods, false),
     {Type, Rest2} = parse_type_opt(Rest1),
-    {ByRef, Rest3} =
-        case Rest2 of
-            [{'&', _} | R3] -> {true, R3};
-            _ -> {false, Rest2}
-        end,
+    {ByRef, Rest3} = opt_amp(Rest2),
     {Variadic, Rest4} =
         case Rest3 of
             [{t_ellipsis, _} | R4] -> {true, R4};
@@ -228,11 +224,7 @@ parse_param(Tokens) ->
 -spec parse_function_def([pinchpi_lexer:token()], pos_integer(), map()) ->
     {pinchpi_struct:struct_map(), [pinchpi_lexer:token()]}.
 parse_function_def(Tokens, Line, Opts) ->
-    Rest0 =
-        case Tokens of
-            [{'&', _} | R0] -> R0;
-            _ -> Tokens
-        end,
+    {ByRef, Rest0} = opt_amp(Tokens),
     case Rest0 of
         [{t_string, _, Name}, {'(', _} | Rest1] ->
             {Params, Rest2} = parse_param_list(Rest1),
@@ -243,6 +235,7 @@ parse_function_def(Tokens, Line, Opts) ->
                 params => Params,
                 return_type => RetType,
                 body => Body,
+                by_ref => ByRef,
                 line => Line
             },
             Fields1 =
@@ -254,6 +247,9 @@ parse_function_def(Tokens, Line, Opts) ->
         _ ->
             pinchpi_parser_rd:syntax_error(Rest0)
     end.
+
+opt_amp([{'&', _} | Rest]) -> {true, Rest};
+opt_amp(Tokens) -> {false, Tokens}.
 
 parse_func_body([{';', _} | Rest]) ->
     {undefined, Rest};

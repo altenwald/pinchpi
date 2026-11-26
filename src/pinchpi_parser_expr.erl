@@ -164,6 +164,9 @@ parse_atom_or_name([{t_constant_encapsed_string, L, V} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => V, kind => string, line => L}), Rest};
 parse_atom_or_name([{t_variable, L, Name} | Rest]) ->
     {pinchpi_struct:ast(variable, #{name => Name, line => L}), Rest};
+parse_atom_or_name([{'$', L} | Rest]) ->
+    {Inner, Rest1} = parse_var_var_inner(Rest),
+    {pinchpi_struct:ast(variable, #{name => Inner, line => L}), Rest1};
 parse_atom_or_name([{t_line, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => L, kind => int, line => L}), Rest};
 parse_atom_or_name([{t_file, L} | Rest]) ->
@@ -196,6 +199,15 @@ parse_atom_or_name([Tok | _] = Tokens) when
 parse_atom_or_name(Tokens) ->
     pinchpi_parser_rd:syntax_error(Tokens).
 
+parse_var_var_inner([{'{', _} | Rest]) ->
+    parse_braced_expr(Rest);
+parse_var_var_inner(Tokens) ->
+    parse_prefix(Tokens).
+
+parse_braced_expr(Rest) ->
+    {Expr, Rest1} = parse_expr(Rest),
+    {Expr, expect('}', Rest1)}.
+
 %% Infix / Postfix Pratt loop
 
 -spec parse_infix(ast(), [token()], integer()) -> {ast(), [token()]}.
@@ -206,12 +218,7 @@ parse_infix(LHS, [{t_dec, L} | Rest], MinBP) when 1900 > MinBP ->
     LHS1 = pinchpi_struct:ast(unary_op, #{op => post_dec, expr => LHS, line => L}),
     parse_infix(LHS1, Rest, MinBP);
 parse_infix(LHS, [{'[', L} | Rest], MinBP) when 1900 > MinBP ->
-    {Idx, Rest1} =
-        case Rest of
-            [{']', _} | _] -> {undefined, Rest};
-            _ -> parse_expr(Rest)
-        end,
-    Rest2 = expect(']', Rest1),
+    {Idx, Rest2} = parse_opt_index(Rest),
     LHS1 = pinchpi_struct:ast(array_access, #{target => LHS, index => Idx, line => L}),
     parse_infix(LHS1, Rest2, MinBP);
 parse_infix(LHS, [{'(', L} | Rest], MinBP) when 1900 > MinBP ->
@@ -494,7 +501,7 @@ parse_new_with_attrs(L, Attrs, [{t_class, CL} | Rest]) ->
     }),
     {pinchpi_struct:ast(new_expr, #{class => ClsDef, args => Args, line => L}), Rest6};
 parse_new_with_attrs(L, _Attrs, [{t_variable, _, _} | _] = Tokens) ->
-    {ClsExpr, Rest} = parse_expr(Tokens, 1900),
+    {ClsExpr, Rest} = parse_new_target(Tokens),
     {Args, Rest1} = opt_call_args(Rest),
     {pinchpi_struct:ast(new_expr, #{class => ClsExpr, args => Args, line => L}), Rest1};
 parse_new_with_attrs(L, _Attrs, Tokens) ->
@@ -507,6 +514,31 @@ opt_call_args([{'(', _} | R0]) ->
     {A, expect(')', R1)};
 opt_call_args(Rest) ->
     {[], Rest}.
+
+parse_new_target(Tokens) ->
+    {LHS, Rest} = parse_prefix(Tokens),
+    parse_new_postfix(LHS, Rest).
+
+parse_new_postfix(LHS, [{Op, L} | Rest]) when
+    Op =:= t_object_operator orelse Op =:= t_nullsafe_object_operator
+->
+    {Member, Rest1} = parse_member_name(Rest),
+    LHS1 = pinchpi_struct:ast(prop_access, #{
+        target => LHS, prop => Member, nullsafe => Op =:= t_nullsafe_object_operator, line => L
+    }),
+    parse_new_postfix(LHS1, Rest1);
+parse_new_postfix(LHS, [{'[', L} | Rest]) ->
+    {Idx, Rest2} = parse_opt_index(Rest),
+    LHS1 = pinchpi_struct:ast(array_access, #{target => LHS, index => Idx, line => L}),
+    parse_new_postfix(LHS1, Rest2);
+parse_new_postfix(LHS, Rest) ->
+    {LHS, Rest}.
+
+parse_opt_index([{']', _} | Rest]) ->
+    {undefined, Rest};
+parse_opt_index(Tokens) ->
+    {Idx, Rest1} = parse_expr(Tokens),
+    {Idx, expect(']', Rest1)}.
 
 -spec parse_match(pos_integer(), [token()]) -> {ast(), [token()]}.
 parse_match(L, Tokens) ->
@@ -609,8 +641,7 @@ parse_member_name([{t_string, _, V} | Rest]) ->
 parse_member_name([{t_variable, L, Name} | Rest]) ->
     {pinchpi_struct:ast(variable, #{name => Name, line => L}), Rest};
 parse_member_name([{'{', _} | Rest]) ->
-    {Expr, Rest1} = parse_expr(Rest),
-    {Expr, expect('}', Rest1)};
+    parse_braced_expr(Rest);
 parse_member_name([{Kw, _} | Rest]) ->
     case keyword_name(Kw) of
         {ok, Bin} -> {Bin, Rest};

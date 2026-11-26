@@ -56,17 +56,22 @@ list_to_php_array(Items) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
-dispatch_ctx(<<"ob_start">>, _, Ctx) ->
+dispatch_ctx(<<"ob_start">>, Args, Ctx) ->
     Stack =
         case erlang:get(pinchpi_ob_stack) of
             L when is_list(L) -> L;
             _ -> []
         end,
-    erlang:put(pinchpi_ob_stack, [pinchpi_context:get_output(Ctx) | Stack]),
+    Cb =
+        case Args of
+            [F | _] -> F;
+            [] -> undefined
+        end,
+    erlang:put(pinchpi_ob_stack, [{pinchpi_context:get_output(Ctx), Cb} | Stack]),
     {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
 dispatch_ctx(<<"ob_get_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [Prev | Rest] ->
+        [{Prev, _Cb} | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
             erlang:put(pinchpi_ob_stack, Rest),
             {ok, Cur, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
@@ -80,7 +85,7 @@ dispatch_ctx(<<"ob_get_contents">>, _, Ctx) ->
     end;
 dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [Prev | Rest] ->
+        [{Prev, _Cb} | Rest] ->
             erlang:put(pinchpi_ob_stack, Rest),
             {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
         _ ->
@@ -94,10 +99,10 @@ dispatch_ctx(<<"ob_get_level">>, _, Ctx) ->
         end,
     {ok, Lvl, Ctx};
 dispatch_ctx(<<"print_r">>, [Val], Ctx) ->
-    Out = pinchpi_lib_misc:format_print_r(Val, 0),
+    Out = pinchpi_lib_misc:format_print_r(Val, 0, Ctx),
     {ok, true, pinchpi_context:write_output(Ctx, Out)};
 dispatch_ctx(<<"print_r">>, [Val, Ret], Ctx) ->
-    Out = pinchpi_lib_misc:format_print_r(Val, 0),
+    Out = pinchpi_lib_misc:format_print_r(Val, 0, Ctx),
     case to_bool(Ret) of
         true -> {ok, Out, Ctx};
         false -> {ok, true, pinchpi_context:write_output(Ctx, Out)}

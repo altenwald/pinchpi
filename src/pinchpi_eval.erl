@@ -33,7 +33,8 @@ run_validated(AST, Opts) ->
     Ctx0 = hoist_functions(AST, pinchpi_context:new(Opts)),
     try
         {Result, Ctx1} = eval_stmts(AST, Ctx0),
-        Output = format_uncaught(Result, pinchpi_context:get_output(Ctx1), Ctx1),
+        Ctx2 = flush_ob_stack(Ctx1),
+        Output = format_uncaught(Result, pinchpi_context:get_output(Ctx2), Ctx2),
         {ok, Output, unwrap_val(Result)}
     after
         [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
@@ -465,7 +466,17 @@ eval_node(
             {undefined, pinchpi_context:set_var(Ctx, Name, Ref)}
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GlobalStmt', vars := Vars}, Ctx) ->
-    Ctx1 = lists:foldl(fun(V, Acc) -> pinchpi_context:bind_global(Acc, V) end, Ctx, Vars),
+    Ctx1 = lists:foldl(
+        fun
+            ({var_var, Inner}, Acc) ->
+                {NameVal, Acc1} = eval_node(Inner, Acc),
+                pinchpi_context:bind_global(Acc1, to_php_string(NameVal));
+            (V, Acc) ->
+                pinchpi_context:bind_global(Acc, V)
+        end,
+        Ctx,
+        Vars
+    ),
     {undefined, Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) ->
     Ctx1 = lists:foldl(
@@ -536,14 +547,15 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := null}, Ctx) ->
     {undefined, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
     {Val, Ctx};
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NameExpr, line := Line}, Ctx
+) when
+    is_map(NameExpr)
+->
+    {NameVal, Ctx0} = eval_node(NameExpr, Ctx),
+    lookup_var(to_php_string(NameVal), Line, Ctx0);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name, line := Line}, Ctx) ->
-    case pinchpi_context:find_var(Ctx, Name) of
-        {ok, Val} ->
-            {Val, Ctx};
-        error ->
-            Ctx1 = emit_php_error(2, <<"Undefined variable $", Name/binary>>, Line, Ctx),
-            {undefined, Ctx1}
-    end;
+    lookup_var(Name, Line, Ctx);
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Target, expr := Expr},
     Ctx
@@ -1005,6 +1017,11 @@ assign_target(
         {fatal, <<"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax">>, L},
         Ctx
     };
+assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NameExpr}, Val, Ctx) when
+    is_map(NameExpr)
+->
+    {NameVal, Ctx1} = eval_node(NameExpr, Ctx),
+    {Val, pinchpi_context:set_var(Ctx1, to_php_string(NameVal), Val)};
 assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Val, Ctx) ->
     {Val, pinchpi_context:set_var(Ctx, Name, Val)};
 assign_target(
@@ -1299,11 +1316,11 @@ eval_binop(
         pinchpi_array:to_list(R)
     );
 eval_binop('+', L, R) ->
-    to_php_num(L) + to_php_num(R);
+    normalize_php_num(to_php_num(L) + to_php_num(R));
 eval_binop('-', L, R) ->
-    to_php_num(L) - to_php_num(R);
+    normalize_php_num(to_php_num(L) - to_php_num(R));
 eval_binop('*', L, R) ->
-    to_php_num(L) * to_php_num(R);
+    normalize_php_num(to_php_num(L) * to_php_num(R));
 eval_binop('/', L, R) ->
     to_php_num(L) / to_php_num(R);
 eval_binop('%', L, R) ->
@@ -1747,13 +1764,51 @@ eval_cast(object, Val) ->
 eval_index_get(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key) ->
     pinchpi_array:get(Arr, Key);
 eval_index_get(Bin, Key) when is_binary(Bin) ->
-    Offset = to_string_offset(Key),
-    case is_integer(Offset) andalso Offset >= 0 andalso Offset < byte_size(Bin) of
+    Len = byte_size(Bin),
+    Offset = resolve_string_offset(to_string_offset(Key), Len),
+    case is_integer(Offset) andalso Offset >= 0 andalso Offset < Len of
         true -> <<(binary:at(Bin, Offset))>>;
         false -> <<>>
     end;
 eval_index_get(_, _) ->
     undefined.
+
+lookup_var(Name, Line, Ctx) ->
+    case pinchpi_context:find_var(Ctx, Name) of
+        {ok, Val} ->
+            {Val, Ctx};
+        error ->
+            Ctx1 = emit_php_error(2, <<"Undefined variable $", Name/binary>>, Line, Ctx),
+            {undefined, Ctx1}
+    end.
+
+-spec normalize_php_num(number()) -> number().
+normalize_php_num(N) when
+    is_integer(N) andalso (N > 9223372036854775807 orelse N < -9223372036854775808)
+->
+    erlang:float(N);
+normalize_php_num(N) ->
+    N.
+
+-spec flush_ob_stack(pinchpi_context:ctx()) -> pinchpi_context:ctx().
+flush_ob_stack(Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [{Prev, Cb} | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            erlang:put(pinchpi_ob_stack, Rest),
+            {Transformed, Ctx1} = apply_ob_cb(Cb, Cur, Ctx),
+            Ctx2 = pinchpi_context:io_op({set_stdout, <<Prev/binary, Transformed/binary>>}, Ctx1),
+            flush_ob_stack(Ctx2);
+        _ ->
+            Ctx
+    end.
+
+-spec apply_ob_cb(term(), binary(), pinchpi_context:ctx()) -> {binary(), pinchpi_context:ctx()}.
+apply_ob_cb(undefined, Buf, Ctx) ->
+    {Buf, Ctx};
+apply_ob_cb(Cb, Buf, Ctx) ->
+    {Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [{undefined, Buf}], Ctx),
+    {to_php_string(Res), Ctx1}.
 
 -spec hoist_functions([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
@@ -1771,6 +1826,15 @@ hoist_functions(AST, Ctx) ->
 
 -spec maybe_warn_assign_ref(pinchpi_struct:struct_map(), pos_integer(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
+maybe_warn_assign_ref(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name}, Line, Ctx
+) when is_binary(Name) ->
+    case pinchpi_context:get_func(Ctx, Name) of
+        {ok, #{by_ref := true}} ->
+            Ctx;
+        _ ->
+            emit_php_error(8, <<"Only variables should be assigned by reference">>, Line, Ctx)
+    end;
 maybe_warn_assign_ref(#{'__struct__' := Struct}, Line, Ctx) when
     Struct =:= 'Elixir.PinchPi.AST.Call' orelse
         Struct =:= 'Elixir.PinchPi.AST.MethodCall' orelse
@@ -1791,9 +1855,19 @@ assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) when
     is_binary(CurTarget) andalso IdxExpr =/= undefined
 ->
     {Key, Ctx2} = eval_node(IdxExpr, Ctx),
-    NewBin = set_string_byte(CurTarget, to_string_offset(Key), to_php_string(Val)),
-    {_, Ctx3} = assign_target(Target, NewBin, Ctx2),
-    {Val, Ctx3};
+    ValBin = to_php_string(Val),
+    Ctx2b =
+        case byte_size(ValBin) > 1 of
+            true ->
+                emit_php_error(
+                    2, <<"Only the first byte will be assigned to the string offset">>, 1, Ctx2
+                );
+            false ->
+                Ctx2
+        end,
+    {NewBin, AssignedByte} = set_string_byte(CurTarget, to_string_offset(Key), ValBin),
+    {_, Ctx3} = assign_target(Target, NewBin, Ctx2b),
+    {AssignedByte, Ctx3};
 assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) ->
     Arr0 =
         case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
@@ -1803,6 +1877,12 @@ assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) ->
     {Arr1, Ctx2} = update_array_elem(Arr0, IdxExpr, Val, Ctx),
     {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
     {Val, Ctx3}.
+
+-spec resolve_string_offset(integer() | error, non_neg_integer()) -> integer() | error.
+resolve_string_offset(Offset, Len) when is_integer(Offset) andalso Offset < 0 ->
+    Len + Offset;
+resolve_string_offset(Offset, _) ->
+    Offset.
 
 -spec to_string_offset(term()) -> integer() | error.
 to_string_offset(K) when is_integer(K) ->
@@ -1815,22 +1895,25 @@ to_string_offset(K) when is_binary(K) ->
 to_string_offset(_) ->
     error.
 
--spec set_string_byte(binary(), integer() | error, binary()) -> binary().
-set_string_byte(Bin, Offset, ValBin) when is_integer(Offset) andalso Offset >= 0 ->
+-spec set_string_byte(binary(), integer() | error, binary()) -> {binary(), binary()}.
+set_string_byte(Bin, RawOffset, ValBin) when is_integer(RawOffset) ->
+    Len = byte_size(Bin),
+    Offset = resolve_string_offset(RawOffset, Len),
     Byte =
         case ValBin of
             <<B, _/binary>> -> B;
             <<>> -> $\s
         end,
-    Len = byte_size(Bin),
-    case Offset < Len of
-        true ->
+    case Offset >= 0 of
+        true when Offset < Len ->
             <<Pre:Offset/binary, _, Post/binary>> = Bin,
-            <<Pre/binary, Byte, Post/binary>>;
-        false ->
+            {<<Pre/binary, Byte, Post/binary>>, <<Byte>>};
+        true ->
             PadLen = Offset - Len,
             Pad = binary:copy(<<" ">>, PadLen),
-            <<Bin/binary, Pad/binary, Byte>>
+            {<<Bin/binary, Pad/binary, Byte>>, <<Byte>>};
+        false ->
+            {Bin, <<Byte>>}
     end;
 set_string_byte(Bin, _, _) ->
-    Bin.
+    {Bin, <<>>}.

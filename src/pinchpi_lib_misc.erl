@@ -1,6 +1,6 @@
 -module(pinchpi_lib_misc).
 
--export([dispatch/2, var_dump/2, format_print_r/2, php_var_export/1]).
+-export([dispatch/2, var_dump/2, format_print_r/2, format_print_r/3, php_var_export/1]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"is_null">>, [V]) ->
@@ -291,33 +291,62 @@ read_props(M, _Ctx) when is_map(M) ->
 
 -spec format_print_r(term(), non_neg_integer()) -> binary().
 format_print_r(Val, Indent) ->
-    iolist_to_binary(print_r_io(Val, Indent)).
+    format_print_r(Val, Indent, undefined).
 
--spec print_r_io(term(), non_neg_integer()) -> iodata().
-print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Indent) ->
+-spec format_print_r(term(), non_neg_integer(), pinchpi_context:ctx() | undefined) -> binary().
+format_print_r(Val, Indent, Ctx) ->
+    iolist_to_binary(print_r_io(Val, Indent, Ctx)).
+
+-spec print_r_io(term(), non_neg_integer(), pinchpi_context:ctx() | undefined) -> iodata().
+print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Indent, Ctx) ->
+    print_r_entries(<<"Array\n">>, pinchpi_array:to_list(Arr), Indent, Ctx);
+print_r_io(undefined, _Indent, _Ctx) ->
+    <<>>;
+print_r_io(true, _Indent, _Ctx) ->
+    <<"1">>;
+print_r_io(false, _Indent, _Ctx) ->
+    <<>>;
+print_r_io(V, _Indent, _Ctx) when is_integer(V) ->
+    integer_to_binary(V);
+print_r_io(V, _Indent, _Ctx) when is_float(V) ->
+    float_to_binary(V, [compact, {decimals, 12}]);
+print_r_io(V, _Indent, _Ctx) when is_binary(V) ->
+    V;
+print_r_io(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Props},
+    Indent,
+    Ctx
+) ->
+    PropMap = read_print_r_props(Props, Ctx),
+    Entries = lists:sort([
+        {K, V}
+     || {K, V} <- maps:to_list(PropMap),
+        binary:part(K, 0, min(2, byte_size(K))) =/= <<"__">>
+    ]),
+    print_r_entries(<<Cls/binary, " Object\n">>, Entries, Indent, Ctx);
+print_r_io(_, _Indent, _Ctx) ->
+    <<>>.
+
+print_r_entries(Header, Entries, Indent, Ctx) ->
     Pad = indent_pad(Indent),
     InnerPad = indent_pad(Indent + 4),
     Body = [
-        [InnerPad, format_key(K, false), <<" => ">>, print_r_io(V, Indent + 8), <<"\n">>]
-     || {K, V} <- pinchpi_array:to_list(Arr)
+        [InnerPad, format_key(K, false), <<" => ">>, print_r_io(V, Indent + 8, Ctx), <<"\n">>]
+     || {K, V} <- Entries
     ],
-    [<<"Array\n">>, Pad, <<"(\n">>, Body, Pad, <<")\n">>];
-print_r_io(undefined, _Indent) ->
-    <<>>;
-print_r_io(true, _Indent) ->
-    <<"1">>;
-print_r_io(false, _Indent) ->
-    <<>>;
-print_r_io(V, _Indent) when is_integer(V) ->
-    integer_to_binary(V);
-print_r_io(V, _Indent) when is_float(V) ->
-    float_to_binary(V, [compact, {decimals, 12}]);
-print_r_io(V, _Indent) when is_binary(V) ->
-    V;
-print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, _Indent) ->
-    [Cls, <<" Object\n(\n)\n">>];
-print_r_io(_, _Indent) ->
-    <<>>.
+    [Header, Pad, <<"(\n">>, Body, Pad, <<")\n">>].
+
+read_print_r_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) when
+    Ctx =/= undefined
+->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, M} when is_map(M) -> M;
+        _ -> #{}
+    end;
+read_print_r_props(M, _Ctx) when is_map(M) ->
+    M;
+read_print_r_props(_, _) ->
+    #{}.
 
 -spec php_serialize(term()) -> binary().
 php_serialize(undefined) ->

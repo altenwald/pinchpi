@@ -273,6 +273,7 @@ schemas() ->
             params => [],
             return_type => undefined,
             body => undefined,
+            by_ref => false,
             visibility => public,
             line => 1
         },

@@ -562,14 +562,18 @@ parse_namespace(Tokens, Line) ->
             {ast(namespace_stmt, #{name => Name, line => Line}), expect_stmt_end(Rest)}
     end.
 
+parse_var_list([{'$', _} | Rest], Acc) ->
+    {Inner, Rest1} = pinchpi_parser_expr:parse_expr(Rest, 1900),
+    parse_var_list_tail(Rest1, [{var_var, Inner} | Acc]);
 parse_var_list([{t_variable, _Line, Name} | Rest], Acc) ->
-    Acc1 = [Name | Acc],
-    case Rest of
-        [{',', _} | R] -> parse_var_list(R, Acc1);
-        _ -> {lists:reverse(Acc1), Rest}
-    end;
+    parse_var_list_tail(Rest, [Name | Acc]);
 parse_var_list(Tokens, _Acc) ->
     syntax_error(Tokens).
+
+parse_var_list_tail([{',', _} | R], Acc) ->
+    parse_var_list(R, Acc);
+parse_var_list_tail(Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
 
 parse_static_var_list([{t_variable, _, Name} | Rest], Acc) ->
     {Entry, Rest1} =

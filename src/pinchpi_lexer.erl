@@ -27,6 +27,11 @@
 -type lex() :: #lex{}.
 
 -spec tokenize(binary()) -> {ok, [token()]} | {error, lex_error()}.
+tokenize(<<"#!", Rest/binary>>) ->
+    case binary:split(Rest, <<"\n">>) of
+        [_, After] -> scan(After, #lex{line = 2});
+        [_] -> {ok, []}
+    end;
 tokenize(Bin) when is_binary(Bin) ->
     scan(Bin, #lex{}).
 
@@ -133,6 +138,7 @@ scan_scripting(<<"\"", Rest/binary>>, #lex{line = Line} = Lex) ->
 scan_scripting(<<"$", C, Rest/binary>>, #lex{line = Line} = Lex) ->
     case try_scan_var(C, Rest, Line, Lex) of
         {ok, Rem, Lex1} -> scan(Rem, Lex1);
+        error when C =:= $$ orelse C =:= ${ -> scan(<<C, Rest/binary>>, emit({'$', Line}, Lex));
         error -> {error, {unexpected_char, $$, Line}}
     end;
 scan_scripting(<<"{", Rest/binary>>, #lex{stack = [{interpolation, D} | S], line = Line} = Lex) ->
