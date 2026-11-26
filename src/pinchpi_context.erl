@@ -99,6 +99,12 @@ find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames}, Name) ->
     case maps:find(Name, Frame) of
         {ok, Val} ->
             {ok, pinchpi_mem:deref(Heap, Val)};
+        error when Name =:= <<"GLOBALS">> ->
+            Root = lists:last(Frames),
+            {ok,
+                pinchpi_array:from_map(
+                    maps:map(fun(_K, V) -> pinchpi_mem:deref(Heap, V) end, Root)
+                )};
         error ->
             Super = [
                 <<"_GET">>,

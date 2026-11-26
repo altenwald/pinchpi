@@ -280,7 +280,12 @@ call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) 
                     {WrObj, Ctx2}
             end;
         _ ->
-            invoke_in_class(ClassName, MethodName, #{}, ArgNodes, Ctx)
+            Env =
+                case pinchpi_context:find_var(Ctx, <<"this">>) of
+                    {ok, ThisObj} -> #{<<"this">> => ThisObj};
+                    error -> #{}
+                end,
+            invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx)
     end;
 call_static(ClassExpr, MethodName, ArgNodes, Ctx) ->
     {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
@@ -1002,6 +1007,9 @@ static_access(ClassExpr, <<"class">>, Ctx) ->
         Bin when is_binary(Bin) ->
             static_access(Bin, <<"class">>, Ctx1)
     end;
+static_access(ClassExpr, Member, Ctx) when is_map(ClassExpr) ->
+    {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
+    static_access(extract_class_name(Target), Member, Ctx1);
 static_access(RawClassName, <<"$", PropName/binary>>, Ctx) when is_binary(RawClassName) ->
     ClassName = resolve_class_ref(RawClassName, Ctx),
     case pinchpi_context:get_class(Ctx, ClassName) of
@@ -1019,7 +1027,7 @@ static_access(RawClassName, <<"$", PropName/binary>>, Ctx) when is_binary(RawCla
                 [] -> {undefined, Ctx}
             end;
         error ->
-            {undefined, Ctx}
+            throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
     end;
 static_access(RawEnumName, CaseName, Ctx) ->
     EnumName = resolve_class_ref(RawEnumName, Ctx),

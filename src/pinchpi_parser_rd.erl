@@ -224,7 +224,7 @@ parse_stmt([{t_if, Line} | Rest]) ->
 parse_stmt([{t_while, Line}, {'(', _} | Rest]) ->
     {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
     Rest2 = expect_rparen(Rest1),
-    {Body, Rest3} = parse_stmt(Rest2),
+    {Body, Rest3} = parse_loop_body(Rest2, t_endwhile, Line),
     {ast(while_stmt, #{'cond' => Cond, body => Body, line => Line}), Rest3};
 parse_stmt([{t_do, Line} | Rest]) ->
     {Body, Rest1} = parse_stmt(Rest),
@@ -302,14 +302,46 @@ collect_class_mods(Tokens, Acc) ->
 parse_if([{'(', _} | Rest], Line) ->
     {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
     Rest2 = expect_rparen(Rest1),
-    {Then, Rest3} = parse_stmt(Rest2),
-    {ElseIfs, Rest4} = parse_elseifs(Rest3, []),
-    {Else, Rest5} =
-        case Rest4 of
-            [{t_else, _} | R] -> parse_stmt(R);
-            _ -> {undefined, Rest4}
-        end,
-    FinalElse = lists:foldr(
+    case Rest2 of
+        [{':', _} | AltRest] ->
+            {Then, R1} = parse_alt_if_branch(AltRest, Line),
+            {ElseIfs, R2} = parse_alt_elseifs(R1, []),
+            {Else, R3} =
+                case R2 of
+                    [{t_else, ELine}, {':', _} | R2a] ->
+                        parse_alt_block([t_endif], R2a, ELine);
+                    _ ->
+                        {undefined, R2}
+                end,
+            R4 =
+                case R3 of
+                    [{t_endif, _} | R3a] -> expect_stmt_end(R3a);
+                    _ -> syntax_error(R3)
+                end,
+            FinalElse = fold_elseifs(ElseIfs, Else),
+            Node = ast(if_stmt, #{
+                'cond' => Cond, then_branch => Then, else_branch => FinalElse, line => Line
+            }),
+            {Node, R4};
+        _ ->
+            {Then, Rest3} = parse_stmt(Rest2),
+            {ElseIfs, Rest4} = parse_elseifs(Rest3, []),
+            {Else, Rest5} =
+                case Rest4 of
+                    [{t_else, _} | R] -> parse_stmt(R);
+                    _ -> {undefined, Rest4}
+                end,
+            FinalElse = fold_elseifs(ElseIfs, Else),
+            Node = ast(if_stmt, #{
+                'cond' => Cond, then_branch => Then, else_branch => FinalElse, line => Line
+            }),
+            {Node, Rest5}
+    end;
+parse_if(Tokens, _Line) ->
+    syntax_error(Tokens).
+
+fold_elseifs(ElseIfs, Else) ->
+    lists:foldr(
         fun({EILine, EICond, EIThen}, Acc) ->
             ast(if_stmt, #{
                 'cond' => EICond, then_branch => EIThen, else_branch => Acc, line => EILine
@@ -317,13 +349,46 @@ parse_if([{'(', _} | Rest], Line) ->
         end,
         Else,
         ElseIfs
-    ),
-    Node = ast(if_stmt, #{
-        'cond' => Cond, then_branch => Then, else_branch => FinalElse, line => Line
-    }),
-    {Node, Rest5};
-parse_if(Tokens, _Line) ->
-    syntax_error(Tokens).
+    ).
+
+parse_alt_elseifs([{t_elseif, Line}, {'(', _} | Rest], Acc) ->
+    {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
+    Rest2 = expect_rparen(Rest1),
+    case Rest2 of
+        [{':', _} | Rest3] ->
+            {Then, Rest4} = parse_alt_if_branch(Rest3, Line),
+            parse_alt_elseifs(Rest4, [{Line, Cond, Then} | Acc]);
+        _ ->
+            syntax_error(Rest2)
+    end;
+parse_alt_elseifs(Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens}.
+
+parse_alt_if_branch(Tokens, Line) ->
+    parse_alt_block([t_elseif, t_else, t_endif], Tokens, Line).
+
+parse_loop_body([{':', _} | Rest], EndTag, Line) ->
+    {Block, Rest1} = parse_alt_block([EndTag], Rest, Line),
+    case Rest1 of
+        [{EndTag, _} | Rest2] -> {Block, expect_stmt_end(Rest2)};
+        _ -> syntax_error(Rest1)
+    end;
+parse_loop_body(Tokens, _EndTag, _Line) ->
+    parse_stmt(Tokens).
+
+parse_alt_block(EndTags, Tokens, Line) ->
+    parse_alt_block_loop(EndTags, Tokens, [], Line).
+
+parse_alt_block_loop(_EndTags, [], Acc, Line) ->
+    {ast(block, #{stmts => lists:flatten(lists:reverse(Acc)), line => Line}), []};
+parse_alt_block_loop(EndTags, [Tok | _] = Tokens, Acc, Line) ->
+    case lists:member(element(1, Tok), EndTags) of
+        true ->
+            {ast(block, #{stmts => lists:flatten(lists:reverse(Acc)), line => Line}), Tokens};
+        false ->
+            {Stmt, Rest} = parse_stmt(Tokens),
+            parse_alt_block_loop(EndTags, Rest, [Stmt | Acc], Line)
+    end.
 
 parse_elseifs([{t_elseif, Line}, {'(', _} | Rest], Acc) ->
     {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
@@ -383,7 +448,7 @@ parse_for([{'(', _} | Rest], Line) ->
     {Init, Rest1} = parse_opt_expr_list(Rest, ';'),
     {Cond, Rest2} = parse_opt_expr_list(Rest1, ';'),
     {Step, Rest3} = parse_opt_expr_list(Rest2, ')'),
-    {Body, Rest4} = parse_stmt(Rest3),
+    {Body, Rest4} = parse_loop_body(Rest3, t_endfor, Line),
     {
         ast(for_stmt, #{init => Init, 'cond' => Cond, step => Step, body => Body, line => Line}),
         Rest4
@@ -406,7 +471,7 @@ parse_foreach([{'(', _} | Rest], Line) ->
         [{t_as, _} | Rest2] ->
             {Key, Val, ByRef, Rest3} = parse_foreach_target(Rest2),
             Rest4 = expect_rparen(Rest3),
-            {Body, Rest5} = parse_stmt(Rest4),
+            {Body, Rest5} = parse_loop_body(Rest4, t_endforeach, Line),
             Node = ast(foreach_stmt, #{
                 expr => Expr,
                 key => Key,
