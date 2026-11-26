@@ -94,8 +94,14 @@ get_var(Ctx, Name) ->
         error -> undefined
     end.
 
--spec find_var(ctx(), binary()) -> {ok, term()} | error.
-find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames}, Name) ->
+-spec find_var(ctx(), binary() | {global, binary()}) -> {ok, term()} | error.
+find_var(#ctx{heap = Heap, frames = Frames}, {global, Name}) when is_binary(Name) ->
+    Root = lists:last(Frames),
+    case maps:find(Name, Root) of
+        {ok, Val} -> {ok, pinchpi_mem:deref(Heap, Val)};
+        error -> error
+    end;
+find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames} = Ctx, Name) when is_binary(Name) ->
     case maps:find(Name, Frame) of
         {ok, Val} ->
             {ok, pinchpi_mem:deref(Heap, Val)};
@@ -116,18 +122,28 @@ find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames}, Name) ->
                 <<"_REQUEST">>
             ],
             case lists:member(Name, Super) of
-                true ->
-                    Root = lists:last(Frames),
-                    case maps:find(Name, Root) of
-                        {ok, RootVal} -> {ok, pinchpi_mem:deref(Heap, RootVal)};
-                        error -> error
-                    end;
-                false ->
-                    error
+                true -> find_var(Ctx, {global, Name});
+                false -> error
             end
     end.
 
--spec set_var(ctx(), binary(), term()) -> ctx().
+-spec set_var(ctx(), binary() | {global, binary()}, term()) -> ctx().
+set_var(#ctx{heap = Heap, frames = Frames} = Ctx, {global, Name}, Value) when is_binary(Name) ->
+    Root = lists:last(Frames),
+    NewRoot =
+        case maps:find(Name, Root) of
+            {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+                ok = pinchpi_mem:write(Heap, Ref, Value),
+                Root;
+            _ ->
+                Root#{Name => Value}
+        end,
+    NewFrames =
+        case Frames of
+            [_] -> [NewRoot];
+            _ -> lists:droplast(Frames) ++ [NewRoot]
+        end,
+    Ctx#ctx{frames = NewFrames};
 set_var(#ctx{frames = [Frame | Rest]} = Ctx, Name, {pinchpi_bind_ref, Ref}) ->
     Ctx#ctx{frames = [Frame#{Name => Ref} | Rest]};
 set_var(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name, Value) ->

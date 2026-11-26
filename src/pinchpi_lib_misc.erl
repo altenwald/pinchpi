@@ -37,6 +37,20 @@ dispatch(<<"preg_replace">>, [Pattern, Replacement, Subject]) when
         iolist_to_binary(
             re:replace(Subject, Regex, Replacement, [global, {return, binary} | Opts])
         )};
+dispatch(<<"error_reporting">>, []) ->
+    Cur =
+        case erlang:get(pinchpi_error_reporting) of
+            M when is_integer(M) -> M;
+            _ -> 32767
+        end,
+    {ok, Cur};
+dispatch(<<"error_reporting">>, [NewLevel | _]) when is_integer(NewLevel) ->
+    Prev =
+        case erlang:put(pinchpi_error_reporting, NewLevel) of
+            M when is_integer(M) -> M;
+            _ -> 32767
+        end,
+    {ok, Prev};
 dispatch(<<"error_reporting">>, _) ->
     {ok, 32767};
 dispatch(<<"ini_set">>, _) ->

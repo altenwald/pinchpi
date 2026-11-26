@@ -41,6 +41,7 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_called_class),
         erlang:erase(pinchpi_call_stack),
         erlang:erase(pinchpi_last_trace),
+        erlang:erase(pinchpi_error_reporting),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -830,6 +831,17 @@ eval_for(Conds, Step, Body, Ctx) ->
                     {Sig, Ctx2};
                 {{throw, _} = Sig, Ctx2} ->
                     {Sig, Ctx2};
+                {{fatal, _, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {{break, 1}, Ctx2} ->
+                    {undefined, Ctx2};
+                {{break, L}, Ctx2} ->
+                    {{break, L - 1}, Ctx2};
+                {{continue, 1}, Ctx2} ->
+                    {_, Ctx3} = eval_stmts(Step, Ctx2),
+                    eval_for(Conds, Step, Body, Ctx3);
+                {{continue, L}, Ctx2} ->
+                    {{continue, L - 1}, Ctx2};
                 {_, Ctx2} ->
                     {_, Ctx3} = eval_stmts(Step, Ctx2),
                     eval_for(Conds, Step, Body, Ctx3)
@@ -1003,6 +1015,40 @@ assign_target(
     {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
     pinchpi_object:set_prop(Obj, PropName, Val, Ctx2);
 assign_target(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+        target := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"GLOBALS">>},
+        index := IdxExpr
+    },
+    Val,
+    Ctx
+) when IdxExpr =/= undefined ->
+    {Key, Ctx1} = eval_node(IdxExpr, Ctx),
+    KeyBin = to_php_string(Key),
+    {Val, pinchpi_context:set_var(Ctx1, {global, KeyBin}, Val)};
+assign_target(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+        target := #{
+            '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+            target := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"GLOBALS">>},
+            index := OuterIdx
+        },
+        index := InnerIdx
+    },
+    Val,
+    Ctx
+) when OuterIdx =/= undefined ->
+    {OuterKey, Ctx1} = eval_node(OuterIdx, Ctx),
+    KeyBin = to_php_string(OuterKey),
+    {ok, GlobArr0} =
+        case pinchpi_context:find_var(Ctx1, {global, KeyBin}) of
+            {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A} -> {ok, A};
+            _ -> {ok, pinchpi_array:new()}
+        end,
+    {GlobArr1, Ctx2} = update_array_elem(GlobArr0, InnerIdx, Val, Ctx1),
+    {Val, pinchpi_context:set_var(Ctx2, {global, KeyBin}, GlobArr1)};
+assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr},
     Val,
     Ctx
@@ -1027,14 +1073,7 @@ assign_target(
                     true -> CurTarget;
                     false -> pinchpi_array:new()
                 end,
-            {Arr1, Ctx2} =
-                case IdxExpr of
-                    undefined ->
-                        {pinchpi_array:append(Arr0, Val), Ctx1};
-                    _ ->
-                        {Key, CtxK} = eval_node(IdxExpr, Ctx1),
-                        {pinchpi_array:put(Arr0, Key, Val), CtxK}
-                end,
+            {Arr1, Ctx2} = update_array_elem(Arr0, IdxExpr, Val, Ctx1),
             {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
             {Val, Ctx3}
     end;
@@ -1047,6 +1086,12 @@ assign_target(
     {Val, Ctx1};
 assign_target(_, Val, Ctx) ->
     {Val, Ctx}.
+
+update_array_elem(Arr, undefined, Val, Ctx) ->
+    {pinchpi_array:append(Arr, Val), Ctx};
+update_array_elem(Arr, IdxExpr, Val, Ctx) ->
+    {Key, CtxK} = eval_node(IdxExpr, Ctx),
+    {pinchpi_array:put(Arr, Key, Val), CtxK}.
 
 -spec destructure_items(
     [pinchpi_struct:struct_map()],
@@ -1489,12 +1534,22 @@ emit_php_error(Level, Msg, Line, Ctx) ->
         {true, Ctx2} ->
             Ctx2;
         {false, Ctx2} ->
-            Prefix = error_level_prefix(Level),
-            LineBin = integer_to_binary(Line),
-            Formatted =
-                <<"\n", Prefix/binary, ": ", Msg/binary, " in /eval on line ", LineBin/binary,
-                    "\n">>,
-            pinchpi_context:write_output(Ctx2, Formatted)
+            CurMask =
+                case erlang:get(pinchpi_error_reporting) of
+                    M when is_integer(M) -> M;
+                    _ -> 32767
+                end,
+            case (CurMask band Level) =/= 0 of
+                true ->
+                    Prefix = error_level_prefix(Level),
+                    LineBin = integer_to_binary(Line),
+                    Formatted =
+                        <<"\n", Prefix/binary, ": ", Msg/binary, " in /eval on line ",
+                            LineBin/binary, "\n">>,
+                    pinchpi_context:write_output(Ctx2, Formatted);
+                false ->
+                    Ctx2
+            end
     end.
 
 -spec error_level_prefix(integer()) -> binary().
