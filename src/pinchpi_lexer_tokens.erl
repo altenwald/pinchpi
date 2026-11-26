@@ -173,7 +173,7 @@ parse_number(<<".", Rest/binary>>) ->
     {Frac, Rem1} = take_digits(Rest, fun is_dec/1),
     {Exp, Rem2} = take_exponent(Rem1),
     NumStr = <<"0.", (strip_underscores(Frac))/binary, Exp/binary>>,
-    {{t_dnumber, binary_to_float(NumStr)}, Rem2};
+    {{t_dnumber, safe_binary_to_float(NumStr)}, Rem2};
 parse_number(Bin) ->
     {IntPart, Rem1} = take_digits(Bin, fun is_dec/1),
     parse_dec_or_float(strip_underscores(IntPart), Rem1).
@@ -184,17 +184,29 @@ safe_base_int(<<>>, _Base, Rem) ->
 safe_base_int(Digits, Base, Rem) ->
     {{t_lnumber, binary_to_integer(strip_underscores(Digits), Base)}, Rem}.
 
+-spec safe_binary_to_float(binary()) -> float().
+safe_binary_to_float(Bin) ->
+    try
+        binary_to_float(Bin)
+    catch
+        error:badarg ->
+            case binary:match(Bin, [<<"e-">>, <<"E-">>]) of
+                nomatch -> 1.7976931348623157e308;
+                _ -> 0.0
+            end
+    end.
+
 -spec parse_dec_or_float(binary(), binary()) ->
     {{t_lnumber, integer()} | {t_dnumber, float()}, binary()}.
 parse_dec_or_float(IntPart, <<".", D, Rest/binary>>) when D >= $0, D =< $9 ->
     {Frac, Rem1} = take_digits(<<D, Rest/binary>>, fun is_dec/1),
     {Exp, Rem2} = take_exponent(Rem1),
     NumStr = <<IntPart/binary, ".", (strip_underscores(Frac))/binary, Exp/binary>>,
-    {{t_dnumber, binary_to_float(NumStr)}, Rem2};
+    {{t_dnumber, safe_binary_to_float(NumStr)}, Rem2};
 parse_dec_or_float(IntPart, <<E, _/binary>> = Rem1) when E =:= $e; E =:= $E ->
     {Exp, Rem2} = take_exponent(Rem1),
     NumStr = <<IntPart/binary, ".0", Exp/binary>>,
-    {{t_dnumber, binary_to_float(NumStr)}, Rem2};
+    {{t_dnumber, safe_binary_to_float(NumStr)}, Rem2};
 parse_dec_or_float(IntPart, Rem1) ->
     {{t_lnumber, binary_to_integer(IntPart)}, Rem1}.
 

@@ -182,7 +182,9 @@ register_class(#ctx{classes = Classes, current_ns = Ns} = Ctx, Name, Def) when i
 
 -spec get_class(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
 get_class(#ctx{classes = Classes, current_ns = Ns}, Name) when is_binary(Name) ->
-    pinchpi_lib:ns_op(lookup, Name, Ns, Classes).
+    pinchpi_lib:ns_op(lookup, Name, Ns, Classes);
+get_class(_, _) ->
+    error.
 
 -spec set_current_ns(ctx(), binary()) -> ctx().
 set_current_ns(Ctx, Ns) when is_binary(Ns) ->
@@ -215,7 +217,16 @@ define_const(#ctx{constants = Consts} = Ctx, Name, Value) ->
 
 -spec get_const(ctx(), binary()) -> {ok, term()} | error.
 get_const(#ctx{constants = Consts}, Name) ->
-    maps:find(Name, Consts).
+    case maps:find(Name, Consts) of
+        {ok, _} = Hit ->
+            Hit;
+        error ->
+            case Name of
+                <<"\\", Bare/binary>> -> maps:find(Bare, Consts);
+                <<"namespace\\", Bare/binary>> -> maps:find(Bare, Consts);
+                _ -> error
+            end
+    end.
 
 -spec write_output(ctx(), binary()) -> ctx().
 write_output(#ctx{io_mod = IoMod, io_state = IoState} = Ctx, Bin) when is_binary(Bin) ->

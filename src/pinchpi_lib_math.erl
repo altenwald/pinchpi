@@ -28,6 +28,12 @@ dispatch(<<"intdiv">>, [A, B]) when is_integer(A), is_integer(B), B =/= 0 ->
     {ok, A div B};
 dispatch(<<"fdiv">>, [A, B]) when is_number(A), is_number(B), B /= 0 ->
     {ok, float(A) / float(B)};
+dispatch(<<"fdiv">>, [A, B]) when is_number(A), is_number(B), A > 0 ->
+    {ok, 1.7976931348623157e308};
+dispatch(<<"fdiv">>, [A, B]) when is_number(A), is_number(B), A < 0 ->
+    {ok, -1.7976931348623157e308};
+dispatch(<<"fdiv">>, [A, B]) when is_number(A), is_number(B) ->
+    {ok, 0.0};
 dispatch(<<"sin">>, [N]) when is_number(N) ->
     {ok, math:sin(N)};
 dispatch(<<"cos">>, [N]) when is_number(N) ->

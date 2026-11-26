@@ -463,12 +463,20 @@ skip_braced([], _D) -> pinchpi_parser_rd:syntax_error([]).
 %% Modifiers & Constants
 %%--------------------------------------------------------------------
 
+parse_modifiers([{t_public, _}, {'(', _}, {t_string, _, <<"set">>}, {')', _} | Rest], Acc) ->
+    parse_modifiers(Rest, Acc);
+parse_modifiers([{t_protected, _}, {'(', _}, {t_string, _, <<"set">>}, {')', _} | Rest], Acc) ->
+    parse_modifiers(Rest, Acc);
+parse_modifiers([{t_private, _}, {'(', _}, {t_string, _, <<"set">>}, {')', _} | Rest], Acc) ->
+    parse_modifiers(Rest, Acc);
 parse_modifiers([{t_public, _} | Rest], Acc) ->
     parse_modifiers(Rest, Acc#{visibility => public});
 parse_modifiers([{t_protected, _} | Rest], Acc) ->
     parse_modifiers(Rest, Acc#{visibility => protected});
 parse_modifiers([{t_private, _} | Rest], Acc) ->
     parse_modifiers(Rest, Acc#{visibility => private});
+parse_modifiers([{t_var, _} | Rest], Acc) ->
+    parse_modifiers(Rest, Acc#{visibility => public});
 parse_modifiers([{t_static, _} | Rest], Acc) ->
     parse_modifiers(Rest, Acc#{static => true});
 parse_modifiers([{t_abstract, _} | Rest], Acc) ->

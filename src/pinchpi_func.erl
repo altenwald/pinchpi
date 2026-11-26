@@ -471,6 +471,10 @@ coerce_single_type(
 ) ->
     {ok, O};
 coerce_single_type(
+    <<"object">>, _Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C, _Ctx
+) ->
+    {ok, C};
+coerce_single_type(
     <<"iterable">>, _Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A, _Ctx
 ) ->
     {ok, A};

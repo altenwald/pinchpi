@@ -23,8 +23,20 @@ run_one(Path) ->
     {Pid, Ref} = spawn_monitor(fun() ->
         Res =
             try pinchpi_eval:run(Code) of
-                {ok, Out, _} -> check_expect(Out, Sections);
-                {error, _} -> fail
+                {ok, Out, _} ->
+                    check_expect(Out, Sections);
+                {error, {syntax_error, Line, Msg}} ->
+                    ErrOut = iolist_to_binary(
+                        io_lib:format("Parse error: ~s in /eval on line ~p~n", [Msg, Line])
+                    ),
+                    check_expect(ErrOut, Sections);
+                {error, {LexErr, Line}} when is_integer(Line) ->
+                    ErrOut = iolist_to_binary(
+                        io_lib:format("Parse error: ~p in /eval on line ~p~n", [LexErr, Line])
+                    ),
+                    check_expect(ErrOut, Sections);
+                {error, _} ->
+                    fail
             catch
                 _:_ -> fail
             end,

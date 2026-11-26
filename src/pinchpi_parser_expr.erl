@@ -52,9 +52,14 @@ parse_arg_list_tail(Tokens, Acc) ->
     {lists:reverse(Acc), Tokens}.
 
 -spec parse_arg([token()]) -> {ast(), [token()]}.
+parse_arg([{'?', L} | Rest]) ->
+    {pinchpi_struct:ast(literal, #{value => <<"?">>, kind => raw, line => L}), Rest};
 parse_arg([{t_ellipsis, L} | Rest]) ->
     {Expr, Rest1} = parse_expr(Rest),
     {pinchpi_struct:ast(arg, #{value => Expr, unpack => true, line => L}), Rest1};
+parse_arg([{t_string, L, Name}, {':', _}, {'?', _} | Rest]) ->
+    Val = pinchpi_struct:ast(literal, #{value => <<"?">>, kind => raw, line => L}),
+    {pinchpi_struct:ast(arg, #{name => Name, value => Val, line => L}), Rest};
 parse_arg([{t_string, L, Name}, {':', _} | Rest]) ->
     {Expr, Rest1} = parse_expr(Rest),
     {pinchpi_struct:ast(arg, #{name => Name, value => Expr, line => L}), Rest1};
@@ -253,6 +258,11 @@ parse_infix(LHS, [{t_instanceof, L} | Rest], MinBP) when 1650 > MinBP ->
         op => instanceof, left => LHS, right => Cls, line => L
     }),
     parse_infix(LHS1, Rest1, MinBP);
+parse_infix(LHS, [{'|', L}, {'>', _} | Rest], MinBP) when 1150 > MinBP ->
+    {RHS, Rest1} = parse_expr(Rest, 1151),
+    Arg = pinchpi_struct:ast(arg, #{value => LHS, line => L}),
+    LHS1 = pinchpi_struct:ast(call, #{name => RHS, args => [Arg], line => L}),
+    parse_infix(LHS1, Rest1, MinBP);
 parse_infix(LHS, [{Tok, L} | Rest] = Tokens, MinBP) ->
     case infix_bp(Tok) of
         {LBP, RBP, Kind, Op} when LBP >= MinBP ->
@@ -361,8 +371,13 @@ parse_instanceof_rhs(Tokens) ->
     parse_expr(Tokens, 1700).
 
 -spec parse_yield(pos_integer(), [token()]) -> {ast(), [token()]}.
-parse_yield(L, [{Tok, _} | _] = Tokens) when Tok =:= ';'; Tok =:= ')'; Tok =:= ']' ->
+parse_yield(L, [{Tok, _} | _] = Tokens) when
+    Tok =:= ';' orelse Tok =:= ')' orelse Tok =:= ']'
+->
     {pinchpi_struct:ast(unary_op, #{op => yield, expr => undefined, line => L}), Tokens};
+parse_yield(L, [{t_string, _, <<"from">>} | Rest]) ->
+    {Expr, Rest1} = parse_expr(Rest, 25),
+    {pinchpi_struct:ast(unary_op, #{op => yield, expr => Expr, line => L}), Rest1};
 parse_yield(L, Tokens) ->
     {Expr1, Rest} = parse_expr(Tokens, 25),
     case Rest of
@@ -446,7 +461,14 @@ parse_use_tail(Tokens, Acc) ->
     {lists:reverse(Acc), Tokens}.
 
 -spec parse_new(pos_integer(), [token()]) -> {ast(), [token()]}.
-parse_new(L, [{t_class, CL} | Rest]) ->
+parse_new(L, [{t_attribute, _} | _] = Tokens) ->
+    {Attrs, Rest} = pinchpi_parser_rd:parse_attr_list(Tokens),
+    parse_new_with_attrs(L, Attrs, Rest);
+parse_new(L, Tokens) ->
+    parse_new_with_attrs(L, [], Tokens).
+
+-spec parse_new_with_attrs(pos_integer(), [ast()], [token()]) -> {ast(), [token()]}.
+parse_new_with_attrs(L, Attrs, [{t_class, CL} | Rest]) ->
     {Args, Rest1} = opt_call_args(Rest),
     {Ext, Rest2} = pinchpi_parser_rd:parse_extends_opt(Rest1),
     {Impl, Rest3} = pinchpi_parser_rd:parse_implements_opt(Rest2),
@@ -457,15 +479,15 @@ parse_new(L, [{t_class, CL} | Rest]) ->
         extends => Ext,
         implements => Impl,
         members => Members,
-        attributes => [],
+        attributes => Attrs,
         line => CL
     }),
     {pinchpi_struct:ast(new_expr, #{class => ClsDef, args => Args, line => L}), Rest6};
-parse_new(L, [{t_variable, _, _} | _] = Tokens) ->
+parse_new_with_attrs(L, _Attrs, [{t_variable, _, _} | _] = Tokens) ->
     {ClsExpr, Rest} = parse_expr(Tokens, 1900),
     {Args, Rest1} = opt_call_args(Rest),
     {pinchpi_struct:ast(new_expr, #{class => ClsExpr, args => Args, line => L}), Rest1};
-parse_new(L, Tokens) ->
+parse_new_with_attrs(L, _Attrs, Tokens) ->
     {Name, Rest} = pinchpi_parser_rd:parse_name(Tokens),
     {Args, Rest1} = opt_call_args(Rest),
     {pinchpi_struct:ast(new_expr, #{class => Name, args => Args, line => L}), Rest1}.
@@ -571,9 +593,14 @@ parse_encapsed(EndTok, [{t_curly_open, _} | Rest], Acc) ->
 parse_encapsed(_EndTok, Tokens, _Acc) ->
     pinchpi_parser_rd:syntax_error(Tokens).
 
--spec parse_member_name([token()]) -> {binary(), [token()]}.
+-spec parse_member_name([token()]) -> {binary() | ast(), [token()]}.
 parse_member_name([{t_string, _, V} | Rest]) ->
     {V, Rest};
+parse_member_name([{t_variable, L, Name} | Rest]) ->
+    {pinchpi_struct:ast(variable, #{name => Name, line => L}), Rest};
+parse_member_name([{'{', _} | Rest]) ->
+    {Expr, Rest1} = parse_expr(Rest),
+    {Expr, expect('}', Rest1)};
 parse_member_name([{Kw, _} | Rest]) ->
     case keyword_name(Kw) of
         {ok, Bin} -> {Bin, Rest};

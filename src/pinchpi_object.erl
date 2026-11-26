@@ -15,7 +15,8 @@
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
-new_instance(ClassName, ArgNodes, Ctx) ->
+new_instance(RawClassName, ArgNodes, Ctx) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{
             '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
@@ -124,7 +125,7 @@ call_method(_, MethodName, _ArgNodes, _Nullsafe, Ctx) ->
     throw_obj_error(<<"Call to a member function ", MethodName/binary, "() on null">>, Ctx).
 
 -spec clone_instance(term(), pinchpi_context:ctx()) ->
-    {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+    {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
 clone_instance(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Props},
     Ctx
@@ -136,7 +137,11 @@ clone_instance(
         properties => Ref,
         id => maps:get(id, Ref)
     }),
-    {Obj, Ctx}.
+    {Obj, Ctx};
+clone_instance(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C, Ctx) ->
+    {C, Ctx};
+clone_instance(_, Ctx) ->
+    throw_obj_error(<<"__clone method called on non-object">>, Ctx).
 
 -spec call_static(
     binary() | pinchpi_struct:struct_map(),
@@ -166,6 +171,35 @@ call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) 
             case erlang:get(pinchpi_current_fiber) of
                 undefined -> {undefined, Ctx};
                 FiberObj -> {FiberObj, Ctx}
+            end;
+        {<<"closure">>, <<"fromcallable">>} ->
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+            case first_arg_val(EvalArgs) of
+                #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C ->
+                    {C, Ctx1};
+                Cb ->
+                    P = pinchpi_struct:ast(param, #{name => <<"__a">>, variadic => true}),
+                    Call = pinchpi_struct:ast(call, #{
+                        name => pinchpi_struct:ast(literal, #{
+                            value => <<"call_user_func_array">>, kind => const
+                        }),
+                        args => [
+                            pinchpi_struct:ast(arg, #{
+                                value => pinchpi_struct:ast(variable, #{name => <<"__cb">>})
+                            }),
+                            pinchpi_struct:ast(arg, #{
+                                value => pinchpi_struct:ast(variable, #{name => <<"__a">>})
+                            })
+                        ]
+                    }),
+                    {
+                        pinchpi_struct:runtime(closure, #{
+                            params => [P],
+                            env => #{<<"__cb">> => Cb},
+                            body => Call
+                        }),
+                        Ctx1
+                    }
             end;
         {<<"weakreference">>, <<"create">>} ->
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),

@@ -5,7 +5,7 @@
 -spec call(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 call(Name, Args, Ctx) when is_binary(Name) ->
-    Lower = string:lowercase(Name),
+    Lower = string:trim(string:lowercase(Name), leading, [$\\]),
     dispatch_chain(Lower, Args, Ctx).
 
 -spec dispatch_chain(binary(), [term()], pinchpi_context:ctx()) ->
@@ -251,8 +251,123 @@ dispatch_ctx(<<"json_decode">>, [Bin, Assoc], Ctx) ->
     {ok, pinchpi_lib_json:decode(Bin, to_bool(Assoc), Ctx), Ctx};
 dispatch_ctx(<<"json_validate">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:validate(Bin), Ctx};
+dispatch_ctx(Name, Args, Ctx) when Name =:= <<"exit">> orelse Name =:= <<"die">> ->
+    Ctx1 =
+        case Args of
+            [Msg | _] when is_binary(Msg) -> pinchpi_context:write_output(Ctx, Msg);
+            _ -> Ctx
+        end,
+    {ok, undefined, Ctx1};
+dispatch_ctx(Name, [], Ctx) when Name =:= <<"get_called_class">> orelse Name =:= <<"get_class">> ->
+    Res =
+        case pinchpi_context:get_current_class(Ctx) of
+            undefined -> false;
+            Cls -> Cls
+        end,
+    {ok, Res, Ctx};
+dispatch_ctx(
+    <<"get_object_vars">>,
+    [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}],
+    Ctx
+) ->
+    Arr =
+        case pinchpi_context:read_heap(Ctx, Ref) of
+            {ok, Map} when is_map(Map) ->
+                maps:fold(
+                    fun
+                        (<<"__", _/binary>>, _, Acc) -> Acc;
+                        (K, V, Acc) -> pinchpi_array:put(Acc, K, V)
+                    end,
+                    pinchpi_array:new(),
+                    Map
+                );
+            _ ->
+                pinchpi_array:new()
+        end,
+    {ok, Arr, Ctx};
+dispatch_ctx(<<"get_class_vars">>, [ClsName], Ctx) when is_binary(ClsName) ->
+    Arr =
+        case pinchpi_context:get_class(Ctx, ClsName) of
+            {ok, #{members := Members}} ->
+                lists:foldl(
+                    fun
+                        (#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N}, Acc) ->
+                            pinchpi_array:put(Acc, N, undefined);
+                        (_, Acc) ->
+                            Acc
+                    end,
+                    pinchpi_array:new(),
+                    Members
+                );
+            _ ->
+                pinchpi_array:new()
+        end,
+    {ok, Arr, Ctx};
+dispatch_ctx(<<"get_class_methods">>, [ClsOrObj], Ctx) ->
+    ClsName =
+        case ClsOrObj of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
+            B when is_binary(B) -> B;
+            _ -> <<>>
+        end,
+    Arr =
+        case pinchpi_context:get_class(Ctx, ClsName) of
+            {ok, #{members := Members}} ->
+                lists:foldl(
+                    fun
+                        (#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := N}, Acc) ->
+                            pinchpi_array:append(Acc, N);
+                        (_, Acc) ->
+                            Acc
+                    end,
+                    pinchpi_array:new(),
+                    Members
+                );
+            _ ->
+                pinchpi_array:new()
+        end,
+    {ok, Arr, Ctx};
+dispatch_ctx(<<"property_exists">>, [ClsOrObj, Prop], Ctx) when is_binary(Prop) ->
+    Found =
+        case ClsOrObj of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C, properties := Ref} ->
+                case pinchpi_context:read_heap(Ctx, Ref) of
+                    {ok, Map} when is_map(Map) andalso is_map_key(Prop, Map) -> true;
+                    _ -> has_class_prop(C, Prop, Ctx)
+                end;
+            B when is_binary(B) ->
+                has_class_prop(B, Prop, Ctx);
+            _ ->
+                false
+        end,
+    {ok, Found, Ctx};
+dispatch_ctx(<<"constant">>, [Name], Ctx) when is_binary(Name) ->
+    case binary:split(Name, <<"::">>) of
+        [Cls, Const] ->
+            {Val, Ctx1} = pinchpi_object:static_access(Cls, Const, Ctx),
+            {ok, Val, Ctx1};
+        [_] ->
+            case pinchpi_context:get_const(Ctx, Name) of
+                {ok, Val} -> {ok, Val, Ctx};
+                error -> {ok, undefined, Ctx}
+            end
+    end;
 dispatch_ctx(_, _, _) ->
     error.
+
+has_class_prop(ClsName, Prop, Ctx) ->
+    case pinchpi_context:get_class(Ctx, ClsName) of
+        {ok, #{members := Members}} ->
+            lists:any(
+                fun
+                    (#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N}) -> N =:= Prop;
+                    (_) -> false
+                end,
+                Members
+            );
+        _ ->
+            false
+    end.
 
 -spec has_builtin(binary()) -> boolean().
 has_builtin(Name) when is_binary(Name) ->
@@ -540,7 +655,11 @@ register_builtins(Ctx) ->
     Ctx1b = pinchpi_context:register_class(Ctx1a6, <<"Fiber">>, FiberClass),
     Ctx1c = pinchpi_context:register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
     Ctx1d = pinchpi_context:register_class(Ctx1c, <<"WeakMap">>, WeakMapClass),
-    Ctx2 = pinchpi_context:register_class(Ctx1d, <<"Throwable">>, Throwable),
+    ArrIterClass = pinchpi_struct:ast(class_def, #{name => <<"ArrayIterator">>}),
+    ArrObjClass = pinchpi_struct:ast(class_def, #{name => <<"ArrayObject">>}),
+    Ctx1e = pinchpi_context:register_class(Ctx1d, <<"ArrayIterator">>, ArrIterClass),
+    Ctx1f = pinchpi_context:register_class(Ctx1e, <<"ArrayObject">>, ArrObjClass),
+    Ctx2 = pinchpi_context:register_class(Ctx1f, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"Error">>, undefined, [<<"Throwable">>]},

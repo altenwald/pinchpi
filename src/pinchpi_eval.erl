@@ -217,7 +217,15 @@ eval_node(
                     {undefined, Ctx3}
             end;
         false ->
-            {eval_index_get(Arr, Key), Ctx2}
+            case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Object') of
+                true ->
+                    Arg = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
+                    }),
+                    pinchpi_object:call_method(Arr, <<"offsetGet">>, [Arg], false, Ctx2);
+                false ->
+                    {eval_index_get(Arr, Key), Ctx2}
+            end
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Ctx) ->
     {undefined, pinchpi_context:register_func(Ctx, Name, FnDef)};
@@ -273,7 +281,8 @@ eval_node(
     Ctx
 ) ->
     {Obj, Ctx1} = eval_node(Target, Ctx),
-    pinchpi_object:get_prop(Obj, Prop, NS, Ctx1);
+    {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
+    pinchpi_object:get_prop(Obj, PropName, NS, Ctx2);
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
@@ -303,7 +312,8 @@ eval_node(
     Ctx
 ) ->
     {Obj, Ctx1} = eval_node(Target, Ctx),
-    pinchpi_object:call_method(Obj, Method, Args, NS, Ctx1);
+    {MethodName, Ctx2} = resolve_member_name(Method, Ctx1),
+    pinchpi_object:call_method(Obj, MethodName, Args, NS, Ctx2);
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
 ) when is_map(Member) ->
@@ -509,6 +519,15 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, 
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := Op, expr := Expr}, Ctx) ->
     eval_unary(Op, Expr, Ctx).
+
+resolve_member_name(Name, Ctx) when is_binary(Name) ->
+    {Name, Ctx};
+resolve_member_name(Expr, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    {to_php_string(Val), Ctx1}.
+
+eval_opt_idx(undefined, Ctx) -> {undefined, Ctx};
+eval_opt_idx(Expr, Ctx) -> eval_node(Expr, Ctx).
 
 %% Loops & try/catch
 
@@ -733,28 +752,44 @@ assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}, Val, Ctx
 ) ->
     {Obj, Ctx1} = eval_node(Target, Ctx),
-    pinchpi_object:set_prop(Obj, Prop, Val, Ctx1);
+    {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
+    pinchpi_object:set_prop(Obj, PropName, Val, Ctx2);
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr},
     Val,
     Ctx
 ) ->
     {CurTarget, Ctx1} = eval_or_empty_array(Target, Ctx),
-    Arr0 =
-        case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
-            true -> CurTarget;
-            false -> pinchpi_array:new()
-        end,
-    {Arr1, Ctx2} =
-        case IdxExpr of
-            undefined ->
-                {pinchpi_array:append(Arr0, Val), Ctx1};
-            _ ->
-                {Key, CtxK} = eval_node(IdxExpr, Ctx1),
-                {pinchpi_array:put(Arr0, Key, Val), CtxK}
-        end,
-    {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
-    {Val, Ctx3};
+    case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Object') of
+        true ->
+            {Key, CtxK} = eval_opt_idx(IdxExpr, Ctx1),
+            KeyArg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
+            }),
+            ValArg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{value => Val, kind => raw})
+            }),
+            {_, Ctx2} = pinchpi_object:call_method(
+                CurTarget, <<"offsetSet">>, [KeyArg, ValArg], false, CtxK
+            ),
+            {Val, Ctx2};
+        false ->
+            Arr0 =
+                case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
+                    true -> CurTarget;
+                    false -> pinchpi_array:new()
+                end,
+            {Arr1, Ctx2} =
+                case IdxExpr of
+                    undefined ->
+                        {pinchpi_array:append(Arr0, Val), Ctx1};
+                    _ ->
+                        {Key, CtxK} = eval_node(IdxExpr, Ctx1),
+                        {pinchpi_array:put(Arr0, Key, Val), CtxK}
+                end,
+            {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
+            {Val, Ctx3}
+    end;
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items},
     Val,

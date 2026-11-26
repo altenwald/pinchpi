@@ -118,8 +118,8 @@ parse_stmt_list(Tokens, Acc) ->
 
 -spec parse_stmt([pinchpi_lexer:token()]) ->
     {pinchpi_struct:struct_map() | [pinchpi_struct:struct_map()], [pinchpi_lexer:token()]}.
-parse_stmt([{';', _} | Rest]) ->
-    {[], Rest};
+parse_stmt([{';', Line} | Rest]) ->
+    {ast(block, #{stmts => [], line => Line}), Rest};
 parse_stmt([{'{', _} | _] = Tokens) ->
     parse_block(Tokens);
 parse_stmt([{t_echo, Line} | Rest]) ->

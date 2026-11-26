@@ -16,9 +16,13 @@ dispatch(<<"is_string">>, [V]) ->
 dispatch(<<"is_array">>, [V]) ->
     {ok, pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Array')};
 dispatch(<<"is_object">>, [V]) ->
-    {ok, pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Object')};
+    {ok,
+        pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Object') orelse
+            pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Closure')};
 dispatch(<<"get_class">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}]) ->
     {ok, Cls};
+dispatch(<<"get_class">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}]) ->
+    {ok, <<"Closure">>};
 dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
 dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binary(Subject) ->
@@ -35,6 +39,12 @@ dispatch(<<"restore_error_handler">>, _) ->
     {ok, true};
 dispatch(<<"gc_collect_cycles">>, _) ->
     {ok, 0};
+dispatch(<<"gc_enable">>, _) ->
+    {ok, undefined};
+dispatch(<<"gc_disable">>, _) ->
+    {ok, undefined};
+dispatch(<<"gc_enabled">>, _) ->
+    {ok, true};
 dispatch(<<"spl_autoload_register">>, _) ->
     {ok, true};
 dispatch(<<"register_shutdown_function">>, _) ->
