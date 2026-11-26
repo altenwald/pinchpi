@@ -116,13 +116,7 @@ call(Name, ArgNodes, Ctx) when is_binary(Name) ->
                 {ok, Sig} ->
                     {Sig, Ctx1};
                 error ->
-                    PrevStack = get_call_stack(),
-                    erlang:put(pinchpi_call_stack, [{Name, DefLine} | PrevStack]),
-                    try
-                        invoke_body(Params, #{}, Body, EvalArgs, Ctx1)
-                    after
-                        erlang:put(pinchpi_call_stack, PrevStack)
-                    end
+                    call_user_func_def(Name, DefLine, Params, Body, EvalArgs, Ctx1)
             end;
         _ ->
             {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
@@ -209,15 +203,14 @@ do_invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
         [_] ->
             case pinchpi_context:get_func(Ctx, Name) of
                 {ok, #{
-                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body
+                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                    params := Params,
+                    body := Body,
+                    line := DefLine
                 }} ->
-                    invoke_body(Params, #{}, Body, EvalArgs, Ctx);
+                    call_user_func_def(Name, DefLine, Params, Body, EvalArgs, Ctx);
                 error ->
-                    {PosArgs, _Named} = split_args(EvalArgs),
-                    case pinchpi_lib:call(Name, PosArgs, Ctx) of
-                        {ok, Res, Ctx1} -> {Res, Ctx1};
-                        error -> erlang:error({undefined_function, Name})
-                    end
+                    call_builtin(Name, EvalArgs, Ctx)
             end
     end;
 do_invoke_callable(_Other, _EvalArgs, Ctx) ->
@@ -500,6 +493,30 @@ throw_func_error(Cls, Msg, Ctx) ->
     }),
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
     {{throw, ErrObj}, Ctx1}.
+
+call_user_func_def(Name, DefLine, Params, Body, EvalArgs, Ctx) ->
+    with_call_stack(Name, DefLine, fun() ->
+        invoke_body(Params, #{}, Body, EvalArgs, Ctx)
+    end).
+
+call_builtin(Name, EvalArgs, Ctx) ->
+    {PosArgs, _Named} = split_args(EvalArgs),
+    with_call_stack(Name, 1, fun() ->
+        case pinchpi_lib:call(Name, PosArgs, Ctx) of
+            {ok, Res, Ctx1} -> {Res, Ctx1};
+            error -> erlang:error({undefined_function, Name})
+        end
+    end).
+
+-spec with_call_stack(binary(), integer(), fun(() -> T)) -> T.
+with_call_stack(Name, Line, Fun) ->
+    PrevStack = get_call_stack(),
+    erlang:put(pinchpi_call_stack, [{Name, Line} | PrevStack]),
+    try
+        Fun()
+    after
+        erlang:put(pinchpi_call_stack, PrevStack)
+    end.
 
 get_call_stack() ->
     case erlang:get(pinchpi_call_stack) of

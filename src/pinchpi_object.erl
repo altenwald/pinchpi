@@ -27,22 +27,14 @@ new_instance(RawClassName, ArgNodes, Ctx) ->
         {ok,
             #{
                 '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
-                name := CanonName,
-                members := Members
+                name := CanonName
             } = ClassDef} ->
-            ParentProps =
-                case maps:get(extends, ClassDef, undefined) of
-                    Parent when is_binary(Parent) ->
-                        case pinchpi_context:get_class(Ctx, Parent) of
-                            {ok, #{members := PM}} ->
-                                element(1, init_prop_defaults(PM, #{}, Ctx));
-                            _ ->
-                                #{}
-                        end;
-                    _ ->
-                        #{}
+            {InitProps0, Ctx0} = init_hierarchy_props(ClassDef, Ctx),
+            InitProps =
+                case is_subclass_or_impl(CanonName, <<"Throwable">>, Ctx0) of
+                    true -> InitProps0#{<<"__trace">> => build_trace()};
+                    false -> InitProps0
                 end,
-            {InitProps, Ctx0} = init_prop_defaults(Members, ParentProps, Ctx),
             Ref = pinchpi_context:alloc_heap(Ctx0, InitProps),
             Obj = pinchpi_struct:runtime(object, #{
                 class => CanonName,
@@ -71,7 +63,7 @@ get_prop(
             run_prop_hook(ClassName, Obj, Params, Body, [], Ctx);
         error ->
             PropMap = read_props(Props, Ctx),
-            case maps:find(Prop, PropMap) of
+            case find_prop_value(Prop, PropMap, Ctx) of
                 {ok, Val} ->
                     {Val, Ctx};
                 error ->
@@ -952,14 +944,15 @@ invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
 set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
-    case not maps:is_key(Prop, PropMap) andalso find_method(ClassName, <<"__set">>, Ctx) of
+    Key = resolve_write_prop_key(Prop, PropMap, Ctx),
+    case not maps:is_key(Key, PropMap) andalso find_method(ClassName, <<"__set">>, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
             {_, Ctx1} = run_prop_hook(
                 ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
             ),
             {Val, Ctx1};
         _ ->
-            ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Prop => Val}),
+            ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Key => Val}),
             {Val, Ctx}
     end.
 
@@ -1485,19 +1478,93 @@ read_props(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
 read_props(M, _Ctx) when is_map(M) ->
     M.
 
--spec init_prop_defaults([pinchpi_struct:struct_map()], map(), pinchpi_context:ctx()) ->
+-spec init_hierarchy_props(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {map(), pinchpi_context:ctx()}.
-init_prop_defaults([], Acc, Ctx) ->
+init_hierarchy_props(#{name := CanonName, members := Members} = ClassDef, Ctx) ->
+    {ParentProps, Ctx0} =
+        case maps:get(extends, ClassDef, undefined) of
+            Parent when is_binary(Parent) ->
+                case pinchpi_context:get_class(Ctx, Parent) of
+                    {ok, ParentDef} -> init_hierarchy_props(ParentDef, Ctx);
+                    error -> {#{}, Ctx}
+                end;
+            _ ->
+                {#{}, Ctx}
+        end,
+    init_prop_defaults(Members, CanonName, ParentProps, Ctx0).
+
+-spec init_prop_defaults(
+    [pinchpi_struct:struct_map()], binary(), map(), pinchpi_context:ctx()
+) -> {map(), pinchpi_context:ctx()}.
+init_prop_defaults([], _OwnerCls, Acc, Ctx) ->
     {Acc, Ctx};
 init_prop_defaults(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := Name, default := Def} | Rest],
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.PropDef',
+            name := Name,
+            default := Def,
+            visibility := Vis
+        }
+        | Rest
+    ],
+    OwnerCls,
     Acc,
     Ctx
 ) ->
     {Val, Ctx1} = eval_opt_expr(Def, Ctx),
-    init_prop_defaults(Rest, Acc#{Name => Val}, Ctx1);
-init_prop_defaults([_ | Rest], Acc, Ctx) ->
-    init_prop_defaults(Rest, Acc, Ctx).
+    Key =
+        case Vis of
+            private -> priv_prop_key(OwnerCls, Name);
+            _ -> Name
+        end,
+    init_prop_defaults(Rest, OwnerCls, Acc#{Key => Val}, Ctx1);
+init_prop_defaults([_ | Rest], OwnerCls, Acc, Ctx) ->
+    init_prop_defaults(Rest, OwnerCls, Acc, Ctx).
+
+-spec priv_prop_key(binary(), binary()) -> binary().
+priv_prop_key(OwnerCls, Name) ->
+    <<"__priv:", OwnerCls/binary, ":", Name/binary>>.
+
+-spec find_prop_value(binary(), map(), pinchpi_context:ctx()) -> {ok, term()} | error.
+find_prop_value(Prop, PropMap, Ctx) ->
+    case pinchpi_context:get_current_class(Ctx) of
+        CurCls when is_binary(CurCls) ->
+            case maps:find(priv_prop_key(CurCls, Prop), PropMap) of
+                {ok, _} = Hit -> Hit;
+                error -> maps:find(Prop, PropMap)
+            end;
+        undefined ->
+            maps:find(Prop, PropMap)
+    end.
+
+-spec resolve_write_prop_key(binary(), map(), pinchpi_context:ctx()) -> binary().
+resolve_write_prop_key(Prop, PropMap, Ctx) ->
+    case pinchpi_context:get_current_class(Ctx) of
+        CurCls when is_binary(CurCls) ->
+            PrivKey = priv_prop_key(CurCls, Prop),
+            case maps:is_key(PrivKey, PropMap) of
+                true -> PrivKey;
+                false -> Prop
+            end;
+        undefined ->
+            Prop
+    end.
+
+-spec build_trace() -> pinchpi_struct:struct_map().
+build_trace() ->
+    Stack =
+        case erlang:get(pinchpi_call_stack) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    Frames = [
+        pinchpi_array:from_map(#{
+            <<"function">> => Fn, <<"line">> => Line, <<"file">> => <<"/eval">>
+        })
+     || {Fn, Line} <- Stack
+    ],
+    lists:foldl(fun(F, Acc) -> pinchpi_array:append(Acc, F) end, pinchpi_array:new(), Frames).
 
 -spec eval_opt_expr(pinchpi_struct:struct_map() | undefined, pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

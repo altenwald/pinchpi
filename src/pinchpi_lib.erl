@@ -49,6 +49,9 @@ try_stateless([Fun | Rest], Name, Args) ->
         error -> try_stateless(Rest, Name, Args)
     end.
 
+list_to_php_array(Items) ->
+    lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Items).
+
 -spec dispatch_ctx(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
@@ -199,9 +202,7 @@ dispatch_ctx(<<"func_get_arg">>, [Idx], Ctx) when is_integer(Idx) ->
         end,
     {ok, Val, Ctx};
 dispatch_ctx(<<"func_get_args">>, [], Ctx) ->
-    Args = get_frame_args(Ctx),
-    Arr = lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Args),
-    {ok, Arr, Ctx};
+    {ok, list_to_php_array(get_frame_args(Ctx)), Ctx};
 dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
@@ -236,7 +237,7 @@ dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
         })
      || {Fn, Line} <- Stack
     ],
-    {ok, pinchpi_array:from_list(Frames), Ctx};
+    {ok, list_to_php_array(Frames), Ctx};
 dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
     {ok, undefined, Ctx};
 dispatch_ctx(<<"getenv">>, [], Ctx) ->
@@ -659,7 +660,7 @@ register_builtins(Ctx) ->
             "function getCode(): int { return $this->code; } "
             "function getFile(): string { return '/eval'; } "
             "function getLine(): int { return 1; } "
-            "function getTrace(): array { return []; } "
+            "function getTrace(): array { return $this->__trace ?? []; } "
             "function getTraceAsString(): string { return ''; } "
             "function getPrevious(): ?Throwable { return $this->previous; } "
             "function __toString(): string { return get_class($this) . ': ' . $this->message; }"

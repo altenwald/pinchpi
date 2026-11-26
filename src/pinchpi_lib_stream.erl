@@ -45,11 +45,13 @@ dispatch(<<"fopen">>, [Path, Mode | _], Ctx) when is_binary(Path), is_binary(Mod
             case pinchpi_context:resolve_include(Ctx, include, Path) of
                 {ok, NormPath, FsMod, FsOpts, Ctx1} ->
                     case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
-                        {ok, Bin} -> open_mem_stream(Bin, Mode, Ctx1);
-                        {error, _} -> {ok, false, Ctx1}
+                        {ok, Bin} ->
+                            open_mem_stream(Bin, Mode, Ctx1);
+                        {error, _} ->
+                            fopen_fail(Path, Ctx1)
                     end;
                 _ ->
-                    {ok, false, Ctx}
+                    fopen_fail(Path, Ctx)
             end
     end;
 dispatch(<<"fclose">>, [Res], Ctx) ->
@@ -254,6 +256,13 @@ read_stdin_req(Req, EofVal, Ctx) ->
     case pinchpi_context:io_op({read_stdin, Req}, Ctx) of
         {eof, Ctx1} -> {ok, EofVal, Ctx1};
         {Val, Ctx1} -> {ok, Val, Ctx1}
+    end.
+
+fopen_fail(Path, Ctx) ->
+    Msg = <<"fopen(", Path/binary, "): Failed to open stream: No such file or directory">>,
+    case pinchpi_eval:emit_php_error_or_throw(2, Msg, 1, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {ok, Sig, Ctx1};
+        {ok, Ctx1} -> {ok, false, Ctx1}
     end.
 
 -spec open_mem_stream(binary(), binary(), pinchpi_context:ctx()) ->

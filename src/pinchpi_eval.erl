@@ -7,7 +7,8 @@
     eval_expr/2,
     to_php_bool/1,
     to_php_string/1,
-    emit_php_error/4
+    emit_php_error/4,
+    emit_php_error_or_throw/4
 ]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
@@ -1513,6 +1514,12 @@ eval_quiet(Node, Ctx) ->
 -spec emit_php_error(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
 emit_php_error(Level, Msg, Line, Ctx) ->
+    {_Status, Ctx1} = emit_php_error_or_throw(Level, Msg, Line, Ctx),
+    Ctx1.
+
+-spec emit_php_error_or_throw(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
+    {ok | {throw, term()}, pinchpi_context:ctx()}.
+emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
     Handled =
         case pinchpi_lib:handler_op(get, error) of
             {ok, Handler} ->
@@ -1524,15 +1531,17 @@ emit_php_error(Level, Msg, Line, Ctx) ->
                 ],
                 case pinchpi_func:invoke_callable(Handler, Args, Ctx) of
                     {false, Ctx1} -> {false, Ctx1};
-                    {{throw, _}, Ctx1} -> {true, Ctx1};
+                    {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
                     {_, Ctx1} -> {true, Ctx1}
                 end;
             error ->
                 {false, Ctx}
         end,
     case Handled of
+        {{throw, _} = ThrowSig, Ctx2} ->
+            {ThrowSig, Ctx2};
         {true, Ctx2} ->
-            Ctx2;
+            {ok, Ctx2};
         {false, Ctx2} ->
             CurMask =
                 case erlang:get(pinchpi_error_reporting) of
@@ -1546,9 +1555,9 @@ emit_php_error(Level, Msg, Line, Ctx) ->
                     Formatted =
                         <<"\n", Prefix/binary, ": ", Msg/binary, " in /eval on line ",
                             LineBin/binary, "\n">>,
-                    pinchpi_context:write_output(Ctx2, Formatted);
+                    {ok, pinchpi_context:write_output(Ctx2, Formatted)};
                 false ->
-                    Ctx2
+                    {ok, Ctx2}
             end
     end.
 
