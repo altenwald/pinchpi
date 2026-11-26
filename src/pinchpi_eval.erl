@@ -566,7 +566,7 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) 
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) when
     is_integer(Val) andalso Val > 9223372036854775807
 ->
-    {erlang:float(Val), Ctx};
+    {int_to_php_float(Val), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
     {Val, Ctx};
 eval_node(
@@ -2169,9 +2169,17 @@ wrap_int64(N) ->
 normalize_php_num(N) when
     is_integer(N) andalso (N > 9223372036854775807 orelse N < -9223372036854775808)
 ->
-    erlang:float(N);
+    int_to_php_float(N);
 normalize_php_num(N) ->
     N.
+
+int_to_php_float(N) ->
+    try
+        erlang:float(N)
+    catch
+        error:badarg when N < 0 -> -1.7976931348623157e308;
+        error:badarg -> 1.7976931348623157e308
+    end.
 
 -spec flush_ob_stack(pinchpi_context:ctx()) -> pinchpi_context:ctx().
 flush_ob_stack(Ctx) ->

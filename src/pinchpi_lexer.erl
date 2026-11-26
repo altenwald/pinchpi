@@ -245,13 +245,21 @@ scan_double_start(Bin, StartLine, Lex) ->
             Lex1 = emit({'"', StartLine}, Lex),
             scan(Bin, push_mode(double_quote, Lex1));
         unterminated ->
-            {error, {unterminated_string, StartLine}}
+            {error, {unterminated_string, StartLine}};
+        {lex_err, Err} ->
+            {error, Err}
     end.
 
 -spec try_plain_double(binary(), binary(), pos_integer()) ->
-    {plain, binary(), pos_integer(), binary()} | interpolated | unterminated.
+    {plain, binary(), pos_integer(), binary()}
+    | interpolated
+    | unterminated
+    | {lex_err, term()}.
 try_plain_double(<<"\"", Rest/binary>>, Acc, Line) ->
-    {plain, pinchpi_lexer_tokens:unescape_double(Acc), Line, Rest};
+    case pinchpi_lexer_tokens:unescape_double_checked(Acc) of
+        {ok, Unescaped} -> {plain, Unescaped, Line, Rest};
+        {error, Msg} -> {lex_err, {syntax_error, Line, Msg}}
+    end;
 try_plain_double(<<"\\", C, Rest/binary>>, Acc, Line) ->
     try_plain_double(Rest, <<Acc/binary, $\\, C>>, bump_nl(C, Line));
 try_plain_double(<<"{$", _/binary>>, _Acc, _Line) ->

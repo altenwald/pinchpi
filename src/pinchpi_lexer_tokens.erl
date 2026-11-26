@@ -8,6 +8,7 @@
     is_ws/1,
     count_newlines/1,
     unescape_double/1,
+    unescape_double_checked/1,
     parse_number/1
 ]).
 
@@ -133,9 +134,16 @@ count_newlines(<<>>, N) ->
 
 -spec unescape_double(binary()) -> binary().
 unescape_double(Bin) ->
+    case unescape_double_checked(Bin) of
+        {ok, Res} -> Res;
+        {error, _} -> Bin
+    end.
+
+-spec unescape_double_checked(binary()) -> {ok, binary()} | {error, binary()}.
+unescape_double_checked(Bin) ->
     unescape_double(Bin, <<>>).
 
--spec unescape_double(binary(), binary()) -> binary().
+-spec unescape_double(binary(), binary()) -> {ok, binary()} | {error, binary()}.
 unescape_double(<<$\\, $n, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $\n>>);
 unescape_double(<<$\\, $r, Rest/binary>>, Acc) ->
@@ -154,6 +162,11 @@ unescape_double(<<$\\, $", Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $">>);
 unescape_double(<<$\\, $$, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $$>>);
+unescape_double(<<$\\, $u, ${, Rest/binary>>, Acc) ->
+    case parse_unicode_escape(Rest) of
+        {ok, Utf8, Rem} -> unescape_double(Rem, <<Acc/binary, Utf8/binary>>);
+        {error, _} = Err -> Err
+    end;
 unescape_double(<<$\\, $x, H1, H2, Rest/binary>>, Acc) ->
     case is_hex(H1) andalso is_hex(H2) of
         true ->
@@ -179,7 +192,44 @@ unescape_double(<<$\\, D1, Rest/binary>>, Acc) when D1 >= $0 andalso D1 =< $7 ->
 unescape_double(<<C, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, C>>);
 unescape_double(<<>>, Acc) ->
-    Acc.
+    {ok, Acc}.
+
+parse_unicode_escape(Bin) ->
+    case binary:split(Bin, <<"}">>) of
+        [<<>>, _] ->
+            {error, <<"Invalid UTF-8 codepoint escape sequence">>};
+        [Hex, Rem] ->
+            case is_all_hex(Hex) of
+                true ->
+                    CP = binary_to_integer(Hex, 16),
+                    encode_php_utf8(CP, Rem);
+                false ->
+                    {error, <<"Invalid UTF-8 codepoint escape sequence">>}
+            end;
+        [_] ->
+            {error, <<"Invalid UTF-8 codepoint escape sequence">>}
+    end.
+
+is_all_hex(<<>>) -> true;
+is_all_hex(<<C, Rest/binary>>) -> is_hex(C) andalso is_all_hex(Rest).
+
+encode_php_utf8(CP, _Rem) when CP > 16#10FFFF ->
+    {error, <<"Invalid UTF-8 codepoint escape sequence: Codepoint too large">>};
+encode_php_utf8(CP, Rem) when CP =< 16#7F ->
+    {ok, <<CP>>, Rem};
+encode_php_utf8(CP, Rem) when CP =< 16#7FF ->
+    {ok, <<(16#C0 bor (CP bsr 6)), (16#80 bor (CP band 16#3F))>>, Rem};
+encode_php_utf8(CP, Rem) when CP =< 16#FFFF ->
+    B1 = 16#E0 bor (CP bsr 12),
+    B2 = 16#80 bor ((CP bsr 6) band 16#3F),
+    B3 = 16#80 bor (CP band 16#3F),
+    {ok, <<B1, B2, B3>>, Rem};
+encode_php_utf8(CP, Rem) ->
+    B1 = 16#F0 bor (CP bsr 18),
+    B2 = 16#80 bor ((CP bsr 12) band 16#3F),
+    B3 = 16#80 bor ((CP bsr 6) band 16#3F),
+    B4 = 16#80 bor (CP band 16#3F),
+    {ok, <<B1, B2, B3, B4>>, Rem}.
 
 unescape_double_x1(H1, Rest, Acc) ->
     case is_hex(H1) of
@@ -238,8 +288,16 @@ parse_dec_or_float(IntPart, <<E, _/binary>> = Rem1) when E =:= $e; E =:= $E ->
     {Exp, Rem2} = take_exponent(Rem1),
     NumStr = <<IntPart/binary, ".0", Exp/binary>>,
     {{t_dnumber, safe_binary_to_float(NumStr)}, Rem2};
+parse_dec_or_float(<<"0", Rest/binary>> = IntPart, Rem1) when byte_size(Rest) > 0 ->
+    case is_all_octal(Rest) of
+        true -> {{t_lnumber, binary_to_integer(Rest, 8)}, Rem1};
+        false -> {{t_lnumber, binary_to_integer(IntPart)}, Rem1}
+    end;
 parse_dec_or_float(IntPart, Rem1) ->
     {{t_lnumber, binary_to_integer(IntPart)}, Rem1}.
+
+is_all_octal(<<>>) -> true;
+is_all_octal(<<C, R/binary>>) -> is_oct(C) andalso is_all_octal(R).
 
 -spec take_exponent(binary()) -> {binary(), binary()}.
 take_exponent(<<E, Sign, D, Rest/binary>>) when
