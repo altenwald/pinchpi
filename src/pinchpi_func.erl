@@ -255,6 +255,8 @@ unwrap_arrow_or_block(_Expr, Res) ->
 
 -spec eval_args([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {[{binary() | undefined, term()}], pinchpi_context:ctx()}.
+eval_args(first_class_callable, Ctx) ->
+    {[], Ctx};
 eval_args(ArgNodes, Ctx) ->
     eval_arg_list(ArgNodes, [], Ctx).
 
@@ -339,6 +341,11 @@ eval_single_arg(
     case pinchpi_eval:eval_expr(Expr, Ctx) of
         {{throw, _} = Sig, Ctx1} -> {[{undefined, Sig}], Ctx1};
         {Val, Ctx1} -> {[{Name, Val} | Acc], Ctx1}
+    end;
+eval_single_arg(Expr, Acc, Ctx) when is_map(Expr) ->
+    case pinchpi_eval:eval_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {[{undefined, Sig}], Ctx1};
+        {Val, Ctx1} -> {[{undefined, Val} | Acc], Ctx1}
     end.
 
 -spec bind_params(

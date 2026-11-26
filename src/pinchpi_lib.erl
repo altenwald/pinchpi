@@ -341,6 +341,18 @@ dispatch_ctx(<<"property_exists">>, [ClsOrObj, Prop], Ctx) when is_binary(Prop) 
                 false
         end,
     {ok, Found, Ctx};
+dispatch_ctx(<<"extract">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr], Ctx) ->
+    {Count, Ctx1} = lists:foldl(
+        fun
+            ({K, V}, {Cnt, AccCtx}) when is_binary(K) andalso K =/= <<>> ->
+                {Cnt + 1, pinchpi_context:set_var(AccCtx, K, V)};
+            (_, Acc) ->
+                Acc
+        end,
+        {0, Ctx},
+        pinchpi_array:to_list(Arr)
+    ),
+    {ok, Count, Ctx1};
 dispatch_ctx(<<"constant">>, [Name], Ctx) when is_binary(Name) ->
     case binary:split(Name, <<"::">>) of
         [Cls, Const] ->

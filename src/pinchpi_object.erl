@@ -202,9 +202,23 @@ clone_instance(_, Ctx) ->
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
+call_static(RawClassRef, MethodName, first_class_callable, Ctx) when is_binary(RawClassRef) ->
+    ClassName = resolve_class_ref(RawClassRef, Ctx),
+    P = pinchpi_struct:ast(param, #{name => <<"__a">>, variadic => true}),
+    Call = pinchpi_struct:ast(static_call, #{
+        class => ClassName,
+        method => MethodName,
+        args => [
+            pinchpi_struct:ast(arg, #{
+                unpack => true,
+                value => pinchpi_struct:ast(variable, #{name => <<"__a">>})
+            })
+        ]
+    }),
+    {pinchpi_struct:runtime(closure, #{params => [P], env => #{}, body => Call}), Ctx};
 call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) ->
     ClassName = resolve_class_ref(RawClassRef, Ctx),
-    case {string:lowercase(string:trim(ClassName, leading, [$\\])), MethodName} of
+    case {string:lowercase(string:trim(ClassName, leading, [$\\])), string:lowercase(MethodName)} of
         {<<"fiber">>, <<"suspend">>} ->
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
             Val = first_arg_val(EvalArgs),
@@ -220,7 +234,7 @@ call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) 
                         {undefined, Ctx1}
                     end
             end;
-        {<<"fiber">>, <<"getCurrent">>} ->
+        {<<"fiber">>, <<"getcurrent">>} ->
             case erlang:get(pinchpi_current_fiber) of
                 undefined -> {undefined, Ctx};
                 FiberObj -> {FiberObj, Ctx}

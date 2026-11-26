@@ -10,6 +10,8 @@
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"strlen">>, [S]) when is_binary(S) ->
     {ok, byte_size(S)};
+dispatch(<<"strlen">>, [V]) when is_number(V) orelse is_boolean(V) orelse V =:= undefined ->
+    {ok, byte_size(to_bin(V))};
 dispatch(<<"strtolower">>, [S]) when is_binary(S) ->
     {ok, string:lowercase(S)};
 dispatch(<<"strtoupper">>, [S]) when is_binary(S) ->
