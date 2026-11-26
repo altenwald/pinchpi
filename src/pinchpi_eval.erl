@@ -956,18 +956,21 @@ eval_foreach(
     Body,
     Ctx
 ) ->
-    case pinchpi_object:instance_of(Obj, <<"IteratorAggregate">>, Ctx) of
+    IsAgg = pinchpi_object:instance_of(Obj, <<"IteratorAggregate">>, Ctx),
+    IsIter = pinchpi_object:instance_of(Obj, <<"Iterator">>, Ctx),
+    case (IsAgg orelse IsIter) andalso RefTarget =/= undefined of
         true ->
+            throw_php_error(
+                <<"Error">>, <<"An iterator cannot be used with foreach by reference">>, Ctx
+            );
+        false when IsAgg ->
             eval_foreach_agg(Obj, Cls, KeyNode, ValNode, RefTarget, Body, Ctx);
+        false when IsIter ->
+            call_obj_noargs_then(Obj, <<"rewind">>, Ctx, fun(Ctx1) ->
+                eval_foreach_iter(Obj, KeyNode, ValNode, RefTarget, Body, Ctx1)
+            end);
         false ->
-            case pinchpi_object:instance_of(Obj, <<"Iterator">>, Ctx) of
-                true ->
-                    call_obj_noargs_then(Obj, <<"rewind">>, Ctx, fun(Ctx1) ->
-                        eval_foreach_iter(Obj, KeyNode, ValNode, RefTarget, Body, Ctx1)
-                    end);
-                false ->
-                    eval_foreach_obj_props(Cls, Props, KeyNode, ValNode, RefTarget, Body, Ctx)
-            end
+            eval_foreach_obj_props(Cls, Props, KeyNode, ValNode, RefTarget, Body, Ctx)
     end;
 eval_foreach(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, KeyNode, ValNode, RefTarget, Body, Ctx
@@ -1063,7 +1066,7 @@ eval_foreach_obj_props(Cls, Props, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     VisMap = pinchpi_lib_misc:class_prop_vis(Cls, Ctx),
     Pairs = lists:filtermap(
         fun({K, V}) -> visible_obj_pair(K, V, Cls, CurCls, VisMap, Ctx) end,
-        lists:sort(maps:to_list(PropMap))
+        pinchpi_lib_misc:sort_by_prop_order(Cls, maps:to_list(PropMap), Ctx)
     ),
     eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx).
 

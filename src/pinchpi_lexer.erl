@@ -364,11 +364,26 @@ scan_interp_body(_Kind, <<"{$", Rest/binary>>, Line, Lex) ->
     scan(<<"$", Rest/binary>>, push_mode({interpolation, 0}, Lex1));
 scan_interp_body(Kind, <<"$", C, Rest/binary>>, Line, Lex) ->
     case try_scan_var(C, Rest, Line, Lex) of
-        {ok, Rem, Lex1} -> scan(Rem, Lex1);
-        error -> scan_interp_seg(Kind, Rest, <<$$, C>>, Line, Lex)
+        {ok, Rem, Lex1} ->
+            {Rem1, Lex2} = maybe_scan_interp_prop(Rem, Line, Lex1),
+            scan(Rem1, Lex2);
+        error ->
+            scan_interp_seg(Kind, Rest, <<$$, C>>, Line, Lex)
     end;
 scan_interp_body(Kind, Bin, Line, Lex) ->
     scan_interp_seg(Kind, Bin, <<>>, Line, Lex).
+
+maybe_scan_interp_prop(<<"->", NextC, Rest/binary>>, Line, Lex) ->
+    case pinchpi_lexer_tokens:is_ident_start(NextC) of
+        true ->
+            {Prop, Rem} = take_ident(<<NextC, Rest/binary>>),
+            Lex1 = emit({t_object_operator, Line}, Lex),
+            {Rem, emit({t_string, Line, Prop}, Lex1)};
+        false ->
+            {<<"->", NextC, Rest/binary>>, Lex}
+    end;
+maybe_scan_interp_prop(Rem, _Line, Lex) ->
+    {Rem, Lex}.
 
 -spec scan_interp_seg(double_quote | heredoc, binary(), binary(), pos_integer(), lex()) ->
     {ok, [token()]} | {error, lex_error()}.

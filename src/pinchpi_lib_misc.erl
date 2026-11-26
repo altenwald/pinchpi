@@ -8,7 +8,8 @@
     php_var_export/1,
     format_php_float/1,
     format_php_float_full/1,
-    class_prop_vis/2
+    class_prop_vis/2,
+    sort_by_prop_order/3
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
@@ -205,7 +206,7 @@ format_dump(
     VisMap = class_prop_vis(Cls, Ctx),
     Entries0 = lists:filtermap(
         fun({K, V}) -> format_dump_prop(K, V, VisMap, Cls) end,
-        lists:sort(maps:to_list(RawProps))
+        sort_by_prop_order(Cls, maps:to_list(RawProps), Ctx)
     ),
     Header = [
         <<"object(">>,
@@ -253,6 +254,46 @@ format_entries(Header, Pairs, Indent, Ctx) ->
      || {K, V} <- Pairs
     ],
     [Pad, Header, Body, Pad, <<"}\n">>].
+
+sort_by_prop_order(Cls, Pairs, Ctx) ->
+    Order = class_prop_order(Cls, Ctx),
+    OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
+    lists:sort(
+        fun({K1, _}, {K2, _}) ->
+            P1 = maps:get(base_prop_name(K1), OrderMap, 999999),
+            P2 = maps:get(base_prop_name(K2), OrderMap, 999999),
+            case P1 =:= P2 of
+                true -> K1 =< K2;
+                false -> P1 < P2
+            end
+        end,
+        Pairs
+    ).
+
+base_prop_name(<<"__priv:", Rest/binary>>) ->
+    case binary:split(Rest, <<":">>) of
+        [_, Name] -> Name;
+        _ -> Rest
+    end;
+base_prop_name(K) ->
+    K.
+
+class_prop_order(Cls, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Members} = Def} ->
+            ParentOrder =
+                case maps:get(extends, Def, undefined) of
+                    P when is_binary(P) -> class_prop_order(P, Ctx);
+                    _ -> []
+                end,
+            Own = [
+                N
+             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} <- Members
+            ],
+            ParentOrder ++ Own;
+        error ->
+            []
+    end.
 
 class_prop_vis(Cls, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
