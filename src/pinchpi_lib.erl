@@ -229,7 +229,7 @@ dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
 dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
     {ok, undefined, Ctx};
 dispatch_ctx(<<"getenv">>, [], Ctx) ->
-    Env = pinchpi_context:get_env(Ctx),
+    Env = pinchpi_context:io_op(get_env, Ctx),
     Arr = maps:fold(
         fun(K, V, Acc) -> pinchpi_array:put(Acc, K, V) end,
         pinchpi_array:new(),
@@ -238,7 +238,7 @@ dispatch_ctx(<<"getenv">>, [], Ctx) ->
     {ok, Arr, Ctx};
 dispatch_ctx(<<"getenv">>, [Name], Ctx) when is_binary(Name) ->
     Res =
-        case maps:find(Name, pinchpi_context:get_env(Ctx)) of
+        case maps:find(Name, pinchpi_context:io_op(get_env, Ctx)) of
             {ok, Val} -> Val;
             error -> false
         end,

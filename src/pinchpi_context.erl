@@ -7,6 +7,7 @@
     get_var/2,
     find_var/2,
     set_var/3,
+    ensure_var_ref/2,
     unset_var/2,
     isset_var/2,
     bind_ref/3,
@@ -29,7 +30,6 @@
     write_output/2,
     get_output/1,
     io_op/2,
-    get_env/1,
     resolve_include/3
 ]).
 
@@ -122,6 +122,8 @@ find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames}, Name) ->
     end.
 
 -spec set_var(ctx(), binary(), term()) -> ctx().
+set_var(#ctx{frames = [Frame | Rest]} = Ctx, Name, {pinchpi_bind_ref, Ref}) ->
+    Ctx#ctx{frames = [Frame#{Name => Ref} | Rest]};
 set_var(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name, Value) ->
     case maps:find(Name, Frame) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
@@ -130,6 +132,11 @@ set_var(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name, Value) ->
         _ ->
             Ctx#ctx{frames = [Frame#{Name => Value} | Rest]}
     end.
+
+-spec ensure_var_ref(ctx(), binary()) -> {pinchpi_struct:struct_map(), ctx()}.
+ensure_var_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name) ->
+    {Ref, Frame1} = pinchpi_mem:ensure_ref(Heap, Frame, Name),
+    {Ref, Ctx#ctx{frames = [Frame1 | Rest]}}.
 
 -spec unset_var(ctx(), binary()) -> ctx().
 unset_var(#ctx{frames = [Frame | Rest]} = Ctx, Name) ->
@@ -236,7 +243,9 @@ write_output(#ctx{io_mod = IoMod, io_state = IoState} = Ctx, Bin) when is_binary
 get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     pinchpi_io:get_stdout(IoMod, IoState).
 
--spec io_op({set_stdout | write_stderr, binary()} | {read_stdin, term()} | get_stderr, ctx()) ->
+-spec io_op(
+    {set_stdout | write_stderr, binary()} | {read_stdin, term()} | get_stderr | get_env, ctx()
+) ->
     term().
 io_op({set_stdout, Bin}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) when is_binary(Bin) ->
     Ctx#ctx{io_state = pinchpi_io:set_stdout(IoMod, Bin, IoState)};
@@ -246,10 +255,8 @@ io_op({read_stdin, Req}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) ->
     {ok, Res, NewState} = pinchpi_io:read_stdin(IoMod, Req, IoState),
     {Res, Ctx#ctx{io_state = NewState}};
 io_op(get_stderr, #ctx{io_mod = IoMod, io_state = IoState}) ->
-    pinchpi_io:get_stderr(IoMod, IoState).
-
--spec get_env(ctx()) -> #{binary() => binary()}.
-get_env(#ctx{env = Env}) ->
+    pinchpi_io:get_stderr(IoMod, IoState);
+io_op(get_env, #ctx{env = Env}) ->
     Env.
 
 -spec resolve_include(ctx(), atom(), binary()) ->

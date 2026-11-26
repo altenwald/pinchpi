@@ -30,7 +30,19 @@ new_instance(RawClassName, ArgNodes, Ctx) ->
                 name := CanonName,
                 members := Members
             } = ClassDef} ->
-            {InitProps, Ctx0} = init_prop_defaults(Members, #{}, Ctx),
+            ParentProps =
+                case maps:get(extends, ClassDef, undefined) of
+                    Parent when is_binary(Parent) ->
+                        case pinchpi_context:get_class(Ctx, Parent) of
+                            {ok, #{members := PM}} ->
+                                element(1, init_prop_defaults(PM, #{}, Ctx));
+                            _ ->
+                                #{}
+                        end;
+                    _ ->
+                        #{}
+                end,
+            {InitProps, Ctx0} = init_prop_defaults(Members, ParentProps, Ctx),
             Ref = pinchpi_context:alloc_heap(Ctx0, InitProps),
             Obj = pinchpi_struct:runtime(object, #{
                 class => CanonName,
@@ -643,15 +655,20 @@ invoke_refl_prop(_, _, _, Ctx) ->
 -spec find_prop_def(binary(), binary(), pinchpi_context:ctx()) -> map().
 find_prop_def(Cls, PropName, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
-        {ok, #{members := Members}} ->
+        {ok, #{members := Members} = Def} ->
             Found = [
                 M
              || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Members,
                 N =:= PropName
             ],
             case Found of
-                [H | _] -> H;
-                [] -> #{}
+                [H | _] ->
+                    H;
+                [] ->
+                    case maps:get(extends, Def, undefined) of
+                        Parent when is_binary(Parent) -> find_prop_def(Parent, PropName, Ctx);
+                        _ -> #{}
+                    end
             end;
         error ->
             #{}

@@ -103,8 +103,17 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
             {Res, maybe_update_var(FirstArg, NewArr, Ctx1)}
     end;
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
-    {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
-    invoke_callable(Name, EvalArgs, Ctx1);
+    case pinchpi_context:get_func(Ctx, Name) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+            {EvalArgs, Ctx1} = eval_args_for_params(Params, ArgNodes, Ctx),
+            case first_throw(EvalArgs) of
+                {ok, Sig} -> {Sig, Ctx1};
+                error -> invoke_body(Params, #{}, Body, EvalArgs, Ctx1)
+            end;
+        _ ->
+            {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
+            invoke_callable(Name, EvalArgs, Ctx1)
+    end;
 call(CalleeNode, ArgNodes, Ctx) ->
     case pinchpi_eval:eval_expr(CalleeNode, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
@@ -170,7 +179,7 @@ do_invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Eval
         [Cls, Method] when is_binary(Cls) andalso is_binary(Method) ->
             pinchpi_object:call_static(Cls, Method, ArgNodes, Ctx);
         _ ->
-            erlang:error({undefined_function, <<"Array">>})
+            throw_func_error(<<"Error">>, <<"Value is not callable">>, Ctx)
     end;
 do_invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
@@ -233,6 +242,39 @@ unwrap_arrow_or_block(_Expr, Res) ->
     {[{binary() | undefined, term()}], pinchpi_context:ctx()}.
 eval_args(ArgNodes, Ctx) ->
     eval_arg_list(ArgNodes, [], Ctx).
+
+eval_args_for_params(Params, ArgNodes, Ctx) ->
+    eval_args_by_params(Params, ArgNodes, [], Ctx).
+
+eval_args_by_params(_, [], Acc, Ctx) ->
+    {lists:reverse(Acc), Ctx};
+eval_args_by_params(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.Param', by_ref := true} | PRest],
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.Arg',
+            name := AName,
+            value := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VName}
+        }
+        | ARest
+    ],
+    Acc,
+    Ctx
+) ->
+    {Ref, Ctx1} = pinchpi_context:ensure_var_ref(Ctx, VName),
+    eval_args_by_params(PRest, ARest, [{AName, {pinchpi_by_ref, Ref}} | Acc], Ctx1);
+eval_args_by_params(Params, [Arg | ARest], Acc, Ctx) ->
+    PRest =
+        case Params of
+            [_ | T] -> T;
+            [] -> []
+        end,
+    case eval_single_arg(Arg, Acc, Ctx) of
+        {[{undefined, {throw, _}} = Sig], Ctx1} ->
+            {[Sig], Ctx1};
+        {Acc1, Ctx1} ->
+            eval_args_by_params(PRest, ARest, Acc1, Ctx1)
+    end.
 
 -spec eval_arg_list(
     [pinchpi_struct:struct_map()],
@@ -368,6 +410,8 @@ bind_positional_or_default(Name, _Type, undefined, _Rest, [], _Named, Ctx) ->
     #{binary() => term()},
     pinchpi_context:ctx()
 ) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
+bind_typed_param(Name, _Type, {pinchpi_by_ref, Ref}, Rest, Pos, Named, Ctx) ->
+    bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, {pinchpi_bind_ref, Ref}));
 bind_typed_param(Name, undefined, Val, Rest, Pos, Named, Ctx) ->
     bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, Val));
 bind_typed_param(Name, Type, Val, Rest, Pos, Named, Ctx) when is_binary(Type) ->
