@@ -338,24 +338,40 @@ invoke_in_class(<<"WeakMap">>, MethodName, Env, ArgNodes, Ctx) when
 ->
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     invoke_weakmap(MethodName, maps:get(<<"this">>, Env, undefined), EvalArgs, Ctx1);
+invoke_in_class(<<"ArrayIterator">>, MethodName, Env, ArgNodes, Ctx) ->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    pinchpi_spl:invoke_array_iter(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ArrayObject">>, MethodName, Env, ArgNodes, Ctx) ->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    pinchpi_spl:invoke_array_obj(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
 invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
-    case find_method(ClassName, MethodName, Ctx) of
-        {ok, #{
-            '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
-            params := Params,
-            body := Body,
-            visibility := Vis
-        }} ->
+    case find_method_owner(ClassName, MethodName, Ctx) of
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                params := Params,
+                body := Body,
+                visibility := Vis
+            },
+            OwnerClass} ->
             PrevClass = pinchpi_context:get_current_class(Ctx),
-            case check_visibility(Vis, ClassName, PrevClass, Ctx) of
+            case check_visibility(Vis, OwnerClass, PrevClass, Ctx) of
                 ok ->
                     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-                    Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
-                    {Res, Ctx3} = pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2),
+                    PrevCalled = erlang:put(pinchpi_called_class, ClassName),
+                    Ctx2 = pinchpi_context:set_current_class(Ctx1, OwnerClass),
+                    {Res, Ctx3} =
+                        try
+                            pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2)
+                        after
+                            erlang:put(pinchpi_called_class, PrevCalled)
+                        end,
                     {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
                 {error, VisStr} ->
                     Msg =
-                        <<"Call to ", VisStr/binary, " method ", ClassName/binary, "::",
+                        <<"Call to ", VisStr/binary, " method ", OwnerClass/binary, "::",
                             MethodName/binary, "()">>,
                     throw_obj_error(Msg, Ctx)
             end;
@@ -1125,16 +1141,22 @@ resolve_plist([#{name := Name, default := Def} | Rest], Pos, Named, Acc, Ctx) ->
 -spec find_method(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.
 find_method(ClassName, MethodName, Ctx) ->
+    case find_method_owner(ClassName, MethodName, Ctx) of
+        {ok, FnDef, _Owner} -> {ok, FnDef};
+        error -> error
+    end.
+
+find_method_owner(ClassName, MethodName, Ctx) ->
     Target = string:lowercase(MethodName),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{
             '__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := Members, extends := Parent
         }} ->
             case find_in_members(Members, Target, Ctx) of
-                {ok, _} = Hit ->
-                    Hit;
+                {ok, FnDef} ->
+                    {ok, FnDef, ClassName};
                 error when Parent =/= undefined ->
-                    find_method(Parent, MethodName, Ctx);
+                    find_method_owner(Parent, MethodName, Ctx);
                 error ->
                     error
             end;
@@ -1456,7 +1478,10 @@ resolve_class_ref(Name, Ctx) ->
         <<"self">> ->
             cur_class_or(Name, Ctx);
         <<"static">> ->
-            cur_class_or(Name, Ctx);
+            case erlang:get(pinchpi_called_class) of
+                Called when is_binary(Called) -> Called;
+                _ -> cur_class_or(Name, Ctx)
+            end;
         <<"parent">> ->
             parent_of_current(Name, Ctx);
         _ ->

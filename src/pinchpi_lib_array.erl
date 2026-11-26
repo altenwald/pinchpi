@@ -4,6 +4,19 @@
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
+dispatch(
+    <<"count">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj], Ctx
+) ->
+    case Cls =:= <<"ArrayIterator">> orelse Cls =:= <<"ArrayObject">> of
+        true ->
+            {ok, length(pinchpi_spl:to_pairs(Obj, Ctx)), Ctx};
+        false ->
+            case pinchpi_object:call_method(Obj, <<"count">>, [], false, Ctx) of
+                {{throw, _}, Ctx1} -> {ok, 1, Ctx1};
+                {Res, Ctx1} when is_integer(Res) -> {ok, Res, Ctx1};
+                {_, Ctx1} -> {ok, 1, Ctx1}
+            end
+    end;
 dispatch(<<"count">>, [Arr], Ctx) ->
     {ok, pinchpi_array:size(Arr), Ctx};
 dispatch(<<"range">>, [Start, End], Ctx) ->

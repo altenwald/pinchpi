@@ -27,6 +27,14 @@ dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
 dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binary(Subject) ->
     {ok, preg_match(Pattern, Subject)};
+dispatch(<<"preg_replace">>, [Pattern, Replacement, Subject]) when
+    is_binary(Pattern), is_binary(Replacement), is_binary(Subject)
+->
+    {Regex, Opts} = parse_pcre(Pattern),
+    {ok,
+        iolist_to_binary(
+            re:replace(Subject, Regex, Replacement, [global, {return, binary} | Opts])
+        )};
 dispatch(<<"error_reporting">>, _) ->
     {ok, 32767};
 dispatch(<<"ini_set">>, _) ->

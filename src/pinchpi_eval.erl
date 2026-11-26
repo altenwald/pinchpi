@@ -38,6 +38,7 @@ run_validated(AST, Opts) ->
         [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
         erlang:erase(pinchpi_ob_stack),
         erlang:erase(pinchpi_strict_types),
+        erlang:erase(pinchpi_called_class),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -286,19 +287,12 @@ eval_node(
                     " contains 1 abstract method and must therefore be declared abstract">>,
             {{fatal, Msg, Line}, Ctx};
         false ->
-            case Ext of
-                Parent when is_binary(Parent) ->
-                    case pinchpi_context:get_class(Ctx, Parent) of
-                        {ok, #{is_final := true}} ->
-                            Msg =
-                                <<"Class ", Name/binary, " cannot extend final class ",
-                                    Parent/binary>>,
-                            throw_php_error(<<"Error">>, Msg, Ctx);
-                        _ ->
-                            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
-                    end;
-                _ ->
-                    {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+            case expand_traits(Name, Members, Ctx) of
+                {{throw, _} = Sig, CtxErr} ->
+                    {Sig, CtxErr};
+                {ExpandedMembers, Ctx1} ->
+                    ClassDef1 = ClassDef#{members := ExpandedMembers},
+                    register_checked_class(Name, Ext, ClassDef1, Ctx1)
             end
     end;
 eval_node(
@@ -637,6 +631,48 @@ resolve_member_name(Expr, Ctx) ->
 eval_opt_idx(undefined, Ctx) -> {undefined, Ctx};
 eval_opt_idx(Expr, Ctx) -> eval_node(Expr, Ctx).
 
+expand_traits(ClassName, Members, Ctx) ->
+    expand_traits(ClassName, Members, [], Ctx).
+
+expand_traits(_ClassName, [], Acc, Ctx) ->
+    {lists:reverse(Acc), Ctx};
+expand_traits(
+    ClassName,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.TraitUse', traits := Traits} | Rest],
+    Acc,
+    Ctx
+) ->
+    case collect_trait_members(ClassName, Traits, [], Ctx) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, CtxErr};
+        {TMembers, Ctx1} ->
+            expand_traits(ClassName, Rest, lists:reverse(TMembers) ++ Acc, Ctx1)
+    end;
+expand_traits(ClassName, [M | Rest], Acc, Ctx) ->
+    expand_traits(ClassName, Rest, [M | Acc], Ctx).
+
+collect_trait_members(_ClassName, [], Acc, Ctx) ->
+    {lists:reverse(Acc), Ctx};
+collect_trait_members(ClassName, [T | Rest], Acc, Ctx) ->
+    case pinchpi_context:get_class(Ctx, T) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.TraitDef', members := TMembers}} ->
+            collect_trait_members(ClassName, Rest, lists:reverse(TMembers) ++ Acc, Ctx);
+        _ ->
+            Msg = <<"Class ", ClassName/binary, " cannot use ", T/binary, " - it is not a trait">>,
+            throw_php_error(<<"Error">>, Msg, Ctx)
+    end.
+
+register_checked_class(Name, Parent, ClassDef, Ctx) when is_binary(Parent) ->
+    case pinchpi_context:get_class(Ctx, Parent) of
+        {ok, #{is_final := true}} ->
+            Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
+            throw_php_error(<<"Error">>, Msg, Ctx);
+        _ ->
+            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+    end;
+register_checked_class(Name, _Ext, ClassDef, Ctx) ->
+    {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}.
+
 unset_array_access(Target, Idx, Ctx) ->
     {Container, Ctx1} = eval_quiet(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
@@ -823,6 +859,16 @@ eval_foreach(
 ) ->
     {_, Ctx1} = pinchpi_generator:call_method(Gen, <<"rewind">>, [], Ctx),
     eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx1);
+eval_foreach(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj,
+    KeyNode,
+    ValNode,
+    RefTarget,
+    Body,
+    Ctx
+) when Cls =:= <<"ArrayIterator">> orelse Cls =:= <<"ArrayObject">> ->
+    Pairs = pinchpi_spl:to_pairs(Obj, Ctx),
+    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx);
 eval_foreach(Arr, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     Pairs = pinchpi_array:to_list(Arr),
     eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx).
@@ -1148,11 +1194,19 @@ eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =
         case Op of
-            '!' -> not to_php_bool(Val);
-            '-' -> -to_php_num(Val);
-            '+' -> to_php_num(Val);
-            '~' -> bnot to_php_int(Val);
-            '@' -> Val
+            '!' ->
+                not to_php_bool(Val);
+            '-' ->
+                -to_php_num(Val);
+            '+' ->
+                to_php_num(Val);
+            '~' ->
+                case is_binary(Val) of
+                    true -> <<<<(bnot B)>> || <<B>> <= Val>>;
+                    false -> bnot to_php_int(Val)
+                end;
+            '@' ->
+                Val
         end,
     {Res, Ctx1}.
 
@@ -1236,16 +1290,38 @@ eval_binop('or', L, R) ->
     to_php_bool(L) orelse to_php_bool(R);
 eval_binop('xor', L, R) ->
     to_php_bool(L) xor to_php_bool(R);
+eval_binop('&', L, R) when is_binary(L) andalso is_binary(R) ->
+    str_bitop(bit_and, L, R, <<>>);
 eval_binop('&', L, R) ->
     to_php_int(L) band to_php_int(R);
+eval_binop('|', L, R) when is_binary(L) andalso is_binary(R) ->
+    str_bitop_or(L, R, <<>>);
 eval_binop('|', L, R) ->
     to_php_int(L) bor to_php_int(R);
+eval_binop('^', L, R) when is_binary(L) andalso is_binary(R) ->
+    str_bitop(bit_xor, L, R, <<>>);
 eval_binop('^', L, R) ->
     to_php_int(L) bxor to_php_int(R);
 eval_binop('<<', L, R) ->
     to_php_int(L) bsl to_php_int(R);
 eval_binop('>>', L, R) ->
     to_php_int(L) bsr to_php_int(R).
+
+str_bitop(bit_and, <<A, RA/binary>>, <<B, RB/binary>>, Acc) ->
+    str_bitop(bit_and, RA, RB, <<Acc/binary, (A band B)>>);
+str_bitop(bit_xor, <<A, RA/binary>>, <<B, RB/binary>>, Acc) ->
+    str_bitop(bit_xor, RA, RB, <<Acc/binary, (A bxor B)>>);
+str_bitop(_, _, _, Acc) ->
+    Acc.
+
+str_bitop_or(<<A, RA/binary>>, <<B, RB/binary>>, Acc) ->
+    str_bitop_or(RA, RB, <<Acc/binary, (A bor B)>>);
+str_bitop_or(<<A, RA/binary>>, <<>>, Acc) ->
+    str_bitop_or(RA, <<>>, <<Acc/binary, A>>);
+str_bitop_or(<<>>, <<B, RB/binary>>, Acc) ->
+    str_bitop_or(<<>>, RB, <<Acc/binary, B>>);
+str_bitop_or(<<>>, <<>>, Acc) ->
+    Acc.
 
 -spec loose_eq(term(), term()) -> boolean().
 loose_eq(L, R) when is_number(L) andalso is_binary(R) -> L == to_php_num(R);
