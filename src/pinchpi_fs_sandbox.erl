@@ -12,16 +12,26 @@
 
 -spec is_regular(binary(), map()) -> boolean().
 is_regular(Path, Opts) ->
-    case allowed_path(Path, Opts) of
-        {ok, Norm} -> filelib:is_regular(Norm);
-        error -> false
+    case find_mem_file(Path, Opts) of
+        {ok, _} ->
+            true;
+        error ->
+            case allowed_path(Path, Opts) of
+                {ok, Norm} -> filelib:is_regular(Norm);
+                error -> false
+            end
     end.
 
 -spec read_file(binary(), map()) -> {ok, binary()} | {error, term()}.
 read_file(Path, Opts) ->
-    case allowed_path(Path, Opts) of
-        {ok, Norm} -> file:read_file(Norm);
-        error -> {error, eacces}
+    case find_mem_file(Path, Opts) of
+        {ok, Bin} ->
+            {ok, Bin};
+        error ->
+            case allowed_path(Path, Opts) of
+                {ok, Norm} -> file:read_file(Norm);
+                error -> {error, eacces}
+            end
     end.
 
 -spec is_dir(binary(), map()) -> boolean().
@@ -63,6 +73,12 @@ normalize_abs_path(Path) ->
     end.
 
 %% Internal helpers
+
+-spec find_mem_file(binary(), map()) -> {ok, binary()} | error.
+find_mem_file(<<"/", _/binary>> = RawPath, #{files := Files}) when is_map(Files) ->
+    maps:find(normalize_abs_path(RawPath), Files);
+find_mem_file(_, _) ->
+    error.
 
 -spec allowed_path(binary(), map()) -> {ok, binary()} | error.
 allowed_path(<<"/", _/binary>> = RawPath, Opts) ->
