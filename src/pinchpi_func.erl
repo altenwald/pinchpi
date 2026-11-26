@@ -355,7 +355,7 @@ eval_single_arg(Expr, Acc, Ctx) when is_map(Expr) ->
 ) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
 bind_params(Params, EvalArgs, Ctx) ->
     {Positional, Named} = split_args(EvalArgs),
-    bind_param_list(Params, Positional, Named, Ctx).
+    bind_param_list(Params, 1, Positional, Named, Ctx).
 
 -spec split_args([{binary() | undefined, term()}]) -> {[term()], #{binary() => term()}}.
 split_args(EvalArgs) ->
@@ -370,20 +370,22 @@ split_args(EvalArgs) ->
 
 -spec bind_param_list(
     [pinchpi_struct:struct_map()],
+    pos_integer(),
     [term()],
     #{binary() => term()},
     pinchpi_context:ctx()
 ) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
-bind_param_list([], _Pos, _Named, Ctx) ->
+bind_param_list([], _Idx, _Pos, _Named, Ctx) ->
     {ok, Ctx};
 bind_param_list(
     [#{'__struct__' := 'Elixir.PinchPi.AST.Param', name := Name, variadic := true} | Rest],
+    Idx,
     Pos,
     Named,
     Ctx
 ) ->
     Arr = lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Pos),
-    bind_param_list(Rest, [], Named, pinchpi_context:set_var(Ctx, Name, Arr));
+    bind_param_list(Rest, Idx + 1, [], Named, pinchpi_context:set_var(Ctx, Name, Arr));
 bind_param_list(
     [
         #{
@@ -394,19 +396,21 @@ bind_param_list(
         }
         | Rest
     ],
+    Idx,
     Pos,
     Named,
     Ctx
 ) ->
     case maps:find(Name, Named) of
         {ok, Val} ->
-            bind_typed_param(Name, Type, Val, Rest, Pos, Named, Ctx);
+            bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx);
         error ->
-            bind_positional_or_default(Name, Type, Default, Rest, Pos, Named, Ctx)
+            bind_positional_or_default(Name, Idx, Type, Default, Rest, Pos, Named, Ctx)
     end.
 
 -spec bind_positional_or_default(
     binary(),
+    pos_integer(),
     binary() | undefined,
     pinchpi_struct:struct_map() | undefined,
     [pinchpi_struct:struct_map()],
@@ -414,17 +418,20 @@ bind_param_list(
     #{binary() => term()},
     pinchpi_context:ctx()
 ) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
-bind_positional_or_default(Name, Type, _Default, Rest, [Val | PosRest], Named, Ctx) ->
-    bind_typed_param(Name, Type, Val, Rest, PosRest, Named, Ctx);
-bind_positional_or_default(Name, Type, Default, Rest, [], Named, Ctx) when Default =/= undefined ->
+bind_positional_or_default(Name, Idx, Type, _Default, Rest, [Val | PosRest], Named, Ctx) ->
+    bind_typed_param(Name, Idx, Type, Val, Rest, PosRest, Named, Ctx);
+bind_positional_or_default(Name, Idx, Type, Default, Rest, [], Named, Ctx) when
+    Default =/= undefined
+->
     {Val, Ctx1} = pinchpi_eval:eval_expr(Default, Ctx),
-    bind_typed_param(Name, Type, Val, Rest, [], Named, Ctx1);
-bind_positional_or_default(Name, _Type, undefined, _Rest, [], _Named, Ctx) ->
+    bind_typed_param(Name, Idx, Type, Val, Rest, [], Named, Ctx1);
+bind_positional_or_default(Name, _Idx, _Type, undefined, _Rest, [], _Named, Ctx) ->
     Msg = <<"Too few arguments to function, missing $", Name/binary>>,
     throw_func_error(<<"ArgumentCountError">>, Msg, Ctx).
 
 -spec bind_typed_param(
     binary(),
+    pos_integer(),
     binary() | undefined,
     term(),
     [pinchpi_struct:struct_map()],
@@ -432,18 +439,38 @@ bind_positional_or_default(Name, _Type, undefined, _Rest, [], _Named, Ctx) ->
     #{binary() => term()},
     pinchpi_context:ctx()
 ) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
-bind_typed_param(Name, _Type, {pinchpi_by_ref, Ref}, Rest, Pos, Named, Ctx) ->
-    bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, {pinchpi_bind_ref, Ref}));
-bind_typed_param(Name, undefined, Val, Rest, Pos, Named, Ctx) ->
-    bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, Val));
-bind_typed_param(Name, Type, Val, Rest, Pos, Named, Ctx) when is_binary(Type) ->
-    case coerce_param_type(Type, Val, Ctx) of
+bind_typed_param(Name, Idx, _Type, {pinchpi_by_ref, Ref}, Rest, Pos, Named, Ctx) ->
+    bind_param_list(
+        Rest, Idx + 1, Pos, Named, pinchpi_context:set_var(Ctx, Name, {pinchpi_bind_ref, Ref})
+    );
+bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx) ->
+    Res =
+        case Type of
+            undefined -> {ok, Val};
+            T when is_binary(T) -> coerce_param_type(T, Val, Ctx)
+        end,
+    case Res of
         {ok, Coerced} ->
-            bind_param_list(Rest, Pos, Named, pinchpi_context:set_var(Ctx, Name, Coerced));
+            bind_param_list(
+                Rest, Idx + 1, Pos, Named, pinchpi_context:set_var(Ctx, Name, Coerced)
+            );
         error ->
-            Msg = <<"Argument $", Name/binary, " must be of type ", Type/binary>>,
+            Given = php_given_type(Val),
+            Msg =
+                <<"Argument #", (integer_to_binary(Idx))/binary, " ($", Name/binary,
+                    ") must be of type ", Type/binary, ", ", Given/binary, " given">>,
             throw_func_error(<<"TypeError">>, Msg, Ctx)
     end.
+
+php_given_type(undefined) -> <<"null">>;
+php_given_type(V) when is_integer(V) -> <<"int">>;
+php_given_type(V) when is_float(V) -> <<"float">>;
+php_given_type(V) when is_boolean(V) -> <<"bool">>;
+php_given_type(V) when is_binary(V) -> <<"string">>;
+php_given_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"array">>;
+php_given_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}) -> Cls;
+php_given_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}) -> <<"Closure">>;
+php_given_type(_) -> <<"mixed">>.
 
 -spec throw_func_error(binary(), binary(), pinchpi_context:ctx()) ->
     {{throw, term()}, pinchpi_context:ctx()}.

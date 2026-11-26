@@ -44,6 +44,12 @@ dispatch(<<"log">>, [N]) when is_number(N), N > 0 ->
     {ok, math:log(N)};
 dispatch(<<"exp">>, [N]) when is_number(N) ->
     {ok, math:exp(N)};
+dispatch(<<"rand">>, []) ->
+    {ok, rand:uniform(2147483647) - 1};
+dispatch(<<"rand">>, [Min, Max]) when is_integer(Min), is_integer(Max), Max >= Min ->
+    {ok, Min + rand:uniform(Max - Min + 1) - 1};
+dispatch(<<"mt_rand">>, Args) ->
+    dispatch(<<"rand">>, Args);
 dispatch(<<"base_convert">>, [Num, From, To]) when
     is_integer(From), is_integer(To), From >= 2, From =< 36, To >= 2, To =< 36
 ->

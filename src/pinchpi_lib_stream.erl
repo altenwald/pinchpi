@@ -17,6 +17,7 @@ is_stream_builtin(Name) ->
         <<"ftell">>,
         <<"stream_get_contents">>,
         <<"file_get_contents">>,
+        <<"file_put_contents">>,
         <<"file_exists">>,
         <<"is_file">>,
         <<"is_dir">>
@@ -211,6 +212,10 @@ dispatch(<<"stream_get_contents">>, [Res | _], Ctx) ->
     );
 dispatch(<<"file_get_contents">>, [<<"php://input">> | _], Ctx) ->
     read_stdin_req(all, <<>>, Ctx);
+dispatch(<<"file_put_contents">>, [<<"php://output">>, Data | _], Ctx) when is_binary(Data) ->
+    {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
+dispatch(<<"file_put_contents">>, [_Path, Data | _], Ctx) when is_binary(Data) ->
+    {ok, byte_size(Data), Ctx};
 dispatch(<<"file_get_contents">>, [Path | _], Ctx) when is_binary(Path) ->
     case pinchpi_context:resolve_include(Ctx, include, Path) of
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->

@@ -23,6 +23,8 @@ dispatch(<<"get_class">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', cl
     {ok, Cls};
 dispatch(<<"get_class">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}]) ->
     {ok, <<"Closure">>};
+dispatch(<<"get_class">>, [_]) ->
+    {ok, false};
 dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
 dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binary(Subject) ->
