@@ -18,20 +18,29 @@ run(Source) when is_binary(Source) ->
 run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
     case pinchpi_parser:parse(Source) of
         {ok, AST} ->
-            Ctx0 = pinchpi_context:new(Opts),
-            try
-                {Result, Ctx1} = eval_stmts(AST, Ctx0),
-                Output = format_uncaught(Result, pinchpi_context:get_output(Ctx1), Ctx1),
-                {ok, Output, unwrap_val(Result)}
-            after
-                [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
-                erlang:erase(pinchpi_ob_stack),
-                pinchpi_lib:handler_op(clear, exception),
-                pinchpi_lib:handler_op(clear, error),
-                pinchpi_context:destroy(Ctx0)
+            case pinchpi_validator:validate(AST) of
+                ok ->
+                    run_validated(AST, Opts);
+                {error, _} = Err ->
+                    Err
             end;
         {error, _} = Err ->
             Err
+    end.
+
+run_validated(AST, Opts) ->
+    Ctx0 = pinchpi_context:new(Opts),
+    try
+        {Result, Ctx1} = eval_stmts(AST, Ctx0),
+        Output = format_uncaught(Result, pinchpi_context:get_output(Ctx1), Ctx1),
+        {ok, Output, unwrap_val(Result)}
+    after
+        [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
+        erlang:erase(pinchpi_ob_stack),
+        erlang:erase(pinchpi_strict_types),
+        pinchpi_lib:handler_op(clear, exception),
+        pinchpi_lib:handler_op(clear, error),
+        pinchpi_context:destroy(Ctx0)
     end.
 
 -spec eval_ast([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -462,6 +471,17 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) 
         Ctx,
         Vars
     ),
+    {undefined, Ctx1};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ConstDef',
+        name := <<"__pinchpi_strict_types__">>,
+        value := ValExpr
+    },
+    Ctx
+) ->
+    {Val, Ctx1} = eval_node(ValExpr, Ctx),
+    erlang:put(pinchpi_strict_types, Val),
     {undefined, Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := Name, value := ValExpr}, Ctx) ->
     {Val, Ctx1} = eval_node(ValExpr, Ctx),

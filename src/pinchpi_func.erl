@@ -62,16 +62,30 @@ make_arrow(
 
 -spec call(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
+call(<<"settype">>, [VarArg, TypeArg], Ctx) ->
+    eval_no_throw([VarArg, TypeArg], Ctx, fun([{_, Val}, {_, TypeBin}], Ctx1) ->
+        case cast_settype(string:lowercase(pinchpi_eval:to_php_string(TypeBin)), Val, Ctx1) of
+            {ok, NewVal} -> {true, maybe_update_var(VarArg, NewVal, Ctx1)};
+            error -> {false, Ctx1}
+        end
+    end);
+call(<<"array_walk">>, [ArrArg, CbArg], Ctx) ->
+    eval_no_throw([ArrArg, CbArg], Ctx, fun([{_, Arr}, {_, Cb}], Ctx1) ->
+        Ctx2 = lists:foldl(
+            fun({K, V}, AccCtx) ->
+                {_, NextCtx} = invoke_callable(Cb, [{undefined, V}, {undefined, K}], AccCtx),
+                NextCtx
+            end,
+            Ctx1,
+            pinchpi_array:to_list(Arr)
+        ),
+        {true, Ctx2}
+    end);
 call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
-    {EvalArgs, Ctx1} = eval_args([FirstArg, CmpArg], Ctx),
-    case first_throw(EvalArgs) of
-        {ok, Sig} ->
-            {Sig, Ctx1};
-        error ->
-            {[{_, Arr}, {_, Cmp}], _} = {EvalArgs, ok},
-            {Sorted, Ctx2} = pinchpi_lib_array:usort_with(Arr, Cmp, Ctx1),
-            {true, maybe_update_var(FirstArg, Sorted, Ctx2)}
-    end;
+    eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
+        {Sorted, Ctx2} = pinchpi_lib_array:usort_with(Arr, Cmp, Ctx1),
+        {true, maybe_update_var(FirstArg, Sorted, Ctx2)}
+    end);
 call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     Name =:= <<"array_splice">> orelse Name =:= <<"array_push">> orelse
         Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse
@@ -389,10 +403,57 @@ coerce_param_type(Type, Val, Ctx) ->
 coerce_union_type([], _Val, _Ctx) ->
     error;
 coerce_union_type([T | Rest], Val, Ctx) ->
-    case coerce_single_type(string:lowercase(T), T, Val, Ctx) of
+    Res =
+        case erlang:get(pinchpi_strict_types) of
+            true -> coerce_strict_type(string:lowercase(T), T, Val, Ctx);
+            _ -> coerce_single_type(string:lowercase(T), T, Val, Ctx)
+        end,
+    case Res of
         {ok, _} = Hit -> Hit;
         error -> coerce_union_type(Rest, Val, Ctx)
     end.
+
+eval_no_throw(ArgNodes, Ctx, Fun) ->
+    {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
+    case first_throw(EvalArgs) of
+        {ok, Sig} -> {Sig, Ctx1};
+        error -> Fun(EvalArgs, Ctx1)
+    end.
+
+coerce_strict_type(<<"int">>, _, V, _) when is_integer(V) -> {ok, V};
+coerce_strict_type(<<"float">>, _, V, _) when is_number(V) -> {ok, float(V)};
+coerce_strict_type(<<"string">>, _, V, _) when is_binary(V) -> {ok, V};
+coerce_strict_type(<<"bool">>, _, V, _) when is_boolean(V) -> {ok, V};
+coerce_strict_type(<<"int">>, _, _, _) -> error;
+coerce_strict_type(<<"float">>, _, _, _) -> error;
+coerce_strict_type(<<"string">>, _, _, _) -> error;
+coerce_strict_type(<<"bool">>, _, _, _) -> error;
+coerce_strict_type(Lower, Orig, Val, Ctx) -> coerce_single_type(Lower, Orig, Val, Ctx).
+
+cast_settype(T, V, Ctx) when T =:= <<"int">> orelse T =:= <<"integer">> ->
+    case coerce_single_type(<<"int">>, <<"int">>, V, Ctx) of
+        {ok, R} -> {ok, R};
+        error -> {ok, 0}
+    end;
+cast_settype(T, V, Ctx) when T =:= <<"float">> orelse T =:= <<"double">> ->
+    case coerce_single_type(<<"float">>, <<"float">>, V, Ctx) of
+        {ok, R} -> {ok, R};
+        error -> {ok, 0.0}
+    end;
+cast_settype(<<"string">>, V, _Ctx) ->
+    {ok, pinchpi_eval:to_php_string(V)};
+cast_settype(T, V, _Ctx) when T =:= <<"bool">> orelse T =:= <<"boolean">> ->
+    {ok, pinchpi_eval:to_php_bool(V)};
+cast_settype(<<"null">>, _, _Ctx) ->
+    {ok, undefined};
+cast_settype(<<"array">>, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A, _Ctx) ->
+    {ok, A};
+cast_settype(<<"array">>, undefined, _Ctx) ->
+    {ok, pinchpi_array:new()};
+cast_settype(<<"array">>, V, _Ctx) ->
+    {ok, pinchpi_array:append(pinchpi_array:new(), V)};
+cast_settype(_, _, _Ctx) ->
+    error.
 
 -spec coerce_single_type(binary(), binary(), term(), pinchpi_context:ctx()) -> {ok, term()} | error.
 coerce_single_type(<<"null">>, _Orig, undefined, _Ctx) ->

@@ -133,11 +133,24 @@ parse_stmt([{'{', _} | _] = Tokens) ->
 parse_stmt([{t_echo, Line} | Rest]) ->
     {Exprs, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
     {ast(echo_stmt, #{exprs => Exprs, line => Line}), expect_stmt_end(Rest1)};
-parse_stmt([{t_declare, _}, {'(', _} | Rest]) ->
-    Rest1 = skip_parens(Rest, 1),
+parse_stmt([{t_declare, Line}, {'(', _} | Rest]) ->
+    {Node, Rest1} =
+        case Rest of
+            [{t_string, _, Key}, {'=', _}, {t_lnumber, _, Val}, {')', _} | R0] when
+                Key =:= <<"strict_types">>
+            ->
+                StrictNode = ast(const_def, #{
+                    name => <<"__pinchpi_strict_types__">>,
+                    value => ast(literal, #{value => Val =:= 1, kind => bool, line => Line}),
+                    line => Line
+                }),
+                {StrictNode, R0};
+            _ ->
+                {[], skip_parens(Rest, 1)}
+        end,
     case Rest1 of
-        [{';', _} | R] -> {[], R};
-        [{t_close_tag, _} | _] -> {[], Rest1};
+        [{';', _} | R] -> {Node, R};
+        [{t_close_tag, _} | _] -> {Node, Rest1};
         [{'{', _} | _] -> parse_block(Rest1);
         _ -> syntax_error(Rest1)
     end;

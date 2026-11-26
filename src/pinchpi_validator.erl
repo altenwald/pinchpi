@@ -1,0 +1,203 @@
+-module(pinchpi_validator).
+
+-export([validate/1]).
+
+-spec validate([pinchpi_struct:struct_map()]) ->
+    ok | {error, {compile_error, pos_integer(), binary()}}.
+validate(AST) ->
+    try
+        validate_list(AST, read),
+        ok
+    catch
+        error:{pinchpi_compile, Line, Msg} ->
+            {error, {compile_error, Line, Msg}}
+    end.
+
+validate_list(Nodes, Mode) when is_list(Nodes) ->
+    lists:foreach(fun(N) -> validate_node(N, Mode) end, Nodes);
+validate_list(_, _) ->
+    ok.
+
+validate_node(#{'__struct__' := 'Elixir.PinchPi.AST.Block', stmts := Stmts}, _Mode) ->
+    validate_list(Stmts, read);
+validate_node(#{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Var, expr := Expr}, _Mode) ->
+    validate_write_target(Var, assign),
+    validate_node(Expr, read);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Var, expr := Expr}, _Mode
+) ->
+    validate_write_target(Var, ref),
+    validate_node(Expr, ref_read);
+validate_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, _Mode) ->
+    lists:foreach(fun(V) -> validate_write_target(V, unset) end, Vars);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ForeachStmt', expr := E, key := K, value := V, body := B},
+    _Mode
+) ->
+    validate_node(E, read),
+    case K of
+        undefined -> ok;
+        _ -> validate_write_target(K, assign)
+    end,
+    validate_write_target(V, assign),
+    validate_node(B, read);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := T, index := undefined, line := L},
+    read
+) ->
+    _ = T,
+    fail(L, <<"Cannot use [] for reading">>);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := T, index := Idx}, Mode
+) ->
+    validate_node(T, Mode),
+    case Idx of
+        undefined -> ok;
+        _ -> validate_node(Idx, read)
+    end;
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', nullsafe := true, line := L}, ref_read
+) ->
+    fail(L, <<"Cannot take reference of a nullsafe chain">>);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name, members := Members} = Def,
+    _Mode
+) ->
+    IsAbs = maps:get(is_abstract, Def, false),
+    HasAbs = lists:any(fun is_abstract_method/1, Members),
+    case (not IsAbs) andalso HasAbs of
+        true ->
+            fail(
+                maps:get(line, Def, 1),
+                <<"Class ", Name/binary,
+                    " contains 1 abstract method and must therefore be declared abstract">>
+            );
+        false ->
+            validate_list(Members, read)
+    end;
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := Name, members := Members, line := L},
+    _Mode
+) ->
+    case lists:any(fun is_prop_def/1, Members) of
+        true -> fail(L, <<"Enum ", Name/binary, " cannot include properties">>);
+        false -> validate_list(Members, read)
+    end;
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := B}, _
+) ->
+    check_params(Params),
+    validate_node(B, read);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr', params := Params, body := B}, _
+) ->
+    check_params(Params),
+    validate_node(B, read);
+validate_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn', params := Params, expr := E}, _) ->
+    check_params(Params),
+    validate_node(E, read);
+validate_node(Map, _Mode) when is_map(Map) ->
+    maps:foreach(
+        fun
+            ('__struct__', _) -> ok;
+            (line, _) -> ok;
+            (_, V) -> validate_child(V)
+        end,
+        Map
+    );
+validate_node(List, Mode) when is_list(List) ->
+    validate_list(List, Mode);
+validate_node(_, _) ->
+    ok.
+
+validate_child(V) when is_map(V) ->
+    validate_node(V, read);
+validate_child(V) when is_list(V) ->
+    validate_list(V, read);
+validate_child(_) ->
+    ok.
+
+validate_write_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"this">>, line := L}, _
+) ->
+    fail(L, <<"Cannot re-assign $this">>);
+validate_write_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"GLOBALS">>, line := L}, Kind
+) when Kind =/= unset ->
+    fail(L, <<"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax">>);
+validate_write_target(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.PropAccess',
+        target := T,
+        prop := P,
+        nullsafe := true,
+        line := L
+    },
+    Kind
+) ->
+    _ = {T, P},
+    fail_nullsafe(L, Kind);
+validate_write_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := T, prop := P}, Kind
+) ->
+    check_nullsafe_chain(T, Kind),
+    validate_child(P);
+validate_write_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := T, index := Idx}, Kind
+) ->
+    check_nullsafe_chain(T, Kind),
+    validate_child(Idx);
+validate_write_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items}, Kind
+) ->
+    lists:foreach(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := V}) ->
+                validate_write_target(V, Kind);
+            (_) ->
+                ok
+        end,
+        Items
+    );
+validate_write_target(Node, _Kind) ->
+    validate_node(Node, write).
+
+check_nullsafe_chain(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', nullsafe := true, line := L}, Kind
+) ->
+    fail_nullsafe(L, Kind);
+check_nullsafe_chain(#{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := T}, Kind) ->
+    check_nullsafe_chain(T, Kind);
+check_nullsafe_chain(#{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := T}, Kind) ->
+    check_nullsafe_chain(T, Kind);
+check_nullsafe_chain(Other, _Kind) ->
+    validate_node(Other, read).
+
+check_params(Params) ->
+    lists:foreach(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Param', name := <<"this">>, line := L}) ->
+                fail(L, <<"Cannot use $this as parameter">>);
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Param', default := D}) ->
+                validate_child(D);
+            (_) ->
+                ok
+        end,
+        Params
+    ).
+
+is_abstract_method(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', body := undefined}) ->
+    true;
+is_abstract_method(_) ->
+    false.
+
+is_prop_def(#{'__struct__' := 'Elixir.PinchPi.AST.PropDef'}) -> true;
+is_prop_def(_) -> false.
+
+fail(Line, Msg) ->
+    erlang:error({pinchpi_compile, Line, Msg}).
+
+fail_nullsafe(L, ref) ->
+    fail(L, <<"Cannot take reference of a nullsafe chain">>);
+fail_nullsafe(L, _) ->
+    fail(L, <<"Can't use nullsafe operator in write context">>).

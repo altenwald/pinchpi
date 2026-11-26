@@ -167,7 +167,14 @@ format_dump(
     Indent,
     Ctx
 ) ->
-    PropMap = read_props(Props, Ctx),
+    PropMap = maps:filter(
+        fun
+            (<<"__", _/binary>>, _) -> false;
+            (_, _) -> true
+        end,
+        read_props(Props, Ctx)
+    ),
+    VisMap = class_prop_vis(Cls, Ctx),
     Header = [
         <<"object(">>,
         Cls,
@@ -177,7 +184,11 @@ format_dump(
         integer_to_binary(maps:size(PropMap)),
         <<") {\n">>
     ],
-    format_entries(Header, lists:sort(maps:to_list(PropMap)), Indent, Ctx);
+    Entries = [
+        {format_obj_key(K, maps:get(K, VisMap, public), Cls), V}
+     || {K, V} <- lists:sort(maps:to_list(PropMap))
+    ],
+    format_entries(Header, Entries, Indent, Ctx);
 format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}, Indent, _Ctx) ->
     Pad = indent_pad(Indent),
     [Pad, <<"object(Closure)#0 (0) {\n">>, Pad, <<"}\n">>];
@@ -205,11 +216,37 @@ format_entries(Header, Pairs, Indent, Ctx) ->
     ],
     [Pad, Header, Body, Pad, <<"}\n">>].
 
+class_prop_vis(Cls, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Members}} ->
+            lists:foldl(
+                fun
+                    (
+                        #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N, visibility := V},
+                        Acc
+                    ) ->
+                        Acc#{N => V};
+                    (_, Acc) ->
+                        Acc
+                end,
+                #{},
+                Members
+            );
+        _ ->
+            #{}
+    end.
+
+format_obj_key(K, private, Cls) -> {raw, <<"\"", K/binary, "\":\"", Cls/binary, "\":private">>};
+format_obj_key(K, protected, _Cls) -> {raw, <<"\"", K/binary, "\":protected">>};
+format_obj_key(K, _, _Cls) -> K.
+
 -spec indent_pad(non_neg_integer()) -> binary().
 indent_pad(N) ->
     binary:copy(<<" ">>, N).
 
--spec format_key(pinchpi_array:array_key(), boolean()) -> iodata().
+-spec format_key(pinchpi_array:array_key() | {raw, binary()}, boolean()) -> iodata().
+format_key({raw, Bin}, _Quoted) ->
+    [<<"[">>, Bin, <<"]">>];
 format_key(K, _Quoted) when is_integer(K) ->
     [<<"[">>, integer_to_binary(K), <<"]">>];
 format_key(K, true) when is_binary(K) ->
