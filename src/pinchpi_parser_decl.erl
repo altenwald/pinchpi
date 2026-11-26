@@ -376,6 +376,14 @@ parse_class_member(Tokens) ->
     end.
 
 parse_member_after_mods([{t_function, Line} | Rest], Mods) ->
+    case maps:get(abstract, Mods, false) andalso maps:get(final, Mods, false) of
+        true ->
+            pinchpi_parser_rd:compile_error(
+                Line, <<"Cannot use the final modifier on an abstract method">>
+            );
+        false ->
+            ok
+    end,
     Vis = maps:get(visibility, Mods, public),
     parse_function_def(Rest, Line, #{visibility => Vis});
 parse_member_after_mods([{t_const, _} | Rest], _Mods) ->

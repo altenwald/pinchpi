@@ -13,6 +13,7 @@
     parse_implements_opt/1,
     parse_name/1,
     syntax_error/1,
+    syntax_error/2,
     compile_error/2,
     tok_line/1,
     tok_val/1
@@ -60,6 +61,18 @@ syntax_error([Tok | _]) ->
     Line = tok_line(Tok),
     Desc = format_unexpected_tok(Tok),
     Msg = <<"syntax error, unexpected ", Desc/binary>>,
+    erlang:error({pinchpi_syntax, Line, Msg}).
+
+-spec syntax_error([pinchpi_lexer:token()], binary()) -> no_return().
+syntax_error([], Expected) ->
+    erlang:error(
+        {pinchpi_syntax, 1,
+            <<"syntax error, unexpected end of file, expecting \"", Expected/binary, "\"">>}
+    );
+syntax_error([Tok | _], Expected) ->
+    Line = tok_line(Tok),
+    Desc = format_unexpected_tok(Tok),
+    Msg = <<"syntax error, unexpected ", Desc/binary, ", expecting \"", Expected/binary, "\"">>,
     erlang:error({pinchpi_syntax, Line, Msg}).
 
 format_unexpected_tok({t_variable, _, V}) ->
@@ -521,7 +534,7 @@ expect_stmt_end([]) -> [];
 expect_stmt_end(Tokens) -> syntax_error(Tokens).
 
 expect_rparen([{')', _} | Rest]) -> Rest;
-expect_rparen(Tokens) -> syntax_error(Tokens).
+expect_rparen(Tokens) -> syntax_error(Tokens, <<")">>).
 
 skip_parens([{')', _} | Rest], 1) -> Rest;
 skip_parens([{')', _} | Rest], D) -> skip_parens(Rest, D - 1);

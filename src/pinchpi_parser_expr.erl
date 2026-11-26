@@ -634,8 +634,8 @@ expect(Tag, [{Tag, _} | Rest]) ->
     Rest;
 expect(Tag, [{Tag, _, _} | Rest]) ->
     Rest;
-expect(_Tag, Tokens) ->
-    pinchpi_parser_rd:syntax_error(Tokens).
+expect(Tag, Tokens) when is_atom(Tag) ->
+    pinchpi_parser_rd:syntax_error(Tokens, atom_to_binary(Tag, utf8)).
 
 -spec make_call(ast(), [ast()] | first_class_callable, pos_integer()) -> ast().
 make_call(

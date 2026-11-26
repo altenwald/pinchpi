@@ -64,13 +64,15 @@ validate_node(
     _Mode
 ) ->
     IsAbs = maps:get(is_abstract, Def, false),
-    HasAbs = lists:any(fun is_abstract_method/1, Members),
-    case (not IsAbs) andalso HasAbs of
+    AbsMethods = [M || M <- Members, is_abstract_method(M)],
+    case (not IsAbs) andalso AbsMethods =/= [] of
         true ->
+            FirstAbs = hd(AbsMethods),
+            MName = maps:get(name, FirstAbs, <<>>),
             fail(
                 maps:get(line, Def, 1),
-                <<"Class ", Name/binary,
-                    " contains 1 abstract method and must therefore be declared abstract">>
+                <<"Class ", Name/binary, " declares abstract method ", MName/binary,
+                    "() and must therefore be declared abstract">>
             );
         false ->
             check_magic_methods(Name, Members),
