@@ -1517,13 +1517,22 @@ loose_eq(L, undefined) ->
     loose_eq(undefined, L);
 loose_eq(L, R) when is_number(L) andalso is_binary(R) ->
     case parse_php_num_strict(R) of
-        {ok, RN} -> L == RN;
+        {ok, RN} -> loose_num_eq(L, RN);
         error -> false
     end;
 loose_eq(L, R) when is_binary(L) andalso is_number(R) ->
     loose_eq(R, L);
+loose_eq(L, R) when is_number(L) andalso is_number(R) ->
+    loose_num_eq(L, R);
 loose_eq(L, R) ->
     L == R.
+
+loose_num_eq(A, B) when is_integer(A) andalso is_float(B) ->
+    erlang:float(A) == B;
+loose_num_eq(A, B) when is_float(A) andalso is_integer(B) ->
+    A == erlang:float(B);
+loose_num_eq(A, B) ->
+    A == B.
 
 is_empty_php_array(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
     pinchpi_array:size(Arr) =:= 0;
@@ -1565,9 +1574,14 @@ php_cmp(L, undefined) ->
 php_cmp(L, R) ->
     cmp_term(L, R).
 
+cmp_term(A, B) when is_integer(A) andalso is_float(B) ->
+    cmp_term(erlang:float(A), B);
+cmp_term(A, B) when is_float(A) andalso is_integer(B) ->
+    cmp_term(A, erlang:float(B));
 cmp_term(A, B) when A < B -> lt;
 cmp_term(A, B) when A > B -> gt;
-cmp_term(_, _) -> eq.
+cmp_term(_, _) ->
+    eq.
 
 -spec to_php_bool(term()) -> boolean().
 to_php_bool(false) -> false;
@@ -2006,7 +2020,7 @@ eval_binop_checked(Op, LVal, RVal, Ctx) when Op =:= '<<' orelse Op =:= '>>' ->
         true ->
             unsupported_binop_error(Op, LVal, RVal, Ctx);
         false ->
-            case trunc(to_php_arith_num(RVal)) < 0 of
+            case wrap_int64(trunc(to_php_arith_num(RVal))) < 0 of
                 true ->
                     throw_php_error(
                         <<"ArithmeticError">>, <<"Bit shift by negative number">>, Ctx

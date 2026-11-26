@@ -167,7 +167,14 @@ format_dump(N, Indent, _Ctx) when is_integer(N) ->
 format_dump(nan, Indent, _Ctx) ->
     [indent_pad(Indent), <<"float(NAN)\n">>];
 format_dump(F, Indent, _Ctx) when is_float(F) ->
-    Clean = trim_float_zeros(format_php_float_full(F)),
+    Abs = abs(F),
+    Clean =
+        case Abs >= 1.0e15 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
+            true ->
+                trim_float_zeros(format_php_float_full(F));
+            false ->
+                trim_float_zeros(format_float_decimal(F, 14))
+        end,
     [indent_pad(Indent), <<"float(">>, Clean, <<")\n">>];
 format_dump(B, Indent, _Ctx) when is_binary(B) ->
     [
@@ -472,8 +479,17 @@ format_php_float(F) ->
             Raw = iolist_to_binary(io_lib:format("~.14g", [F])),
             format_sci_upper(Raw);
         false ->
+            format_float_decimal(F, 12)
+    end.
+
+format_float_decimal(F, Decimals) ->
+    Short = float_to_binary(F, [short]),
+    case binary:match(Short, [<<"e">>, <<"E">>]) of
+        nomatch ->
+            Short;
+        _ ->
             try
-                float_to_binary(F, [compact, {decimals, 12}])
+                float_to_binary(F, [compact, {decimals, Decimals}])
             catch
                 error:badarg -> format_sci_upper(iolist_to_binary(io_lib:format("~.14g", [F])))
             end
@@ -517,11 +533,14 @@ php_var_export(_) ->
 
 -spec trim_float_zeros(binary()) -> binary().
 trim_float_zeros(Bin) ->
-    case binary:split(Bin, [<<"e">>, <<"E">>]) of
+    case binary:split(Bin, <<"E">>) of
         [Mant, Exp] ->
-            <<(trim_mantissa_zeros(Mant))/binary, "e", Exp/binary>>;
-        [Mant] ->
-            trim_mantissa_zeros(Mant)
+            <<(trim_mantissa_zeros(Mant))/binary, "E", Exp/binary>>;
+        [Bin] ->
+            case binary:split(Bin, <<"e">>) of
+                [Mant, Exp] -> <<(trim_mantissa_zeros(Mant))/binary, "e", Exp/binary>>;
+                [Mant] -> trim_mantissa_zeros(Mant)
+            end
     end.
 
 -spec trim_mantissa_zeros(binary()) -> binary().
