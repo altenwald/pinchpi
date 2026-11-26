@@ -250,6 +250,10 @@ mutate_array(<<"array_shift">>, [Arr]) ->
         [{_K, V} | Rest] ->
             {V, rekey_splice(Rest)}
     end;
+mutate_array(<<"array_unshift">>, [Arr | Vals]) ->
+    Prefix = [{I, V} || {I, V} <- lists:enumerate(0, Vals)],
+    NewArr = rekey_splice(Prefix ++ pinchpi_array:to_list(Arr)),
+    {pinchpi_array:size(NewArr), NewArr};
 mutate_array(<<"sort">>, [Arr]) ->
     Sorted = lists:sort(pinchpi_array:values(Arr)),
     {true, from_values(Sorted)};

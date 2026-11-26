@@ -18,53 +18,60 @@ run_one(Path) ->
     Suite = suite_of(Path),
     {ok, Bin} = file:read_file(Path),
     Sections = parse_phpt(Bin),
-    Code = maps:get(<<"FILE">>, Sections, <<>>),
-    Parent = self(),
-    RunOpts = build_run_opts(Path, Code),
-    {Pid, Ref} = spawn_monitor(fun() ->
-        Res =
-            try pinchpi_eval:run(Code, RunOpts) of
-                {ok, Out, _} ->
-                    check_expect(Out, Sections);
-                {error, {compile_error, Line, Msg}} ->
-                    ErrOut = iolist_to_binary(
-                        io_lib:format("Fatal error: ~s in /eval on line ~p~n", [Msg, Line])
-                    ),
-                    check_expect(ErrOut, Sections);
-                {error, {syntax_error, Line, Msg}} ->
-                    ErrOut = iolist_to_binary(
-                        io_lib:format("Parse error: ~s in /eval on line ~p~n", [Msg, Line])
-                    ),
-                    check_expect(ErrOut, Sections);
-                {error, {LexErr, Line}} when is_integer(Line) ->
-                    ErrOut = iolist_to_binary(
-                        io_lib:format("Parse error: ~p in /eval on line ~p~n", [LexErr, Line])
-                    ),
-                    check_expect(ErrOut, Sections);
-                {error, _} ->
-                    fail
-            catch
-                _:_ -> fail
-            end,
-        Parent ! {phpt_res, self(), Res}
-    end),
-    Outcome =
-        receive
-            {phpt_res, Pid, R} ->
+    case should_skip(Sections) of
+        true ->
+            {Suite, skip};
+        false ->
+            Code = maps:get(<<"FILE">>, Sections, <<>>),
+            Parent = self(),
+            RunOpts = build_run_opts(Path, Code, Sections),
+            {Pid, Ref} = spawn_monitor(fun() ->
+                Res =
+                    try pinchpi_eval:run(Code, RunOpts) of
+                        {ok, Out, _} ->
+                            check_expect(Out, Sections);
+                        {error, {compile_error, Line, Msg}} ->
+                            ErrOut = iolist_to_binary(
+                                io_lib:format("Fatal error: ~s in /eval on line ~p~n", [Msg, Line])
+                            ),
+                            check_expect(ErrOut, Sections);
+                        {error, {syntax_error, Line, Msg}} ->
+                            ErrOut = iolist_to_binary(
+                                io_lib:format("Parse error: ~s in /eval on line ~p~n", [Msg, Line])
+                            ),
+                            check_expect(ErrOut, Sections);
+                        {error, {LexErr, Line}} when is_integer(Line) ->
+                            ErrOut = iolist_to_binary(
+                                io_lib:format("Parse error: ~p in /eval on line ~p~n", [
+                                    LexErr, Line
+                                ])
+                            ),
+                            check_expect(ErrOut, Sections);
+                        {error, _} ->
+                            fail
+                    catch
+                        _:_ -> fail
+                    end,
+                Parent ! {phpt_res, self(), Res}
+            end),
+            Outcome =
                 receive
-                    {'DOWN', Ref, process, Pid, _} -> ok
+                    {phpt_res, Pid, R} ->
+                        receive
+                            {'DOWN', Ref, process, Pid, _} -> ok
+                        end,
+                        R;
+                    {'DOWN', Ref, process, Pid, _} ->
+                        fail
+                after 150 ->
+                    exit(Pid, kill),
+                    receive
+                        {'DOWN', Ref, process, Pid, _} -> ok
+                    end,
+                    timeout
                 end,
-                R;
-            {'DOWN', Ref, process, Pid, _} ->
-                fail
-        after 150 ->
-            exit(Pid, kill),
-            receive
-                {'DOWN', Ref, process, Pid, _} -> ok
-            end,
-            timeout
-        end,
-    {Suite, Outcome}.
+            {Suite, Outcome}
+    end.
 
 suite_of(Path) ->
     case string:split(Path, "test/phpt/php_src/") of
@@ -109,28 +116,94 @@ check_expect(Out, Sections) ->
             end
     end.
 
-build_run_opts(Path, Code) ->
-    case binary:match(Code, [<<"include">>, <<"require">>]) of
-        nomatch ->
-            #{};
-        _ ->
-            Dir = filename:dirname(Path),
-            IncFiles = filelib:wildcard(filename:join(Dir, "*.inc")),
-            FilesMap = lists:foldl(
-                fun(F, Acc) ->
-                    case file:read_file(F) of
-                        {ok, B} ->
-                            Key = <<"/", (list_to_binary(filename:basename(F)))/binary>>,
-                            Acc#{Key => B};
-                        _ ->
-                            Acc
+build_run_opts(Path, Code, Sections) ->
+    Opts0 =
+        case binary:match(Code, [<<"include">>, <<"require">>]) of
+            nomatch ->
+                #{};
+            _ ->
+                Dir = filename:dirname(Path),
+                IncFiles = filelib:wildcard(filename:join(Dir, "*.inc")),
+                FilesMap = lists:foldl(
+                    fun(F, Acc) ->
+                        case file:read_file(F) of
+                            {ok, B} ->
+                                Key = <<"/", (list_to_binary(filename:basename(F)))/binary>>,
+                                Acc#{Key => B};
+                            _ ->
+                                Acc
+                        end
+                    end,
+                    #{},
+                    IncFiles
+                ),
+                #{fs_opts => #{files => FilesMap}}
+        end,
+    Opts1 = maybe_query_opt(get, <<"GET">>, Sections, Opts0),
+    Opts2 = maybe_query_opt(post, <<"POST">>, Sections, Opts1),
+    Opts3 = maybe_query_opt(cookie, <<"COOKIE">>, Sections, Opts2),
+    maybe_env_opt(Sections, Opts3).
+
+should_skip(Sections) ->
+    case maps:find(<<"SKIPIF">>, Sections) of
+        error ->
+            false;
+        {ok, SkipCode} ->
+            try pinchpi_eval:run(SkipCode) of
+                {ok, Out, _} ->
+                    Lower = string:lowercase(string:trim(Out)),
+                    binary:match(Lower, <<"skip">>) =:= {0, 4};
+                _ ->
+                    false
+            catch
+                _:_ -> false
+            end
+    end.
+
+maybe_query_opt(OptKey, SecKey, Sections, Opts) ->
+    case maps:find(SecKey, Sections) of
+        {ok, Raw} ->
+            Trimmed = string:trim(Raw),
+            Map = parse_query_string(Trimmed),
+            Opts#{OptKey => Map};
+        error ->
+            Opts
+    end.
+
+maybe_env_opt(Sections, Opts) ->
+    case maps:find(<<"ENV">>, Sections) of
+        {ok, Raw} ->
+            Lines = binary:split(normalize_nl(Raw), <<"\n">>, [global]),
+            Env = lists:foldl(
+                fun(L, Acc) ->
+                    case binary:split(L, <<"=">>) of
+                        [K, V] when K =/= <<>> -> Acc#{string:trim(K) => string:trim(V)};
+                        _ -> Acc
                     end
                 end,
                 #{},
-                IncFiles
+                Lines
             ),
-            #{fs_opts => #{files => FilesMap}}
+            Opts#{env => Env};
+        error ->
+            Opts
     end.
+
+parse_query_string(<<>>) ->
+    #{};
+parse_query_string(Bin) ->
+    Pairs = binary:split(Bin, <<"&">>, [global]),
+    lists:foldl(
+        fun(Pair, Acc) ->
+            case binary:split(Pair, <<"=">>) of
+                [K, V] -> Acc#{K => V};
+                [K] when K =/= <<>> -> Acc#{K => <<>>};
+                _ -> Acc
+            end
+        end,
+        #{},
+        Pairs
+    ).
 
 match_expectf(Out, Pattern) ->
     Regex = <<"^", (expectf_to_regex(Pattern))/binary, "$">>,
@@ -186,47 +259,48 @@ expectf_to_regex(<<C, Rest/binary>>, Acc) ->
 summarize(Results) ->
     BySuite = lists:foldl(
         fun({Suite, Outcome}, Acc) ->
-            {P, F, T} = maps:get(Suite, Acc, {0, 0, 0}),
+            {P, F, T, S} = maps:get(Suite, Acc, {0, 0, 0, 0}),
             New =
                 case Outcome of
-                    pass -> {P + 1, F, T};
-                    fail -> {P, F + 1, T};
-                    timeout -> {P, F, T + 1}
+                    pass -> {P + 1, F, T, S};
+                    fail -> {P, F + 1, T, S};
+                    timeout -> {P, F, T + 1, S};
+                    skip -> {P, F, T, S + 1}
                 end,
             Acc#{Suite => New}
         end,
         #{},
         Results
     ),
-    io:format("~n~-24s | ~6s | ~6s | ~6s | ~7s | ~7s~n", [
-        "Suite", "Total", "Pass", "Fail", "Timeout", "Pass %"
+    io:format("~n~-24s | ~6s | ~6s | ~6s | ~6s | ~7s | ~7s~n", [
+        "Suite", "Total", "Pass", "Fail", "Skip", "Timeout", "Pass %"
     ]),
-    io:format("~s~n", [lists:duplicate(70, $-)]),
-    {TotP, TotF, TotT} = lists:foldl(
-        fun({Suite, {P, F, T}}, {AP, AF, AT}) ->
-            Tot = P + F + T,
+    io:format("~s~n", [lists:duplicate(79, $-)]),
+    {TotP, TotF, TotT, TotS} = lists:foldl(
+        fun({Suite, {P, F, T, S}}, {AP, AF, AT, AS}) ->
+            Active = P + F + T,
             Pct =
-                case Tot of
+                case Active of
                     0 -> 0.0;
-                    _ -> (P * 100.0) / Tot
+                    _ -> (P * 100.0) / Active
                 end,
-            io:format("~-24s | ~6B | ~6B | ~6B | ~7B | ~6.2f%~n", [
-                Suite, Tot, P, F, T, Pct
+            io:format("~-24s | ~6B | ~6B | ~6B | ~6B | ~7B | ~6.2f%~n", [
+                Suite, Active + S, P, F, S, T, Pct
             ]),
-            {AP + P, AF + F, AT + T}
+            {AP + P, AF + F, AT + T, AS + S}
         end,
-        {0, 0, 0},
+        {0, 0, 0, 0},
         lists:sort(maps:to_list(BySuite))
     ),
-    Grand = TotP + TotF + TotT,
+    GrandActive = TotP + TotF + TotT,
     GrandPct =
-        case Grand of
+        case GrandActive of
             0 -> 0.0;
-            _ -> (TotP * 100.0) / Grand
+            _ -> (TotP * 100.0) / GrandActive
         end,
-    io:format("~s~n", [lists:duplicate(70, $-)]),
-    io:format("~-24s | ~6B | ~6B | ~6B | ~7B | ~6.2f%~n", [
-        "TOTAL", Grand, TotP, TotF, TotT, GrandPct
+    io:format("~s~n", [lists:duplicate(79, $-)]),
+    io:format("~-24s | ~6B | ~6B | ~6B | ~6B | ~7B | ~6.2f%~n", [
+        "TOTAL", GrandActive + TotS, TotP, TotF, TotS, TotT, GrandPct
     ]).
 
 parse_phpt(Bin) ->

@@ -335,6 +335,18 @@ eval_node(
         <<"class@anonymous_", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
     Ctx1 = pinchpi_context:register_class(Ctx, <<"\\", AnonName/binary>>, Def#{name := AnonName}),
     pinchpi_object:new_instance(AnonName, Args, Ctx1);
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.NewExpr', class := ClassExpr, args := Args}, Ctx
+) when
+    is_map(ClassExpr)
+->
+    {ClsVal, Ctx1} = eval_node(ClassExpr, Ctx),
+    ClassName =
+        case ClsVal of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
+            _ -> to_php_string(ClsVal)
+        end,
+    pinchpi_object:new_instance(ClassName, Args, Ctx1);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.NewExpr', class := ClassName, args := Args}, Ctx) ->
     pinchpi_object:new_instance(ClassName, Args, Ctx);
 eval_node(

@@ -73,6 +73,7 @@ validate_node(
                     " contains 1 abstract method and must therefore be declared abstract">>
             );
         false ->
+            check_magic_methods(Name, Members),
             validate_list(Members, read)
     end;
 validate_node(
@@ -201,3 +202,41 @@ fail_nullsafe(L, ref) ->
     fail(L, <<"Cannot take reference of a nullsafe chain">>);
 fail_nullsafe(L, _) ->
     fail(L, <<"Can't use nullsafe operator in write context">>).
+
+check_magic_methods(Cls, Members) ->
+    lists:foreach(
+        fun
+            (
+                #{
+                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                    name := N,
+                    params := P,
+                    line := L
+                }
+            ) ->
+                check_magic_arity(Cls, N, length(P), L);
+            (_) ->
+                ok
+        end,
+        Members
+    ).
+
+check_magic_arity(Cls, N, Len, L) ->
+    Req =
+        case string:lowercase(N) of
+            <<"__get">> -> {1, <<"1 argument">>};
+            <<"__isset">> -> {1, <<"1 argument">>};
+            <<"__unset">> -> {1, <<"1 argument">>};
+            <<"__set">> -> {2, <<"2 arguments">>};
+            <<"__call">> -> {2, <<"2 arguments">>};
+            <<"__callstatic">> -> {2, <<"2 arguments">>};
+            _ -> none
+        end,
+    case Req of
+        {Expected, Label} when Len =/= Expected ->
+            fail(
+                L, <<"Method ", Cls/binary, "::", N/binary, "() must take exactly ", Label/binary>>
+            );
+        _ ->
+            ok
+    end.

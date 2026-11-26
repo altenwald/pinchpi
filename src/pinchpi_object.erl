@@ -986,7 +986,7 @@ static_access(RawEnumName, CaseName, Ctx) ->
     case pinchpi_context:get_class(Ctx, EnumName) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := CanonName, cases := Cases}} ->
             resolve_enum_case(CanonName, CaseName, Cases, Ctx);
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := Members}} ->
+        {ok, #{members := Members} = Def} ->
             case
                 [
                     ValExpr
@@ -995,11 +995,29 @@ static_access(RawEnumName, CaseName, Ctx) ->
                     N =:= CaseName
                 ]
             of
-                [ValExpr | _] -> pinchpi_eval:eval_expr(ValExpr, Ctx);
-                [] -> erlang:error({undefined_class_constant, EnumName, CaseName})
+                [ValExpr | _] ->
+                    pinchpi_eval:eval_expr(ValExpr, Ctx);
+                [] ->
+                    Parents =
+                        case maps:get(extends, Def, undefined) of
+                            P when is_binary(P) -> [P];
+                            L when is_list(L) -> L;
+                            _ -> []
+                        end ++ maps:get(implements, Def, []),
+                    find_const_in_parents(Parents, CaseName, EnumName, Ctx)
             end;
         _ ->
             erlang:error({undefined_class_constant, EnumName, CaseName})
+    end.
+
+find_const_in_parents([], CaseName, OrigCls, _Ctx) ->
+    erlang:error({undefined_class_constant, OrigCls, CaseName});
+find_const_in_parents([P | Rest], CaseName, OrigCls, Ctx) ->
+    try
+        static_access(P, CaseName, Ctx)
+    catch
+        error:{undefined_class_constant, _, _} ->
+            find_const_in_parents(Rest, CaseName, OrigCls, Ctx)
     end.
 
 -spec instance_of(term(), binary(), pinchpi_context:ctx()) -> boolean().

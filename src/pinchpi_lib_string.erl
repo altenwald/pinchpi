@@ -115,6 +115,8 @@ dispatch(<<"str_pad">>, [S, Len, Pad]) when
     is_binary(S) andalso is_integer(Len) andalso is_binary(Pad) andalso Pad =/= <<>>
 ->
     {ok, php_str_pad(S, Len, Pad)};
+dispatch(<<"bin2hex">>, [Bin]) when is_binary(Bin) ->
+    {ok, iolist_to_binary([io_lib:format("~2.16.0b", [B]) || <<B>> <= Bin])};
 dispatch(_, _) ->
     error.
 

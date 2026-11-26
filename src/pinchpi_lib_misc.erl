@@ -45,6 +45,8 @@ dispatch(<<"gc_disable">>, _) ->
     {ok, undefined};
 dispatch(<<"gc_enabled">>, _) ->
     {ok, true};
+dispatch(<<"zend_version">>, _) ->
+    {ok, <<"4.4.0">>};
 dispatch(<<"spl_autoload_register">>, _) ->
     {ok, true};
 dispatch(<<"register_shutdown_function">>, _) ->

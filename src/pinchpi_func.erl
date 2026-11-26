@@ -89,6 +89,7 @@ call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
 call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     Name =:= <<"array_splice">> orelse Name =:= <<"array_push">> orelse
         Name =:= <<"array_pop">> orelse Name =:= <<"array_shift">> orelse
+        Name =:= <<"array_unshift">> orelse
         Name =:= <<"sort">> orelse Name =:= <<"rsort">> orelse
         Name =:= <<"ksort">> orelse Name =:= <<"krsort">> orelse
         Name =:= <<"asort">> orelse Name =:= <<"arsort">>
@@ -182,14 +183,28 @@ do_invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Eval
             throw_func_error(<<"Error">>, <<"Value is not callable">>, Ctx)
     end;
 do_invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
-    case pinchpi_context:get_func(Ctx, Name) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
-            invoke_body(Params, #{}, Body, EvalArgs, Ctx);
-        error ->
-            {PosArgs, _Named} = split_args(EvalArgs),
-            case pinchpi_lib:call(Name, PosArgs, Ctx) of
-                {ok, Res, Ctx1} -> {Res, Ctx1};
-                error -> erlang:error({undefined_function, Name})
+    case binary:split(Name, <<"::">>) of
+        [Cls, Method] ->
+            {PosArgs, _} = split_args(EvalArgs),
+            ArgNodes = [
+                pinchpi_struct:ast(arg, #{
+                    value => pinchpi_struct:ast(literal, #{value => V, kind => raw})
+                })
+             || V <- PosArgs
+            ],
+            pinchpi_object:call_static(Cls, Method, ArgNodes, Ctx);
+        [_] ->
+            case pinchpi_context:get_func(Ctx, Name) of
+                {ok, #{
+                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body
+                }} ->
+                    invoke_body(Params, #{}, Body, EvalArgs, Ctx);
+                error ->
+                    {PosArgs, _Named} = split_args(EvalArgs),
+                    case pinchpi_lib:call(Name, PosArgs, Ctx) of
+                        {ok, Res, Ctx1} -> {Res, Ctx1};
+                        error -> erlang:error({undefined_function, Name})
+                    end
             end
     end;
 do_invoke_callable(_Other, _EvalArgs, Ctx) ->
