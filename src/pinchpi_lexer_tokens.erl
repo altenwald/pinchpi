@@ -154,6 +154,18 @@ unescape_double(<<$\\, $", Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $">>);
 unescape_double(<<$\\, $$, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $$>>);
+unescape_double(<<$\\, D1, D2, D3, Rest/binary>>, Acc) when
+    D1 >= $0 andalso D1 =< $7 andalso D2 >= $0 andalso D2 =< $7 andalso D3 >= $0 andalso D3 =< $7
+->
+    Byte = ((D1 - $0) bsl 6) bor ((D2 - $0) bsl 3) bor (D3 - $0),
+    unescape_double(Rest, <<Acc/binary, (Byte band 255)>>);
+unescape_double(<<$\\, D1, D2, Rest/binary>>, Acc) when
+    D1 >= $0 andalso D1 =< $7 andalso D2 >= $0 andalso D2 =< $7
+->
+    Byte = ((D1 - $0) bsl 3) bor (D2 - $0),
+    unescape_double(Rest, <<Acc/binary, Byte>>);
+unescape_double(<<$\\, D1, Rest/binary>>, Acc) when D1 >= $0 andalso D1 =< $7 ->
+    unescape_double(Rest, <<Acc/binary, (D1 - $0)>>);
 unescape_double(<<C, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, C>>);
 unescape_double(<<>>, Acc) ->

@@ -11,7 +11,8 @@
     set_static/4,
     instance_of/3,
     to_string/2,
-    method_exists/3
+    method_exists/3,
+    run_destructors/1
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -42,6 +43,17 @@ new_instance(RawClassName, ArgNodes, Ctx) ->
                 properties => Ref,
                 id => maps:get(id, Ref)
             }),
+            case find_method(CanonName, <<"__destruct">>, Ctx0) of
+                {ok, _} ->
+                    PrevD =
+                        case erlang:get(pinchpi_destructors) of
+                            L when is_list(L) -> L;
+                            _ -> []
+                        end,
+                    erlang:put(pinchpi_destructors, [Obj | PrevD]);
+                error ->
+                    ok
+            end,
             run_constructor(ClassDef, Obj, ArgNodes, Ctx0);
         error ->
             erlang:error({undefined_class, ClassName})
@@ -1109,6 +1121,22 @@ instance_of(_, _, _) ->
     false.
 
 %% Internal helpers
+
+-spec run_destructors(pinchpi_context:ctx()) -> pinchpi_context:ctx().
+run_destructors(Ctx) ->
+    case erlang:erase(pinchpi_destructors) of
+        Objs when is_list(Objs) ->
+            lists:foldl(
+                fun(Obj, AccCtx) ->
+                    {_, NextCtx} = call_method(Obj, <<"__destruct">>, [], false, AccCtx),
+                    NextCtx
+                end,
+                Ctx,
+                Objs
+            );
+        _ ->
+            Ctx
+    end.
 
 -spec run_constructor(
     pinchpi_struct:struct_map(),

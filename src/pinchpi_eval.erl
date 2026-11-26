@@ -33,12 +33,14 @@ run_validated(AST, Opts) ->
     Ctx0 = hoist_functions(AST, pinchpi_context:new(Opts)),
     try
         {Result, Ctx1} = eval_stmts(AST, Ctx0),
-        Ctx2 = flush_ob_stack(Ctx1),
+        Ctx1b = pinchpi_object:run_destructors(Ctx1),
+        Ctx2 = flush_ob_stack(Ctx1b),
         Output = format_uncaught(Result, pinchpi_context:get_output(Ctx2), Ctx2),
         {ok, Output, unwrap_val(Result)}
     after
         [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
+        erlang:erase(pinchpi_destructors),
         erlang:erase(pinchpi_ob_stack),
         erlang:erase(pinchpi_strict_types),
         erlang:erase(pinchpi_called_class),
@@ -647,6 +649,19 @@ eval_node(
     {PathVal, Ctx1} = eval_node(PathExpr, Ctx),
     RawPath = to_php_string(PathVal),
     eval_include(Kind, RawPath, Ctx1);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.BinaryOp',
+        op := '%',
+        left := L,
+        right := R,
+        line := Line
+    },
+    Ctx
+) ->
+    {LVal, Ctx1} = eval_node(L, Ctx),
+    {RVal, Ctx2} = eval_node(R, Ctx1),
+    eval_mod_op(LVal, RVal, Line, Ctx2);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
@@ -1470,7 +1485,7 @@ to_php_num(Other) ->
 -spec to_php_string(term()) -> binary().
 to_php_string(Bin) when is_binary(Bin) -> Bin;
 to_php_string(N) when is_integer(N) -> integer_to_binary(N);
-to_php_string(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
+to_php_string(F) when is_float(F) -> pinchpi_lib_misc:format_php_float(F);
 to_php_string(true) -> <<"1">>;
 to_php_string(false) -> <<>>;
 to_php_string(undefined) -> <<>>;
@@ -1804,6 +1819,34 @@ lookup_var(Name, Line, Ctx) ->
         error ->
             Ctx1 = emit_php_error(2, <<"Undefined variable $", Name/binary>>, Line, Ctx),
             {undefined, Ctx1}
+    end.
+
+-spec eval_mod_op(term(), term(), pos_integer(), pinchpi_context:ctx()) ->
+    {integer(), pinchpi_context:ctx()}.
+eval_mod_op(LVal, RVal, Line, Ctx) ->
+    {LInt, Ctx1} = mod_int_operand(LVal, Line, Ctx),
+    {RInt, Ctx2} = mod_int_operand(RVal, Line, Ctx1),
+    {LInt rem RInt, Ctx2}.
+
+mod_int_operand(N, Line, Ctx) when
+    is_integer(N) andalso (N > 9223372036854775807 orelse N < -9223372036854775808)
+->
+    mod_int_operand(erlang:float(N), Line, Ctx);
+mod_int_operand(F, Line, Ctx) when
+    is_float(F) andalso (F >= 9223372036854775808.0 orelse F < -9223372036854775808.0)
+->
+    FStr = pinchpi_lib_misc:format_php_float(F),
+    Msg = <<"The float ", FStr/binary, " is not representable as an int, cast occurred">>,
+    Ctx1 = emit_php_error(2, Msg, Line, Ctx),
+    {wrap_int64(trunc(F)), Ctx1};
+mod_int_operand(V, _Line, Ctx) ->
+    {to_php_int(V), Ctx}.
+
+wrap_int64(N) ->
+    Masked = N band 16#FFFFFFFFFFFFFFFF,
+    case Masked >= 16#8000000000000000 of
+        true -> Masked - 16#10000000000000000;
+        false -> Masked
     end.
 
 -spec normalize_php_num(number()) -> number().

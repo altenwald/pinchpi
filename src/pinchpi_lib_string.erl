@@ -339,7 +339,7 @@ php_urldecode(<<C, Rest/binary>>) ->
 -spec to_bin(term()) -> binary().
 to_bin(B) when is_binary(B) -> B;
 to_bin(I) when is_integer(I) -> integer_to_binary(I);
-to_bin(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
+to_bin(F) when is_float(F) -> pinchpi_lib_misc:format_php_float(F);
 to_bin(true) -> <<"1">>;
 to_bin(false) -> <<>>;
 to_bin(undefined) -> <<>>.

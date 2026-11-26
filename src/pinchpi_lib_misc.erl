@@ -1,6 +1,8 @@
 -module(pinchpi_lib_misc).
 
--export([dispatch/2, var_dump/2, format_print_r/2, format_print_r/3, php_var_export/1]).
+-export([
+    dispatch/2, var_dump/2, format_print_r/2, format_print_r/3, php_var_export/1, format_php_float/1
+]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"is_null">>, [V]) ->
@@ -165,14 +167,19 @@ format_dump(N, Indent, _Ctx) when is_integer(N) ->
 format_dump(nan, Indent, _Ctx) ->
     [indent_pad(Indent), <<"float(NAN)\n">>];
 format_dump(F, Indent, _Ctx) when is_float(F) ->
-    Abs = abs(F),
     Clean =
-        case Abs == 0.0 orelse (Abs >= 1.0e-5 andalso Abs < 1.0e14) of
+        case abs(F) >= 1.7976931348623157e308 of
             true ->
-                Raw = float_to_binary(F, [compact, {decimals, 14}]),
-                trim_float_zeros(Raw);
+                format_php_float(F);
             false ->
-                trim_float_zeros(iolist_to_binary(io_lib:format("~.14g", [F])))
+                Abs = abs(F),
+                case Abs == 0.0 orelse (Abs >= 1.0e-5 andalso Abs < 1.0e14) of
+                    true ->
+                        Raw = float_to_binary(F, [compact, {decimals, 14}]),
+                        trim_float_zeros(Raw);
+                    false ->
+                        trim_float_zeros(iolist_to_binary(io_lib:format("~.14g", [F])))
+                end
         end,
     [indent_pad(Indent), <<"float(">>, Clean, <<")\n">>];
 format_dump(B, Indent, _Ctx) when is_binary(B) ->
@@ -309,7 +316,7 @@ print_r_io(false, _Indent, _Ctx) ->
 print_r_io(V, _Indent, _Ctx) when is_integer(V) ->
     integer_to_binary(V);
 print_r_io(V, _Indent, _Ctx) when is_float(V) ->
-    float_to_binary(V, [compact, {decimals, 12}]);
+    format_php_float(V);
 print_r_io(V, _Indent, _Ctx) when is_binary(V) ->
     V;
 print_r_io(
@@ -358,7 +365,7 @@ php_serialize(false) ->
 php_serialize(I) when is_integer(I) ->
     <<"i:", (integer_to_binary(I))/binary, ";">>;
 php_serialize(F) when is_float(F) ->
-    <<"d:", (float_to_binary(F, [compact, {decimals, 12}]))/binary, ";">>;
+    <<"d:", (format_php_float(F))/binary, ";">>;
 php_serialize(B) when is_binary(B) ->
     <<"s:", (integer_to_binary(byte_size(B)))/binary, ":\"", B/binary, "\";">>;
 php_serialize(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
@@ -460,11 +467,38 @@ to_float_num(_) ->
 -spec to_str_val(term()) -> binary().
 to_str_val(B) when is_binary(B) -> B;
 to_str_val(I) when is_integer(I) -> integer_to_binary(I);
-to_str_val(F) when is_float(F) -> float_to_binary(F, [compact, {decimals, 12}]);
+to_str_val(F) when is_float(F) -> format_php_float(F);
 to_str_val(true) -> <<"1">>;
 to_str_val(false) -> <<>>;
 to_str_val(undefined) -> <<>>;
 to_str_val(_) -> <<>>.
+
+-spec format_php_float(float()) -> binary().
+format_php_float(F) when F >= 1.7976931348623157e308 ->
+    <<"INF">>;
+format_php_float(F) when F =< -1.7976931348623157e308 ->
+    <<"-INF">>;
+format_php_float(F) ->
+    Abs = abs(F),
+    case Abs >= 1.0e14 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
+        true ->
+            Raw = float_to_binary(F, [short]),
+            format_sci_upper(Raw);
+        false ->
+            try
+                float_to_binary(F, [compact, {decimals, 12}])
+            catch
+                error:badarg -> format_sci_upper(float_to_binary(F, [short]))
+            end
+    end.
+
+format_sci_upper(Bin) ->
+    case binary:split(Bin, <<"e">>) of
+        [Mant, <<"-", _/binary>> = Exp] -> <<Mant/binary, "E", Exp/binary>>;
+        [Mant, <<"+", _/binary>> = Exp] -> <<Mant/binary, "E", Exp/binary>>;
+        [Mant, Exp] -> <<Mant/binary, "E+", Exp/binary>>;
+        _ -> Bin
+    end.
 
 -spec php_var_export(term()) -> binary().
 php_var_export(undefined) ->
