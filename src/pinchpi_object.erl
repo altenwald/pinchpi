@@ -1524,7 +1524,7 @@ resolve_enum_case(EnumName, CaseName, [_ | Rest], Ctx) ->
 
 -spec is_subclass_or_impl(binary(), binary(), pinchpi_context:ctx()) -> boolean().
 is_subclass_or_impl(ClassName, Target, Ctx) ->
-    LowerTarget = string:lowercase(Target),
+    LowerTarget = string:lowercase(string:trim(Target, leading, [$\\])),
     case string:lowercase(ClassName) =:= LowerTarget of
         true ->
             true;

@@ -52,11 +52,19 @@ try_stateless([Fun | Rest], Name, Args) ->
 list_to_php_array(Items) ->
     lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Items).
 
+read_call_stack() ->
+    case erlang:get(pinchpi_call_stack) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
+
 run_ob_cb(undefined, Buf, _Flags, Ctx) ->
     {Buf, Ctx};
 run_ob_cb(Cb, Buf, Flags, Ctx) ->
-    {Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx),
-    {pinchpi_eval:to_php_string(Res), Ctx1}.
+    case pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Res, Ctx1} -> {pinchpi_eval:to_php_string(Res), Ctx1}
+    end.
 
 -spec dispatch_ctx(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -91,9 +99,21 @@ dispatch_ctx(<<"ob_get_contents">>, _, Ctx) ->
     end;
 dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, _Cb, _} | Rest] ->
-            erlang:put(pinchpi_ob_stack, Rest),
-            {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
+        [{Prev, Cb, IsStart} | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            Flags =
+                case IsStart of
+                    true -> 11;
+                    false -> 10
+                end,
+            case run_ob_cb(Cb, Cur, Flags, Ctx) of
+                {{throw, _} = Sig, Ctx1} ->
+                    erlang:put(pinchpi_ob_stack, Rest),
+                    {ok, Sig, pinchpi_context:io_op({set_stdout, Prev}, Ctx1)};
+                {_, Ctx1} ->
+                    erlang:put(pinchpi_ob_stack, Rest),
+                    {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx1)}
+            end;
         _ ->
             {ok, false, Ctx}
     end;
@@ -276,11 +296,7 @@ dispatch_ctx(<<"trigger_error">>, [Msg, Level], Ctx) when
     Ctx1 = pinchpi_eval:emit_php_error(Level, Msg, 1, Ctx),
     {ok, true, Ctx1};
 dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
-    Stack =
-        case erlang:get(pinchpi_call_stack) of
-            L when is_list(L) -> L;
-            _ -> []
-        end,
+    Stack = read_call_stack(),
     Frames = [
         pinchpi_array:from_map(#{
             <<"function">> => Fn, <<"line">> => Line, <<"file">> => <<"/eval">>
@@ -289,7 +305,12 @@ dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
     ],
     {ok, list_to_php_array(Frames), Ctx};
 dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
-    {ok, undefined, Ctx};
+    Stack = read_call_stack(),
+    Lines = [
+        io_lib:format("#~p /eval(~p): ~s()~n", [Idx, Line, Fn])
+     || {Idx, {Fn, Line}} <- lists:zip(lists:seq(0, length(Stack) - 1), Stack)
+    ],
+    {ok, undefined, pinchpi_context:write_output(Ctx, iolist_to_binary(Lines))};
 dispatch_ctx(<<"getenv">>, [], Ctx) ->
     Env = pinchpi_context:io_op(get_env, Ctx),
     Arr = maps:fold(

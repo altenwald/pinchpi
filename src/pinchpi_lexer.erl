@@ -88,8 +88,11 @@ find_php_open(Bin, Pos) ->
             {none, Bin};
         <<Html:Pos/binary, "<?=", Rest/binary>> ->
             {open_echo, Html, Rest};
-        <<Html:Pos/binary, "<?php", C, Rest/binary>> when
-            C =:= $\s; C =:= $\t; C =:= $\r; C =:= $\n
+        <<Html:Pos/binary, "<?", P, H, P2, C, Rest/binary>> when
+            (P =:= $p orelse P =:= $P) andalso
+                (H =:= $h orelse H =:= $H) andalso
+                (P2 =:= $p orelse P2 =:= $P) andalso
+                (C =:= $\s orelse C =:= $\t orelse C =:= $\r orelse C =:= $\n)
         ->
             Left =
                 case C of
@@ -97,7 +100,11 @@ find_php_open(Bin, Pos) ->
                     _ -> Rest
                 end,
             {open_php, Html, Left};
-        <<Html:Pos/binary, "<?php">> ->
+        <<Html:Pos/binary, "<?", P, H, P2>> when
+            (P =:= $p orelse P =:= $P) andalso
+                (H =:= $h orelse H =:= $H) andalso
+                (P2 =:= $p orelse P2 =:= $P)
+        ->
             {open_php, Html, <<>>};
         _ ->
             find_php_open(Bin, Pos + 1)

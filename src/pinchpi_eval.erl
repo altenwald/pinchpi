@@ -255,15 +255,7 @@ eval_node(
                     }),
                     pinchpi_object:call_method(Arr, <<"offsetGet">>, [Arg], false, Ctx2);
                 false ->
-                    Ctx3 =
-                        case Arr of
-                            undefined ->
-                                emit_php_error(
-                                    2, <<"Trying to access array offset on null">>, Line, Ctx2
-                                );
-                            _ ->
-                                Ctx2
-                        end,
+                    Ctx3 = warn_invalid_index(Arr, Key, Line, Ctx2),
                     {eval_index_get(Arr, Key), Ctx3}
             end
     end;
@@ -673,7 +665,7 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, 
                 {{throw, _} = Sig, Ctx2} ->
                     {Sig, Ctx2};
                 {RVal, Ctx2} ->
-                    eval_checked_binop(Op, LVal, RVal, Ctx2)
+                    eval_binop_checked(Op, LVal, RVal, Ctx2)
             end
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := Op, expr := Expr}, Ctx) ->
@@ -937,9 +929,41 @@ eval_foreach(
 ) when Cls =:= <<"ArrayIterator">> orelse Cls =:= <<"ArrayObject">> ->
     Pairs = pinchpi_spl:to_pairs(Obj, Ctx),
     eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx);
-eval_foreach(Arr, KeyNode, ValNode, RefTarget, Body, Ctx) ->
+eval_foreach(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Props},
+    KeyNode,
+    ValNode,
+    RefTarget,
+    Body,
+    Ctx
+) ->
+    PropMap =
+        case pinchpi_struct:is_struct(Props, 'Elixir.PinchPi.Runtime.MemRef') of
+            true ->
+                case pinchpi_context:read_heap(Ctx, Props) of
+                    {ok, M} when is_map(M) -> M;
+                    _ -> #{}
+                end;
+            false when is_map(Props) ->
+                Props;
+            _ ->
+                #{}
+        end,
+    Pairs = [
+        {K, V}
+     || {K, V} <- lists:sort(maps:to_list(PropMap)),
+        binary:part(K, 0, min(2, byte_size(K))) =/= <<"__">>
+    ],
+    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx);
+eval_foreach(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, KeyNode, ValNode, RefTarget, Body, Ctx
+) ->
     Pairs = pinchpi_array:to_list(Arr),
-    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx).
+    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx);
+eval_foreach(Other, _KeyNode, _ValNode, _RefTarget, _Body, Ctx) ->
+    Type = php_type_name(Other),
+    Msg = <<"foreach() argument must be of type array|object, ", Type/binary, " given">>,
+    {undefined, emit_php_error(2, Msg, 1, Ctx)}.
 
 eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     case pinchpi_generator:call_method(Gen, <<"valid">>, [], Ctx) of
@@ -1467,20 +1491,35 @@ to_php_int(_) ->
     0.
 
 -spec to_php_num(term()) -> number().
-to_php_num(N) when is_number(N) -> N;
+to_php_num(N) when is_number(N) ->
+    N;
 to_php_num(Bin) when is_binary(Bin) ->
-    try
-        binary_to_integer(Bin)
-    catch
-        error:badarg ->
-            try
-                binary_to_float(Bin)
-            catch
-                error:badarg -> 0
-            end
+    case parse_php_num_strict(Bin) of
+        {ok, N} -> N;
+        error -> 0
     end;
 to_php_num(Other) ->
     to_php_int(Other).
+
+-spec parse_php_num_strict(binary()) -> {ok, number()} | error.
+parse_php_num_strict(Bin) ->
+    Trimmed = string:trim(Bin),
+    Norm =
+        case Trimmed of
+            <<".", R/binary>> -> <<"0.", R/binary>>;
+            <<"-.", R/binary>> -> <<"-0.", R/binary>>;
+            _ -> Trimmed
+        end,
+    try
+        {ok, binary_to_integer(Norm)}
+    catch
+        error:badarg ->
+            try
+                {ok, binary_to_float(Norm)}
+            catch
+                error:badarg -> error
+            end
+    end.
 
 -spec to_php_string(term()) -> binary().
 to_php_string(Bin) when is_binary(Bin) -> Bin;
@@ -1821,6 +1860,39 @@ lookup_var(Name, Line, Ctx) ->
             {undefined, Ctx1}
     end.
 
+warn_invalid_index(undefined, _Key, Line, Ctx) ->
+    emit_php_error(2, <<"Trying to access array offset on null">>, Line, Ctx);
+warn_invalid_index(Bin, Key, Line, Ctx) when is_binary(Bin) andalso is_binary(Key) ->
+    case parse_php_num_strict(Key) of
+        {ok, _} ->
+            Ctx;
+        error ->
+            emit_php_error(2, <<"Illegal string offset \"", Key/binary, "\"">>, Line, Ctx)
+    end;
+warn_invalid_index(_, _, _, Ctx) ->
+    Ctx.
+
+eval_binop_checked(Op, LVal, RVal, Ctx) when
+    Op =:= '+' orelse Op =:= '-' orelse Op =:= '*' orelse Op =:= '/' orelse Op =:= '**'
+->
+    case is_bad_arith_operand(LVal) orelse is_bad_arith_operand(RVal) of
+        true ->
+            T1 = php_type_name(LVal),
+            T2 = php_type_name(RVal),
+            OpBin = atom_to_binary(Op),
+            Msg = <<"Unsupported operand types: ", T1/binary, " ", OpBin/binary, " ", T2/binary>>,
+            throw_php_error(<<"TypeError">>, Msg, Ctx);
+        false ->
+            eval_checked_binop(Op, LVal, RVal, Ctx)
+    end;
+eval_binop_checked(Op, LVal, RVal, Ctx) ->
+    eval_checked_binop(Op, LVal, RVal, Ctx).
+
+is_bad_arith_operand(V) when is_binary(V) ->
+    parse_php_num_strict(V) =:= error;
+is_bad_arith_operand(_) ->
+    false.
+
 -spec eval_mod_op(term(), term(), pos_integer(), pinchpi_context:ctx()) ->
     {integer(), pinchpi_context:ctx()}.
 eval_mod_op(LVal, RVal, Line, Ctx) ->
@@ -1941,6 +2013,10 @@ assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) when
     {NewBin, AssignedByte} = set_string_byte(CurTarget, to_string_offset(Key), ValBin),
     {_, Ctx3} = assign_target(Target, NewBin, Ctx2b),
     {AssignedByte, Ctx3};
+assign_non_object_index(_Target, CurTarget, _IdxExpr, _Val, Ctx) when
+    is_integer(CurTarget) orelse is_float(CurTarget) orelse is_boolean(CurTarget)
+->
+    throw_php_error(<<"Error">>, <<"Cannot use a scalar value as an array">>, Ctx);
 assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) ->
     Arr0 =
         case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
