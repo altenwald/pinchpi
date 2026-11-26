@@ -469,21 +469,29 @@ parse_modifiers([{t_protected, _}, {'(', _}, {t_string, _, <<"set">>}, {')', _} 
     parse_modifiers(Rest, Acc);
 parse_modifiers([{t_private, _}, {'(', _}, {t_string, _, <<"set">>}, {')', _} | Rest], Acc) ->
     parse_modifiers(Rest, Acc);
-parse_modifiers([{t_public, _} | Rest], Acc) ->
+parse_modifiers([{t_public, Line} | Rest], Acc) ->
+    check_dup_vis(Line, Acc),
     parse_modifiers(Rest, Acc#{visibility => public});
-parse_modifiers([{t_protected, _} | Rest], Acc) ->
+parse_modifiers([{t_protected, Line} | Rest], Acc) ->
+    check_dup_vis(Line, Acc),
     parse_modifiers(Rest, Acc#{visibility => protected});
-parse_modifiers([{t_private, _} | Rest], Acc) ->
+parse_modifiers([{t_private, Line} | Rest], Acc) ->
+    check_dup_vis(Line, Acc),
     parse_modifiers(Rest, Acc#{visibility => private});
-parse_modifiers([{t_var, _} | Rest], Acc) ->
+parse_modifiers([{t_var, Line} | Rest], Acc) ->
+    check_dup_vis(Line, Acc),
     parse_modifiers(Rest, Acc#{visibility => public});
-parse_modifiers([{t_static, _} | Rest], Acc) ->
+parse_modifiers([{t_static, Line} | Rest], Acc) ->
+    check_dup_mod(static, Line, <<"static">>, Acc),
     parse_modifiers(Rest, Acc#{static => true});
-parse_modifiers([{t_abstract, _} | Rest], Acc) ->
+parse_modifiers([{t_abstract, Line} | Rest], Acc) ->
+    check_dup_mod(abstract, Line, <<"abstract">>, Acc),
     parse_modifiers(Rest, Acc#{abstract => true});
-parse_modifiers([{t_final, _} | Rest], Acc) ->
+parse_modifiers([{t_final, Line} | Rest], Acc) ->
+    check_dup_mod(final, Line, <<"final">>, Acc),
     parse_modifiers(Rest, Acc#{final => true});
-parse_modifiers([{t_readonly, _} | Rest], Acc) ->
+parse_modifiers([{t_readonly, Line} | Rest], Acc) ->
+    check_dup_mod(readonly, Line, <<"readonly">>, Acc),
     parse_modifiers(Rest, Acc#{readonly => true});
 parse_modifiers(Tokens, Acc) ->
     {Acc, Tokens}.
@@ -511,3 +519,18 @@ parse_opt_default([{'=', _} | Rest]) ->
     pinchpi_parser_expr:parse_expr(Rest);
 parse_opt_default(Tokens) ->
     {undefined, Tokens}.
+
+check_dup_vis(Line, #{visibility := _}) ->
+    pinchpi_parser_rd:compile_error(Line, <<"Multiple access type modifiers are not allowed">>);
+check_dup_vis(_, _) ->
+    ok.
+
+check_dup_mod(Key, Line, Label, Acc) ->
+    case maps:is_key(Key, Acc) of
+        true ->
+            pinchpi_parser_rd:compile_error(
+                Line, <<"Multiple ", Label/binary, " modifiers are not allowed">>
+            );
+        false ->
+            ok
+    end.

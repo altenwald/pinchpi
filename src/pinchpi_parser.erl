@@ -6,7 +6,7 @@
 
 -type parse_error() ::
     pinchpi_lexer:lex_error()
-    | {syntax_error, pos_integer(), term()}.
+    | {syntax_error | compile_error, pos_integer(), term()}.
 
 -spec parse(binary()) -> {ok, [pinchpi_struct:struct_map()]} | {error, parse_error()}.
 parse(Bin) when is_binary(Bin) ->

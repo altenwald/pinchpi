@@ -13,6 +13,7 @@
     parse_implements_opt/1,
     parse_name/1,
     syntax_error/1,
+    compile_error/2,
     tok_line/1,
     tok_val/1
 ]).
@@ -22,14 +23,17 @@ ast(Kind, Fields) ->
     pinchpi_struct:ast(Kind, Fields).
 
 -spec parse([pinchpi_lexer:token()]) ->
-    {ok, [pinchpi_struct:struct_map()]} | {error, {syntax_error, pos_integer(), term()}}.
+    {ok, [pinchpi_struct:struct_map()]}
+    | {error, {syntax_error | compile_error, pos_integer(), term()}}.
 parse(Tokens) ->
     try
         {AST, _Rest} = parse_top_items(Tokens, []),
         {ok, lists:flatten(AST)}
     catch
         error:{pinchpi_syntax, Line, Msg} ->
-            {error, {syntax_error, Line, Msg}}
+            {error, {syntax_error, Line, Msg}};
+        error:{pinchpi_compile, Line, Msg} ->
+            {error, {compile_error, Line, Msg}}
     end.
 
 %% Delegations used by pinchpi_parser_expr
@@ -56,6 +60,10 @@ syntax_error([Tok | _]) ->
     Line = tok_line(Tok),
     Msg = iolist_to_binary(io_lib:format("syntax error before: ~p", [Tok])),
     erlang:error({pinchpi_syntax, Line, Msg}).
+
+-spec compile_error(pos_integer(), binary()) -> no_return().
+compile_error(Line, Msg) ->
+    erlang:error({pinchpi_compile, Line, Msg}).
 
 %%--------------------------------------------------------------------
 %% Top-level items

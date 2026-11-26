@@ -56,6 +56,8 @@ eval_stmts([Stmt | Rest], Ctx) ->
             {Sig, Ctx1};
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {{break, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{continue, _} = Sig, Ctx1} ->
@@ -196,6 +198,16 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items}, Ctx)
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+        target := _Target,
+        index := undefined,
+        line := Line
+    },
+    Ctx
+) ->
+    {{fatal, <<"Cannot use [] for reading">>, Line}, Ctx};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
         target := Target,
         index := Idx,
         line := Line
@@ -241,22 +253,67 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args}, Ctx) ->
     pinchpi_func:call(Name, Args, Ctx);
 eval_node(
-    #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name, extends := Ext} = ClassDef, Ctx
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
+        name := Name,
+        extends := Ext,
+        members := Members,
+        is_abstract := IsAbs,
+        line := Line
+    } = ClassDef,
+    Ctx
 ) ->
-    case Ext of
-        Parent when is_binary(Parent) ->
-            case pinchpi_context:get_class(Ctx, Parent) of
-                {ok, #{is_final := true}} ->
-                    Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
-                    throw_php_error(<<"Error">>, Msg, Ctx);
+    HasAbsMethod = lists:any(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', body := undefined}) -> true;
+            (_) -> false
+        end,
+        Members
+    ),
+    case (not IsAbs) andalso HasAbsMethod of
+        true ->
+            Msg =
+                <<"Class ", Name/binary,
+                    " contains 1 abstract method and must therefore be declared abstract">>,
+            {{fatal, Msg, Line}, Ctx};
+        false ->
+            case Ext of
+                Parent when is_binary(Parent) ->
+                    case pinchpi_context:get_class(Ctx, Parent) of
+                        {ok, #{is_final := true}} ->
+                            Msg =
+                                <<"Class ", Name/binary, " cannot extend final class ",
+                                    Parent/binary>>,
+                            throw_php_error(<<"Error">>, Msg, Ctx);
+                        _ ->
+                            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+                    end;
                 _ ->
                     {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
-            end;
-        _ ->
-            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+            end
     end;
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := Name} = EnumDef, Ctx) ->
-    {undefined, pinchpi_context:register_class(Ctx, Name, EnumDef)};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.EnumDef',
+        name := Name,
+        members := Members,
+        line := Line
+    } = EnumDef,
+    Ctx
+) ->
+    HasProp = lists:any(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.PropDef'}) -> true;
+            (_) -> false
+        end,
+        Members
+    ),
+    case HasProp of
+        true ->
+            {{fatal, <<"Enum ", Name/binary, " cannot include properties">>, Line}, Ctx};
+        false ->
+            {undefined, pinchpi_context:register_class(Ctx, Name, EnumDef)}
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.NewExpr',
@@ -475,6 +532,8 @@ eval_node(
     case eval_node(Cond, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {CondVal, Ctx1} ->
             case to_php_bool(CondVal) of
                 true -> eval_node(Then, Ctx1);
@@ -523,6 +582,8 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {LVal, Ctx1} ->
             case eval_node(R, Ctx1) of
@@ -620,6 +681,8 @@ eval_do_while(Cond, Body, Ctx) ->
         {{return, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{break, 1}, Ctx1} ->
             {undefined, Ctx1};
@@ -736,6 +799,8 @@ eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     case pinchpi_generator:call_method(Gen, <<"valid">>, [], Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {true, Ctx1} ->
             {K, Ctx2} = pinchpi_generator:call_method(Gen, <<"key">>, [], Ctx1),
             {V, Ctx3} = pinchpi_generator:call_method(Gen, <<"current">>, [], Ctx2),
@@ -834,8 +899,23 @@ eval_array_lit(
 
 -spec assign_target(pinchpi_struct:struct_map(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"this">>, line := L}, _Val, Ctx
+) ->
+    {{fatal, <<"Cannot re-assign $this">>, L}, Ctx};
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"GLOBALS">>, line := L}, _Val, Ctx
+) ->
+    {
+        {fatal, <<"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax">>, L},
+        Ctx
+    };
 assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Val, Ctx) ->
     {Val, pinchpi_context:set_var(Ctx, Name, Val)};
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', nullsafe := true, line := L}, _Val, Ctx
+) ->
+    {{fatal, <<"Can't use nullsafe operator in write context">>, L}, Ctx};
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}, Val, Ctx
 ) ->
@@ -1244,6 +1324,9 @@ format_uncaught(
             <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
                 " in /eval:1\nStack trace:\n#0 {main}\n  thrown in /eval on line 1\n">>
     end;
+format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
+    LineBin = integer_to_binary(Line),
+    <<Out/binary, "\nFatal error: ", Msg/binary, " in /eval on line ", LineBin/binary, "\n">>;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
 
@@ -1386,6 +1469,8 @@ eval_echo_list([], Ctx) ->
 eval_echo_list([Expr | Rest], Ctx) ->
     case eval_node(Expr, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {Val, NextCtx} ->
             {Str, FinalCtx} = to_php_string_ctx(Val, NextCtx),

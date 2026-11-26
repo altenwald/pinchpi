@@ -26,6 +26,11 @@ run_one(Path) ->
             try pinchpi_eval:run(Code, RunOpts) of
                 {ok, Out, _} ->
                     check_expect(Out, Sections);
+                {error, {compile_error, Line, Msg}} ->
+                    ErrOut = iolist_to_binary(
+                        io_lib:format("Fatal error: ~s in /eval on line ~p~n", [Msg, Line])
+                    ),
+                    check_expect(ErrOut, Sections);
                 {error, {syntax_error, Line, Msg}} ->
                     ErrOut = iolist_to_binary(
                         io_lib:format("Parse error: ~s in /eval on line ~p~n", [Msg, Line])
