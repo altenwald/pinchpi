@@ -266,7 +266,12 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     pinchpi_io:get_stdout(IoMod, IoState).
 
 -spec io_op(
-    {set_stdout | write_stderr, binary()} | {read_stdin, term()} | get_stderr | get_env, ctx()
+    {set_stdout | write_stderr, binary()}
+    | {read_stdin, term()}
+    | get_stderr
+    | get_env
+    | list_classes,
+    ctx()
 ) ->
     term().
 io_op({set_stdout, Bin}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) when is_binary(Bin) ->
@@ -279,7 +284,12 @@ io_op({read_stdin, Req}, #ctx{io_mod = IoMod, io_state = IoState} = Ctx) ->
 io_op(get_stderr, #ctx{io_mod = IoMod, io_state = IoState}) ->
     pinchpi_io:get_stderr(IoMod, IoState);
 io_op(get_env, #ctx{env = Env}) ->
-    Env.
+    Env;
+io_op(list_classes, #ctx{classes = Classes}) ->
+    [
+        maps:get(name, Def, K)
+     || {K, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef'} = Def} <- maps:to_list(Classes)
+    ].
 
 -spec resolve_include(ctx(), atom(), binary()) ->
     {ok, binary(), module(), map(), ctx()} | {already_included, ctx()} | error.

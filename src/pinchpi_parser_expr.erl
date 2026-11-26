@@ -333,6 +333,16 @@ infix_bp(_) -> none.
 -spec parse_static_after(binary() | ast(), pos_integer(), [token()]) -> {ast(), [token()]}.
 parse_static_after(Class, L, [{t_class, _} | Rest]) ->
     {pinchpi_struct:ast(static_access, #{class => Class, member => <<"class">>, line => L}), Rest};
+parse_static_after(Class, L, [{t_variable, _, VName}, {'(', _} | Rest1]) ->
+    {Args, Rest2} = parse_arg_list(Rest1),
+    Rest3 = expect(')', Rest2),
+    MethodVar = pinchpi_struct:ast(variable, #{name => VName, line => L}),
+    {
+        pinchpi_struct:ast(static_call, #{
+            class => Class, method => MethodVar, args => Args, line => L
+        }),
+        Rest3
+    };
 parse_static_after(Class, L, [{t_variable, _, VName} | Rest]) ->
     Member = <<"$", VName/binary>>,
     {pinchpi_struct:ast(static_access, #{class => Class, member => Member, line => L}), Rest};

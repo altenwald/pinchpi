@@ -8,6 +8,7 @@
     call_static/4,
     clone_instance/2,
     static_access/3,
+    set_static/4,
     instance_of/3,
     to_string/2,
     method_exists/3
@@ -190,10 +191,17 @@ clone_instance(_, Ctx) ->
 
 -spec call_static(
     binary() | pinchpi_struct:struct_map(),
-    binary(),
+    binary() | pinchpi_struct:struct_map(),
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
+call_static(RawClassRef, MethodExpr, ArgNodes, Ctx) when is_map(MethodExpr) ->
+    case pinchpi_eval:eval_expr(MethodExpr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {MethodVal, Ctx1} ->
+            call_static(RawClassRef, pinchpi_eval:to_php_string(MethodVal), ArgNodes, Ctx1)
+    end;
 call_static(RawClassRef, MethodName, first_class_callable, Ctx) when is_binary(RawClassRef) ->
     ClassName = resolve_class_ref(RawClassRef, Ctx),
     P = pinchpi_struct:ast(param, #{name => <<"__a">>, variadic => true}),
@@ -387,7 +395,12 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
                     throw_obj_error(Msg, Ctx)
             end;
         error ->
-            invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx)
+            case pinchpi_context:get_class(Ctx, ClassName) of
+                {ok, _} ->
+                    invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx);
+                error ->
+                    throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
+            end
     end.
 
 -spec throw_obj_error(binary(), pinchpi_context:ctx()) ->
@@ -1007,17 +1020,11 @@ static_access(RawClassName, <<"$", PropName/binary>>, Ctx) when is_binary(RawCla
     ClassName = resolve_class_ref(RawClassName, Ctx),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{members := Members}} ->
-            case
-                [
-                    D
-                 || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N, default := D} <-
-                        Members,
-                    N =:= PropName
-                ]
-            of
-                [undefined | _] -> {undefined, Ctx};
-                [DefaultExpr | _] -> pinchpi_eval:eval_expr(DefaultExpr, Ctx);
-                [] -> {undefined, Ctx}
+            case erlang:get({pinchpi_static_prop, string:lowercase(ClassName), PropName}) of
+                {ok, StoredVal} ->
+                    {StoredVal, Ctx};
+                undefined ->
+                    read_static_default(Members, PropName, Ctx)
             end;
         error ->
             throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
@@ -1048,8 +1055,42 @@ static_access(RawEnumName, CaseName, Ctx) ->
                     find_const_in_parents(Parents, CaseName, EnumName, Ctx)
             end;
         _ ->
-            erlang:error({undefined_class_constant, EnumName, CaseName})
+            throw_obj_error(<<"Class \"", EnumName/binary, "\" not found">>, Ctx)
     end.
+
+-spec read_static_default([pinchpi_struct:struct_map()], binary(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+read_static_default(Members, PropName, Ctx) ->
+    case
+        [
+            D
+         || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N, default := D} <-
+                Members,
+            N =:= PropName
+        ]
+    of
+        [undefined | _] -> {undefined, Ctx};
+        [DefaultExpr | _] -> pinchpi_eval:eval_expr(DefaultExpr, Ctx);
+        [] -> {undefined, Ctx}
+    end.
+
+-spec set_static(
+    binary() | pinchpi_struct:struct_map(), binary(), term(), pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+set_static(ClassExpr, Member, Val, Ctx) when is_map(ClassExpr) ->
+    {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
+    set_static(extract_class_name(Target), Member, Val, Ctx1);
+set_static(RawClassName, <<"$", PropName/binary>>, Val, Ctx) when is_binary(RawClassName) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx),
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, _} ->
+            erlang:put({pinchpi_static_prop, string:lowercase(ClassName), PropName}, {ok, Val}),
+            {Val, Ctx};
+        error ->
+            throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
+    end;
+set_static(_RawClassName, _Member, Val, Ctx) ->
+    {Val, Ctx}.
 
 find_const_in_parents([], CaseName, OrigCls, _Ctx) ->
     erlang:error({undefined_class_constant, OrigCls, CaseName});

@@ -30,13 +30,14 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
     end.
 
 run_validated(AST, Opts) ->
-    Ctx0 = pinchpi_context:new(Opts),
+    Ctx0 = hoist_functions(AST, pinchpi_context:new(Opts)),
     try
         {Result, Ctx1} = eval_stmts(AST, Ctx0),
         Output = format_uncaught(Result, pinchpi_context:get_output(Ctx1), Ctx1),
         {ok, Output, unwrap_val(Result)}
     after
         [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
+        [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
         erlang:erase(pinchpi_ob_stack),
         erlang:erase(pinchpi_strict_types),
         erlang:erase(pinchpi_called_class),
@@ -172,11 +173,12 @@ eval_node(
     Ctx1 = pinchpi_context:bind_ref(Ctx, TargetName, SourceName),
     {pinchpi_context:get_var(Ctx1, TargetName), Ctx1};
 eval_node(
-    #{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target, expr := Expr},
+    #{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target, expr := Expr, line := Line},
     Ctx
 ) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
-    assign_target(Target, Val, Ctx1);
+    Ctx2 = maybe_warn_assign_ref(Expr, Line, Ctx1),
+    assign_target(Target, Val, Ctx2);
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ForStmt',
@@ -1069,15 +1071,21 @@ assign_target(
             ),
             {Val, Ctx2};
         false ->
-            Arr0 =
-                case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
-                    true -> CurTarget;
-                    false -> pinchpi_array:new()
-                end,
-            {Arr1, Ctx2} = update_array_elem(Arr0, IdxExpr, Val, Ctx1),
-            {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
-            {Val, Ctx3}
+            assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx1)
     end;
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member},
+    Val,
+    Ctx
+) when is_binary(Member) ->
+    pinchpi_object:set_static(Class, Member, Val, Ctx);
+assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := MemberExpr},
+    Val,
+    Ctx
+) ->
+    {MemberVal, Ctx1} = eval_node(MemberExpr, Ctx),
+    pinchpi_object:set_static(Class, to_php_string(MemberVal), Val, Ctx1);
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items},
     Val,
@@ -1738,10 +1746,91 @@ eval_cast(object, Val) ->
 -spec eval_index_get(term(), term()) -> term().
 eval_index_get(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key) ->
     pinchpi_array:get(Arr, Key);
-eval_index_get(Bin, Key) when is_binary(Bin) andalso is_integer(Key) andalso Key >= 0 ->
-    case Key < byte_size(Bin) of
-        true -> <<(binary:at(Bin, Key))>>;
+eval_index_get(Bin, Key) when is_binary(Bin) ->
+    Offset = to_string_offset(Key),
+    case is_integer(Offset) andalso Offset >= 0 andalso Offset < byte_size(Bin) of
+        true -> <<(binary:at(Bin, Offset))>>;
         false -> <<>>
     end;
 eval_index_get(_, _) ->
     undefined.
+
+-spec hoist_functions([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+    pinchpi_context:ctx().
+hoist_functions(AST, Ctx) ->
+    lists:foldl(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Acc) ->
+                pinchpi_context:register_func(Acc, Name, FnDef);
+            (_, Acc) ->
+                Acc
+        end,
+        Ctx,
+        AST
+    ).
+
+-spec maybe_warn_assign_ref(pinchpi_struct:struct_map(), pos_integer(), pinchpi_context:ctx()) ->
+    pinchpi_context:ctx().
+maybe_warn_assign_ref(#{'__struct__' := Struct}, Line, Ctx) when
+    Struct =:= 'Elixir.PinchPi.AST.Call' orelse
+        Struct =:= 'Elixir.PinchPi.AST.MethodCall' orelse
+        Struct =:= 'Elixir.PinchPi.AST.StaticCall'
+->
+    emit_php_error(8, <<"Only variables should be assigned by reference">>, Line, Ctx);
+maybe_warn_assign_ref(_, _, Ctx) ->
+    Ctx.
+
+-spec assign_non_object_index(
+    pinchpi_struct:struct_map(),
+    term(),
+    pinchpi_struct:struct_map() | undefined,
+    term(),
+    pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) when
+    is_binary(CurTarget) andalso IdxExpr =/= undefined
+->
+    {Key, Ctx2} = eval_node(IdxExpr, Ctx),
+    NewBin = set_string_byte(CurTarget, to_string_offset(Key), to_php_string(Val)),
+    {_, Ctx3} = assign_target(Target, NewBin, Ctx2),
+    {Val, Ctx3};
+assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) ->
+    Arr0 =
+        case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
+            true -> CurTarget;
+            false -> pinchpi_array:new()
+        end,
+    {Arr1, Ctx2} = update_array_elem(Arr0, IdxExpr, Val, Ctx),
+    {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
+    {Val, Ctx3}.
+
+-spec to_string_offset(term()) -> integer() | error.
+to_string_offset(K) when is_integer(K) ->
+    K;
+to_string_offset(K) when is_binary(K) ->
+    case string:to_integer(K) of
+        {Int, _} when is_integer(Int) -> Int;
+        _ -> error
+    end;
+to_string_offset(_) ->
+    error.
+
+-spec set_string_byte(binary(), integer() | error, binary()) -> binary().
+set_string_byte(Bin, Offset, ValBin) when is_integer(Offset) andalso Offset >= 0 ->
+    Byte =
+        case ValBin of
+            <<B, _/binary>> -> B;
+            <<>> -> $\s
+        end,
+    Len = byte_size(Bin),
+    case Offset < Len of
+        true ->
+            <<Pre:Offset/binary, _, Post/binary>> = Bin,
+            <<Pre/binary, Byte, Post/binary>>;
+        false ->
+            PadLen = Offset - Len,
+            Pad = binary:copy(<<" ">>, PadLen),
+            <<Bin/binary, Pad/binary, Byte>>
+    end;
+set_string_byte(Bin, _, _) ->
+    Bin.

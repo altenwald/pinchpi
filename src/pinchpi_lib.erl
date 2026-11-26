@@ -127,6 +127,8 @@ dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
 dispatch_ctx(<<"class_exists">>, [Name | _], Ctx) when is_binary(Name) ->
     {ok, pinchpi_context:get_class(Ctx, Name) =/= error, Ctx};
+dispatch_ctx(<<"get_declared_classes">>, [], Ctx) ->
+    {ok, list_to_php_array(pinchpi_context:io_op(list_classes, Ctx)), Ctx};
 dispatch_ctx(<<"class_alias">>, [Orig, Alias | _], Ctx) when
     is_binary(Orig) andalso is_binary(Alias)
 ->
@@ -404,6 +406,7 @@ has_builtin(Name) when is_binary(Name) ->
             <<"printf">>,
             <<"sprintf">>,
             <<"class_exists">>,
+            <<"get_declared_classes">>,
             <<"class_alias">>,
             <<"interface_exists">>,
             <<"trait_exists">>,
