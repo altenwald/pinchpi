@@ -8,6 +8,10 @@
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
+dispatch(<<"urldecode">>, [S]) when is_binary(S) ->
+    {ok, php_urldecode(S)};
+dispatch(<<"urlencode">>, [S]) when is_binary(S) ->
+    {ok, php_urlencode(S)};
 dispatch(<<"strlen">>, [S]) when is_binary(S) ->
     {ok, byte_size(S)};
 dispatch(<<"strlen">>, [V]) when is_number(V) orelse is_boolean(V) orelse V =:= undefined ->
@@ -301,6 +305,36 @@ compute_len(Avail, Len) when Len >= 0 ->
     min(Avail, Len);
 compute_len(Avail, Len) ->
     max(0, Avail + Len).
+
+php_urlencode(Bin) ->
+    iolist_to_binary([urlencode_byte(B) || <<B>> <= Bin]).
+
+urlencode_byte($\s) ->
+    $+;
+urlencode_byte(B) when
+    (B >= $0 andalso B =< $9) orelse
+        (B >= $a andalso B =< $z) orelse
+        (B >= $A andalso B =< $Z) orelse
+        B =:= $- orelse
+        B =:= $_ orelse
+        B =:= $.
+->
+    B;
+urlencode_byte(B) ->
+    io_lib:format("%~2.16.0B", [B]).
+
+php_urldecode(<<>>) ->
+    <<>>;
+php_urldecode(<<$+, Rest/binary>>) ->
+    <<" ", (php_urldecode(Rest))/binary>>;
+php_urldecode(<<$%, H1, H2, Rest/binary>>) ->
+    try list_to_integer([H1, H2], 16) of
+        Byte -> <<Byte, (php_urldecode(Rest))/binary>>
+    catch
+        error:badarg -> <<$%, (php_urldecode(<<H1, H2, Rest/binary>>))/binary>>
+    end;
+php_urldecode(<<C, Rest/binary>>) ->
+    <<C, (php_urldecode(Rest))/binary>>.
 
 -spec to_bin(term()) -> binary().
 to_bin(B) when is_binary(B) -> B;

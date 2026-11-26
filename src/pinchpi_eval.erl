@@ -253,7 +253,16 @@ eval_node(
                     }),
                     pinchpi_object:call_method(Arr, <<"offsetGet">>, [Arg], false, Ctx2);
                 false ->
-                    {eval_index_get(Arr, Key), Ctx2}
+                    Ctx3 =
+                        case Arr of
+                            undefined ->
+                                emit_php_error(
+                                    2, <<"Trying to access array offset on null">>, Line, Ctx2
+                                );
+                            _ ->
+                                Ctx2
+                        end,
+                    {eval_index_get(Arr, Key), Ctx3}
             end
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Ctx) ->
@@ -359,9 +368,13 @@ eval_node(
     },
     Ctx
 ) ->
-    {Obj, Ctx1} = eval_node(Target, Ctx),
-    {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
-    pinchpi_object:get_prop(Obj, PropName, NS, Ctx2);
+    case eval_node(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Obj, Ctx1} ->
+            {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
+            pinchpi_object:get_prop(Obj, PropName, NS, Ctx2)
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
@@ -390,9 +403,13 @@ eval_node(
     },
     Ctx
 ) ->
-    {Obj, Ctx1} = eval_node(Target, Ctx),
-    {MethodName, Ctx2} = resolve_member_name(Method, Ctx1),
-    pinchpi_object:call_method(Obj, MethodName, Args, NS, Ctx2);
+    case eval_node(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Obj, Ctx1} ->
+            {MethodName, Ctx2} = resolve_member_name(Method, Ctx1),
+            pinchpi_object:call_method(Obj, MethodName, Args, NS, Ctx2)
+    end;
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
 ) when is_map(Member) ->
@@ -545,6 +562,13 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value :
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := null}, Ctx) ->
     {undefined, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) ->
+    FnName =
+        case erlang:get(pinchpi_call_stack) of
+            [{Fn, _} | _] -> Fn;
+            _ -> <<>>
+        end,
+    {FnName, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
     {Val, Ctx};
 eval_node(
@@ -1793,21 +1817,27 @@ normalize_php_num(N) ->
 -spec flush_ob_stack(pinchpi_context:ctx()) -> pinchpi_context:ctx().
 flush_ob_stack(Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, Cb} | Rest] ->
+        [{Prev, Cb, IsStart} | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
             erlang:put(pinchpi_ob_stack, Rest),
-            {Transformed, Ctx1} = apply_ob_cb(Cb, Cur, Ctx),
+            Flags =
+                case IsStart of
+                    true -> 9;
+                    false -> 8
+                end,
+            {Transformed, Ctx1} = apply_ob_cb(Cb, Cur, Flags, Ctx),
             Ctx2 = pinchpi_context:io_op({set_stdout, <<Prev/binary, Transformed/binary>>}, Ctx1),
             flush_ob_stack(Ctx2);
         _ ->
             Ctx
     end.
 
--spec apply_ob_cb(term(), binary(), pinchpi_context:ctx()) -> {binary(), pinchpi_context:ctx()}.
-apply_ob_cb(undefined, Buf, Ctx) ->
+-spec apply_ob_cb(term(), binary(), integer(), pinchpi_context:ctx()) ->
+    {binary(), pinchpi_context:ctx()}.
+apply_ob_cb(undefined, Buf, _Flags, Ctx) ->
     {Buf, Ctx};
-apply_ob_cb(Cb, Buf, Ctx) ->
-    {Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [{undefined, Buf}], Ctx),
+apply_ob_cb(Cb, Buf, Flags, Ctx) ->
+    {Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx),
     {to_php_string(Res), Ctx1}.
 
 -spec hoist_functions([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->

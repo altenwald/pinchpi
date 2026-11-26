@@ -71,15 +71,7 @@ call(<<"settype">>, [VarArg, TypeArg], Ctx) ->
     end);
 call(<<"array_walk">>, [ArrArg, CbArg], Ctx) ->
     eval_no_throw([ArrArg, CbArg], Ctx, fun([{_, Arr}, {_, Cb}], Ctx1) ->
-        Ctx2 = lists:foldl(
-            fun({K, V}, AccCtx) ->
-                {_, NextCtx} = invoke_callable(Cb, [{undefined, V}, {undefined, K}], AccCtx),
-                NextCtx
-            end,
-            Ctx1,
-            pinchpi_array:to_list(Arr)
-        ),
-        {true, Ctx2}
+        walk_array_items(pinchpi_array:to_list(Arr), Cb, Ctx1)
     end);
 call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
     eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
@@ -132,6 +124,14 @@ call(CalleeNode, ArgNodes, Ctx) ->
     end.
 
 %% Internal helpers
+
+walk_array_items([], _Cb, Ctx) ->
+    {true, Ctx};
+walk_array_items([{K, V} | Rest], Cb, Ctx) ->
+    case invoke_callable(Cb, [{undefined, V}, {undefined, K}], Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {_, Ctx1} -> walk_array_items(Rest, Cb, Ctx1)
+    end.
 
 -spec maybe_update_var(pinchpi_struct:struct_map(), term(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().

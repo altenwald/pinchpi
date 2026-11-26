@@ -52,6 +52,12 @@ try_stateless([Fun | Rest], Name, Args) ->
 list_to_php_array(Items) ->
     lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Items).
 
+run_ob_cb(undefined, Buf, _Flags, Ctx) ->
+    {Buf, Ctx};
+run_ob_cb(Cb, Buf, Flags, Ctx) ->
+    {Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx),
+    {pinchpi_eval:to_php_string(Res), Ctx1}.
+
 -spec dispatch_ctx(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
@@ -67,11 +73,11 @@ dispatch_ctx(<<"ob_start">>, Args, Ctx) ->
             [F | _] -> F;
             [] -> undefined
         end,
-    erlang:put(pinchpi_ob_stack, [{pinchpi_context:get_output(Ctx), Cb} | Stack]),
+    erlang:put(pinchpi_ob_stack, [{pinchpi_context:get_output(Ctx), Cb, true} | Stack]),
     {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
 dispatch_ctx(<<"ob_get_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, _Cb} | Rest] ->
+        [{Prev, _Cb, _} | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
             erlang:put(pinchpi_ob_stack, Rest),
             {ok, Cur, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
@@ -85,9 +91,46 @@ dispatch_ctx(<<"ob_get_contents">>, _, Ctx) ->
     end;
 dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, _Cb} | Rest] ->
+        [{Prev, _Cb, _} | Rest] ->
             erlang:put(pinchpi_ob_stack, Rest),
             {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
+        _ ->
+            {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_clean">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [_ | _] ->
+            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
+        _ ->
+            {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_flush">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [{Prev, Cb, IsStart} | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            Flags =
+                case IsStart of
+                    true -> 1;
+                    false -> 0
+                end,
+            {Out, Ctx1} = run_ob_cb(Cb, Cur, Flags, Ctx),
+            erlang:put(pinchpi_ob_stack, [{<<Prev/binary, Out/binary>>, Cb, false} | Rest]),
+            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)};
+        _ ->
+            {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_end_flush">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [{Prev, Cb, IsStart} | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            Flags =
+                case IsStart of
+                    true -> 9;
+                    false -> 8
+                end,
+            {Out, Ctx1} = run_ob_cb(Cb, Cur, Flags, Ctx),
+            erlang:put(pinchpi_ob_stack, Rest),
+            {ok, true, pinchpi_context:io_op({set_stdout, <<Prev/binary, Out/binary>>}, Ctx1)};
         _ ->
             {ok, false, Ctx}
     end;
@@ -493,6 +536,9 @@ has_builtin(Name) when is_binary(Name) ->
             <<"ob_get_clean">>,
             <<"ob_get_contents">>,
             <<"ob_end_clean">>,
+            <<"ob_clean">>,
+            <<"ob_flush">>,
+            <<"ob_end_flush">>,
             <<"ob_get_level">>,
             <<"array_splice">>,
             <<"iterator_to_array">>,
@@ -773,6 +819,12 @@ register_builtins(Ctx) ->
         {<<"SORT_NATURAL">>, 6},
         {<<"SORT_FLAG_CASE">>, 8},
         {<<"CASE_LOWER">>, 0},
+        {<<"PHP_OUTPUT_HANDLER_WRITE">>, 0},
+        {<<"PHP_OUTPUT_HANDLER_CONT">>, 0},
+        {<<"PHP_OUTPUT_HANDLER_START">>, 1},
+        {<<"PHP_OUTPUT_HANDLER_CLEAN">>, 2},
+        {<<"PHP_OUTPUT_HANDLER_FLUSH">>, 4},
+        {<<"PHP_OUTPUT_HANDLER_END">>, 8},
         {<<"CASE_UPPER">>, 1},
         {<<"COUNT_NORMAL">>, 0},
         {<<"COUNT_RECURSIVE">>, 1},
