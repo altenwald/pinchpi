@@ -175,9 +175,10 @@ parse_atom_or_name([{t_dir, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<"/">>, kind => string, line => L}), Rest};
 parse_atom_or_name([{t_func_c, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => func_c, line => L}), Rest};
+parse_atom_or_name([{t_method_c, L} | Rest]) ->
+    {pinchpi_struct:ast(literal, #{value => <<>>, kind => method_c, line => L}), Rest};
 parse_atom_or_name([{Tag, L} | Rest]) when
-    Tag =:= t_class_c orelse Tag =:= t_method_c orelse
-        Tag =:= t_ns_c orelse Tag =:= t_trait_c
+    Tag =:= t_class_c orelse Tag =:= t_ns_c orelse Tag =:= t_trait_c
 ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => string, line => L}), Rest};
 parse_atom_or_name([{t_static, L}, {t_paamayim_nekudotayim, _} | Rest]) ->

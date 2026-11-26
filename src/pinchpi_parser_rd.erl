@@ -515,9 +515,12 @@ parse_foreach([{'(', _} | Rest], Line) ->
 parse_foreach(Tokens, _Line) ->
     syntax_error(Tokens).
 
-parse_foreach_target([{'&', _} | Rest]) ->
+parse_foreach_target([{'&', L} | Rest]) ->
     {Val, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
-    {undefined, Val, true, Rest1};
+    case Rest1 of
+        [{t_double_arrow, _} | _] -> compile_error(L, <<"Key element cannot be a reference">>);
+        _ -> {undefined, Val, true, Rest1}
+    end;
 parse_foreach_target(Tokens) ->
     {First, Rest} = pinchpi_parser_expr:parse_expr(Tokens),
     case Rest of

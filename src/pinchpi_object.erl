@@ -392,12 +392,16 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
                 ok ->
                     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
                     PrevCalled = erlang:put(pinchpi_called_class, ClassName),
+                    PrevMethod = erlang:put(
+                        pinchpi_current_method, <<OwnerClass/binary, "::", MethodName/binary>>
+                    ),
                     Ctx2 = pinchpi_context:set_current_class(Ctx1, OwnerClass),
                     {Res, Ctx3} =
                         try
                             pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2)
                         after
-                            erlang:put(pinchpi_called_class, PrevCalled)
+                            erlang:put(pinchpi_called_class, PrevCalled),
+                            erlang:put(pinchpi_current_method, PrevMethod)
                         end,
                     {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
                 {error, VisStr} ->

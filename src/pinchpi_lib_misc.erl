@@ -7,7 +7,8 @@
     format_print_r/3,
     php_var_export/1,
     format_php_float/1,
-    format_php_float_full/1
+    format_php_float_full/1,
+    class_prop_vis/2
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
@@ -200,28 +201,22 @@ format_dump(
     Indent,
     Ctx
 ) ->
-    PropMap = maps:filter(
-        fun
-            (<<"__", _/binary>>, _) -> false;
-            (_, _) -> true
-        end,
-        read_props(Props, Ctx)
-    ),
+    RawProps = read_props(Props, Ctx),
     VisMap = class_prop_vis(Cls, Ctx),
+    Entries0 = lists:filtermap(
+        fun({K, V}) -> format_dump_prop(K, V, VisMap, Cls) end,
+        lists:sort(maps:to_list(RawProps))
+    ),
     Header = [
         <<"object(">>,
         Cls,
         <<")#">>,
         integer_to_binary(Id),
         <<" (">>,
-        integer_to_binary(maps:size(PropMap)),
+        integer_to_binary(length(Entries0)),
         <<") {\n">>
     ],
-    Entries = [
-        {format_obj_key(K, maps:get(K, VisMap, public), Cls), V}
-     || {K, V} <- lists:sort(maps:to_list(PropMap))
-    ],
-    format_entries(Header, Entries, Indent, Ctx);
+    format_entries(Header, Entries0, Indent, Ctx);
 format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}, Indent, _Ctx) ->
     Pad = indent_pad(Indent),
     [Pad, <<"object(Closure)#0 (0) {\n">>, Pad, <<"}\n">>];
@@ -234,6 +229,16 @@ format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Indent, Ct
     format_dump(Val, Indent, Ctx);
 format_dump(_Other, Indent, _Ctx) ->
     [indent_pad(Indent), <<"NULL\n">>].
+
+format_dump_prop(<<"__priv:", Rest/binary>>, V, _VisMap, _Cls) ->
+    case binary:split(Rest, <<":">>) of
+        [Owner, Name] -> {true, {format_obj_key(Name, private, Owner), V}};
+        _ -> false
+    end;
+format_dump_prop(<<"__", _/binary>>, _V, _VisMap, _Cls) ->
+    false;
+format_dump_prop(K, V, VisMap, Cls) ->
+    {true, {format_obj_key(K, maps:get(K, VisMap, public), Cls), V}}.
 
 -spec format_entries(
     iodata(),
