@@ -105,11 +105,24 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     end;
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
+        {ok, #{
+            '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+            params := Params,
+            body := Body,
+            line := DefLine
+        }} ->
             {EvalArgs, Ctx1} = eval_args_for_params(Params, ArgNodes, Ctx),
             case first_throw(EvalArgs) of
-                {ok, Sig} -> {Sig, Ctx1};
-                error -> invoke_body(Params, #{}, Body, EvalArgs, Ctx1)
+                {ok, Sig} ->
+                    {Sig, Ctx1};
+                error ->
+                    PrevStack = get_call_stack(),
+                    erlang:put(pinchpi_call_stack, [{Name, DefLine} | PrevStack]),
+                    try
+                        invoke_body(Params, #{}, Body, EvalArgs, Ctx1)
+                    after
+                        erlang:put(pinchpi_call_stack, PrevStack)
+                    end
             end;
         _ ->
             {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
@@ -456,9 +469,15 @@ bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx) ->
             );
         error ->
             Given = php_given_type(Val),
+            Prefix =
+                case get_call_stack() of
+                    [{Fn, _} | _] -> <<Fn/binary, "(): ">>;
+                    [] -> <<>>
+                end,
             Msg =
-                <<"Argument #", (integer_to_binary(Idx))/binary, " ($", Name/binary,
-                    ") must be of type ", Type/binary, ", ", Given/binary, " given">>,
+                <<Prefix/binary, "Argument #", (integer_to_binary(Idx))/binary, " ($", Name/binary,
+                    ") must be of type ", Type/binary, ", ", Given/binary,
+                    " given, called in /eval:1">>,
             throw_func_error(<<"TypeError">>, Msg, Ctx)
     end.
 
@@ -475,11 +494,18 @@ php_given_type(_) -> <<"mixed">>.
 -spec throw_func_error(binary(), binary(), pinchpi_context:ctx()) ->
     {{throw, term()}, pinchpi_context:ctx()}.
 throw_func_error(Cls, Msg, Ctx) ->
+    erlang:put(pinchpi_last_trace, get_call_stack()),
     Arg = pinchpi_struct:ast(arg, #{
         value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
     }),
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
     {{throw, ErrObj}, Ctx1}.
+
+get_call_stack() ->
+    case erlang:get(pinchpi_call_stack) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
 
 -spec coerce_param_type(binary(), term(), pinchpi_context:ctx()) -> {ok, term()} | error.
 coerce_param_type(<<"mixed">>, Val, _Ctx) ->

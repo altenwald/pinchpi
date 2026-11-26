@@ -39,6 +39,8 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_ob_stack),
         erlang:erase(pinchpi_strict_types),
         erlang:erase(pinchpi_called_class),
+        erlang:erase(pinchpi_call_stack),
+        erlang:erase(pinchpi_last_trace),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -1429,14 +1431,26 @@ format_uncaught(
                     <<>> -> <<>>;
                     _ -> <<": ", Msg/binary>>
                 end,
+            TraceBin = format_trace(erlang:get(pinchpi_last_trace)),
             <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
-                " in /eval:1\nStack trace:\n#0 {main}\n  thrown in /eval on line 1\n">>
+                " in /eval:1\nStack trace:\n", TraceBin/binary, "  thrown in /eval on line 1\n">>
     end;
 format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
     LineBin = integer_to_binary(Line),
     <<Out/binary, "\nFatal error: ", Msg/binary, " in /eval on line ", LineBin/binary, "\n">>;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
+
+format_trace(Stack) when is_list(Stack), Stack =/= [] ->
+    Indexed = lists:enumerate(0, Stack),
+    Lines = [
+        io_lib:format("#~p /eval(~p): ~s()~n", [I, L, Fn])
+     || {I, {Fn, L}} <- Indexed
+    ],
+    MainLine = io_lib:format("#~p {main}~n", [length(Stack)]),
+    iolist_to_binary([Lines, MainLine]);
+format_trace(_) ->
+    <<"#0 {main}\n">>.
 
 -spec eval_quiet(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

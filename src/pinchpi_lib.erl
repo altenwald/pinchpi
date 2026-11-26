@@ -225,7 +225,18 @@ dispatch_ctx(<<"trigger_error">>, [Msg, Level], Ctx) when
     Ctx1 = pinchpi_eval:emit_php_error(Level, Msg, 1, Ctx),
     {ok, true, Ctx1};
 dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
-    {ok, pinchpi_array:new(), Ctx};
+    Stack =
+        case erlang:get(pinchpi_call_stack) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    Frames = [
+        pinchpi_array:from_map(#{
+            <<"function">> => Fn, <<"line">> => Line, <<"file">> => <<"/eval">>
+        })
+     || {Fn, Line} <- Stack
+    ],
+    {ok, pinchpi_array:from_list(Frames), Ctx};
 dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
     {ok, undefined, Ctx};
 dispatch_ctx(<<"getenv">>, [], Ctx) ->
@@ -622,6 +633,15 @@ register_builtins(Ctx) ->
         name => <<"ReflectionParameter">>, members => RpmMembers
     }),
     RConstClass = pinchpi_struct:ast(class_def, #{name => <<"ReflectionConstant">>}),
+    {ok, RntMembers} = pinchpi_parser:parse(
+        <<"<?php class __RNT { public function __construct(public string $name = '') {} ",
+            "public function getName(): string { return $this->name; } ",
+            "public function __toString(): string { return $this->name; } }">>
+    ),
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := RntM}] = RntMembers,
+    RntClass = pinchpi_struct:ast(class_def, #{
+        name => <<"ReflectionNamedType">>, members => RntM
+    }),
     WrClass = pinchpi_struct:ast(class_def, #{name => <<"WeakReference">>}),
     {ok, FiberMembers} = pinchpi_parser:parse(
         <<"<?php function __construct(public mixed $callback = null) {}">>
@@ -665,7 +685,8 @@ register_builtins(Ctx) ->
     Ctx1a4 = pinchpi_context:register_class(Ctx1a3, <<"ReflectionMethod">>, RmClass),
     Ctx1a5 = pinchpi_context:register_class(Ctx1a4, <<"ReflectionParameter">>, RpmClass),
     Ctx1a5b = pinchpi_context:register_class(Ctx1a5, <<"ReflectionConstant">>, RConstClass),
-    Ctx1a6 = pinchpi_context:register_class(Ctx1a5b, <<"WeakReference">>, WrClass),
+    Ctx1a5c = pinchpi_context:register_class(Ctx1a5b, <<"ReflectionNamedType">>, RntClass),
+    Ctx1a6 = pinchpi_context:register_class(Ctx1a5c, <<"WeakReference">>, WrClass),
     Ctx1b = pinchpi_context:register_class(Ctx1a6, <<"Fiber">>, FiberClass),
     Ctx1c = pinchpi_context:register_class(Ctx1b, <<"SensitiveParameterValue">>, SpvClass),
     Ctx1d = pinchpi_context:register_class(Ctx1c, <<"WeakMap">>, WeakMapClass),

@@ -873,6 +873,16 @@ invoke_refl_param(
             {maps:get(variadic, PDef, false), Ctx};
         <<"hasType">> ->
             {maps:get(type, PDef, undefined) =/= undefined, Ctx};
+        <<"getType">> ->
+            case maps:get(type, PDef, undefined) of
+                undefined ->
+                    {undefined, Ctx};
+                T ->
+                    Arg = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{value => T, kind => string})
+                    }),
+                    new_instance(<<"ReflectionNamedType">>, [Arg], Ctx)
+            end;
         <<"allowsNull">> ->
             Type = maps:get(type, PDef, undefined),
             Allows =
