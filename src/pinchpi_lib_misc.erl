@@ -136,9 +136,18 @@ format_dump(false, Indent, _Ctx) ->
     [indent_pad(Indent), <<"bool(false)\n">>];
 format_dump(N, Indent, _Ctx) when is_integer(N) ->
     [indent_pad(Indent), <<"int(">>, integer_to_binary(N), <<")\n">>];
+format_dump(nan, Indent, _Ctx) ->
+    [indent_pad(Indent), <<"float(NAN)\n">>];
 format_dump(F, Indent, _Ctx) when is_float(F) ->
-    Raw = iolist_to_binary(io_lib:format("~.14g", [F])),
-    Clean = trim_float_zeros(Raw),
+    Abs = abs(F),
+    Clean =
+        case Abs == 0.0 orelse (Abs >= 1.0e-5 andalso Abs < 1.0e14) of
+            true ->
+                Raw = float_to_binary(F, [compact, {decimals, 14}]),
+                trim_float_zeros(Raw);
+            false ->
+                trim_float_zeros(iolist_to_binary(io_lib:format("~.14g", [F])))
+        end,
     [indent_pad(Indent), <<"float(">>, Clean, <<")\n">>];
 format_dump(B, Indent, _Ctx) when is_binary(B) ->
     [

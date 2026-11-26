@@ -394,6 +394,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) 
         fun
             (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, Acc) ->
                 pinchpi_context:unset_var(Acc, N);
+            (
+                #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx},
+                Acc
+            ) ->
+                unset_array_access(Target, Idx, Acc);
             (_, Acc) ->
                 Acc
         end,
@@ -414,6 +419,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx
                 {false, AccCtx};
             (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, {true, AccCtx}) ->
                 {pinchpi_context:get_var(AccCtx, N) =/= undefined, AccCtx};
+            (
+                #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx},
+                {true, AccCtx}
+            ) ->
+                isset_array_access(Target, Idx, AccCtx);
             (E, {true, AccCtx}) ->
                 {V, NextCtx} = eval_quiet(E, AccCtx),
                 {V =/= undefined, NextCtx}
@@ -491,8 +501,13 @@ eval_node(
 ) ->
     {K, Ctx1} = eval_node(KExpr, Ctx),
     {V, Ctx2} = eval_node(VExpr, Ctx1),
-    record_yield({kv, K, V}),
-    {V, Ctx2};
+    case erlang:get(pinchpi_gen_parent) of
+        undefined ->
+            record_yield({kv, K, V}),
+            {V, Ctx2};
+        _ ->
+            pinchpi_generator:suspend_yield(K, V, Ctx2)
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.BinaryOp',
@@ -528,6 +543,53 @@ resolve_member_name(Expr, Ctx) ->
 
 eval_opt_idx(undefined, Ctx) -> {undefined, Ctx};
 eval_opt_idx(Expr, Ctx) -> eval_node(Expr, Ctx).
+
+unset_array_access(Target, Idx, Ctx) ->
+    {Container, Ctx1} = eval_quiet(Target, Ctx),
+    {Key, Ctx2} = eval_node(Idx, Ctx1),
+    case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Object') of
+        true ->
+            Arg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
+            }),
+            {_, Ctx3} = pinchpi_object:call_method(
+                Container, <<"offsetUnset">>, [Arg], false, Ctx2
+            ),
+            Ctx3;
+        false ->
+            case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Array') of
+                true ->
+                    Arr1 = pinchpi_array:delete(Container, Key),
+                    {_, Ctx3} = assign_target(Target, Arr1, Ctx2),
+                    Ctx3;
+                false ->
+                    Ctx2
+            end
+    end.
+
+isset_array_access(Target, Idx, Ctx) ->
+    {Container, Ctx1} = eval_quiet(Target, Ctx),
+    {Key, Ctx2} = eval_node(Idx, Ctx1),
+    case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Object') of
+        true ->
+            Arg = pinchpi_struct:ast(arg, #{
+                value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
+            }),
+            {Res, Ctx3} = pinchpi_object:call_method(
+                Container, <<"offsetExists">>, [Arg], false, Ctx2
+            ),
+            {to_php_bool(Res), Ctx3};
+        false ->
+            case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Array') of
+                true ->
+                    case pinchpi_array:find(Container, Key) of
+                        {ok, V} -> {V =/= undefined, Ctx2};
+                        error -> {false, Ctx2}
+                    end;
+                false ->
+                    {false, Ctx2}
+            end
+    end.
 
 %% Loops & try/catch
 
@@ -656,9 +718,35 @@ eval_for_cond(Conds, Ctx) -> eval_stmts(Conds, Ctx).
     pinchpi_struct:struct_map(),
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
+eval_foreach(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := <<"Generator">>} = Gen,
+    KeyNode,
+    ValNode,
+    RefTarget,
+    Body,
+    Ctx
+) ->
+    {_, Ctx1} = pinchpi_generator:call_method(Gen, <<"rewind">>, [], Ctx),
+    eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx1);
 eval_foreach(Arr, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     Pairs = pinchpi_array:to_list(Arr),
     eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx).
+
+eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx) ->
+    case pinchpi_generator:call_method(Gen, <<"valid">>, [], Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {true, Ctx1} ->
+            {K, Ctx2} = pinchpi_generator:call_method(Gen, <<"key">>, [], Ctx1),
+            {V, Ctx3} = pinchpi_generator:call_method(Gen, <<"current">>, [], Ctx2),
+            {_, Ctx4} = eval_foreach_pairs(
+                [{K, V}], KeyNode, ValNode, RefTarget, Body, Ctx3
+            ),
+            {_, Ctx5} = pinchpi_generator:call_method(Gen, <<"next">>, [], Ctx4),
+            eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx5);
+        {false, Ctx1} ->
+            {undefined, Ctx1}
+    end.
 
 -spec eval_foreach_pairs(
     [{pinchpi_array:array_key(), term()}],
@@ -928,12 +1016,22 @@ eval_unary(clone, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     pinchpi_object:clone_instance(Val, Ctx1);
 eval_unary(yield, undefined, Ctx) ->
-    record_yield({auto, undefined}),
-    {undefined, Ctx};
+    case erlang:get(pinchpi_gen_parent) of
+        undefined ->
+            record_yield({auto, undefined}),
+            {undefined, Ctx};
+        _ ->
+            pinchpi_generator:suspend_yield(auto, undefined, Ctx)
+    end;
 eval_unary(yield, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
-    record_yield({auto, Val}),
-    {Val, Ctx1};
+    case erlang:get(pinchpi_gen_parent) of
+        undefined ->
+            record_yield({auto, Val}),
+            {Val, Ctx1};
+        _ ->
+            pinchpi_generator:suspend_yield(auto, Val, Ctx1)
+    end;
 eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =

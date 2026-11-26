@@ -20,9 +20,10 @@ run_one(Path) ->
     Sections = parse_phpt(Bin),
     Code = maps:get(<<"FILE">>, Sections, <<>>),
     Parent = self(),
+    RunOpts = build_run_opts(Path, Code),
     {Pid, Ref} = spawn_monitor(fun() ->
         Res =
-            try pinchpi_eval:run(Code) of
+            try pinchpi_eval:run(Code, RunOpts) of
                 {ok, Out, _} ->
                     check_expect(Out, Sections);
                 {error, {syntax_error, Line, Msg}} ->
@@ -91,8 +92,39 @@ check_expect(Out, Sections) ->
                         false -> fail
                     end;
                 error ->
-                    fail
+                    case maps:find(<<"EXPECTREGEX">>, Sections) of
+                        {ok, Regex} ->
+                            case re:run(NormOut, <<"^", (trim_nl(normalize_nl(Regex)))/binary, "$">>, [dotall]) of
+                                {match, _} -> pass;
+                                nomatch -> fail
+                            end;
+                        error ->
+                            fail
+                    end
             end
+    end.
+
+build_run_opts(Path, Code) ->
+    case binary:match(Code, [<<"include">>, <<"require">>]) of
+        nomatch ->
+            #{};
+        _ ->
+            Dir = filename:dirname(Path),
+            IncFiles = filelib:wildcard(filename:join(Dir, "*.inc")),
+            FilesMap = lists:foldl(
+                fun(F, Acc) ->
+                    case file:read_file(F) of
+                        {ok, B} ->
+                            Key = <<"/", (list_to_binary(filename:basename(F)))/binary>>,
+                            Acc#{Key => B};
+                        _ ->
+                            Acc
+                    end
+                end,
+                #{},
+                IncFiles
+            ),
+            #{fs_opts => #{files => FilesMap}}
     end.
 
 match_expectf(Out, Pattern) ->

@@ -194,20 +194,13 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
         {{throw, _} = Sig, CtxErr} ->
             {Sig, pinchpi_context:pop_frame(CtxErr)};
         {ok, Ctx3} ->
-            PrevYields = erlang:put(pinchpi_yields, not_generator),
-            {Res, Ctx4} =
-                try
-                    pinchpi_eval:eval_expr(Body, Ctx3)
-                after
-                    ok
-                end,
-            Yields = erlang:put(pinchpi_yields, PrevYields),
-            Ctx5 = pinchpi_context:pop_frame(Ctx4),
-            case Yields of
-                L when is_list(L) ->
-                    GenArr = build_yield_array(lists:reverse(L)),
-                    {GenArr, Ctx5};
-                _ ->
+            case pinchpi_generator:has_yield(Body) of
+                true ->
+                    {GenObj, Ctx4} = pinchpi_generator:create(Body, Ctx3),
+                    {GenObj, pinchpi_context:pop_frame(Ctx4)};
+                false ->
+                    {Res, Ctx4} = pinchpi_eval:eval_expr(Body, Ctx3),
+                    Ctx5 = pinchpi_context:pop_frame(Ctx4),
                     case Res of
                         {return, Val} -> {Val, Ctx5};
                         {throw, _} = Sig -> {Sig, Ctx5};
@@ -215,17 +208,6 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
                     end
             end
     end.
-
--spec build_yield_array([{auto, term()} | {kv, term(), term()}]) -> pinchpi_array:php_array().
-build_yield_array(Items) ->
-    lists:foldl(
-        fun
-            ({auto, V}, Acc) -> pinchpi_array:append(Acc, V);
-            ({kv, K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
-        end,
-        pinchpi_array:new(),
-        Items
-    ).
 
 -spec unwrap_arrow_or_block(pinchpi_struct:struct_map(), term()) -> term().
 unwrap_arrow_or_block(#{'__struct__' := 'Elixir.PinchPi.AST.Block'}, _Res) ->

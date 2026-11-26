@@ -274,5 +274,5 @@ resolve_include(
                     error
             end
     end;
-resolve_include(_Ctx, _Kind, _RelativePath) ->
-    error.
+resolve_include(Ctx, Kind, RelativePath) when is_binary(RelativePath) ->
+    resolve_include(Ctx, Kind, <<"/", RelativePath/binary>>).

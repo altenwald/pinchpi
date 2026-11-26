@@ -114,6 +114,16 @@ set_prop(_, _Prop, Val, Ctx) ->
 call_method(undefined, _Method, _ArgNodes, true, Ctx) ->
     {undefined, Ctx};
 call_method(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := <<"Generator">>} = Gen,
+    MethodName,
+    ArgNodes,
+    _Nullsafe,
+    Ctx
+) ->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    pinchpi_generator:call_method(Gen, MethodName, Args, Ctx1);
+call_method(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} = Obj,
     MethodName,
     ArgNodes,
@@ -121,8 +131,39 @@ call_method(
     Ctx
 ) ->
     invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
+call_method(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure', params := P, env := Env, body := Body} =
+        Closure,
+    MethodName,
+    ArgNodes,
+    _Nullsafe,
+    Ctx
+) ->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    case string:lowercase(MethodName) of
+        <<"__invoke">> ->
+            pinchpi_func:invoke_callable(Closure, EvalArgs, Ctx1);
+        <<"bindto">> ->
+            Env1 = bind_closure_this(first_arg_val(EvalArgs), Env),
+            {Closure#{env := Env1}, Ctx1};
+        <<"call">> ->
+            case EvalArgs of
+                [{_, NewThis} | RestArgs] ->
+                    Env1 = bind_closure_this(NewThis, Env),
+                    pinchpi_func:invoke_body(P, Env1, Body, RestArgs, Ctx1);
+                [] ->
+                    {undefined, Ctx1}
+            end;
+        _ ->
+            throw_obj_error(<<"Call to undefined method Closure::", MethodName/binary, "()">>, Ctx1)
+    end;
 call_method(_, MethodName, _ArgNodes, _Nullsafe, Ctx) ->
     throw_obj_error(<<"Call to a member function ", MethodName/binary, "() on null">>, Ctx).
+
+bind_closure_this(undefined, Env) ->
+    maps:remove(<<"this">>, Env);
+bind_closure_this(NewThis, Env) ->
+    Env#{<<"this">> => NewThis}.
 
 -spec clone_instance(term(), pinchpi_context:ctx()) ->
     {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
