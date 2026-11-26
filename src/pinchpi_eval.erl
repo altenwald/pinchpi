@@ -563,6 +563,10 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) 
             _ -> <<>>
         end,
     {FnName, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) when
+    is_integer(Val) andalso Val > 9223372036854775807
+->
+    {erlang:float(Val), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) ->
     {Val, Ctx};
 eval_node(
@@ -1326,20 +1330,33 @@ eval_unary(yield, Expr, Ctx) ->
         _ ->
             pinchpi_generator:suspend_yield(auto, Val, Ctx1)
     end;
+eval_unary(
+    '-', #{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := 9223372036854775808}, Ctx
+) ->
+    {-9223372036854775808, Ctx};
+eval_unary('-', Expr, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    case is_bad_arith_operand(Val) of
+        true ->
+            T1 = php_type_name(Val),
+            throw_php_error(
+                <<"TypeError">>, <<"Unsupported operand types: ", T1/binary, " * int">>, Ctx1
+            );
+        false ->
+            {normalize_php_num(-to_php_arith_num(Val)), Ctx1}
+    end;
 eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =
         case Op of
             '!' ->
                 not to_php_bool(Val);
-            '-' ->
-                -to_php_num(Val);
             '+' ->
-                to_php_num(Val);
+                to_php_arith_num(Val);
             '~' ->
                 case is_binary(Val) of
                     true -> <<<<(bnot B)>> || <<B>> <= Val>>;
-                    false -> bnot to_php_int(Val)
+                    false -> wrap_int64(bnot wrap_int64(trunc(to_php_arith_num(Val))))
                 end;
             '@' ->
                 Val
@@ -1356,11 +1373,23 @@ record_yield(Item) ->
     erlang:put(pinchpi_yields, [Item | Cur]),
     ok.
 
--spec apply_inc_dec(atom(), number()) -> {number(), number()}.
-apply_inc_dec(pre_inc, Old) -> {Old + 1, Old + 1};
-apply_inc_dec(post_inc, Old) -> {Old + 1, Old};
-apply_inc_dec(pre_dec, Old) -> {Old - 1, Old - 1};
-apply_inc_dec(post_dec, Old) -> {Old - 1, Old}.
+-spec apply_inc_dec(atom(), term()) -> {term(), term()}.
+apply_inc_dec(pre_inc, <<>>) ->
+    {<<"1">>, <<"1">>};
+apply_inc_dec(post_inc, <<>>) ->
+    {<<"1">>, <<>>};
+apply_inc_dec(pre_inc, Old) when is_number(Old) ->
+    N = normalize_php_num(Old + 1),
+    {N, N};
+apply_inc_dec(post_inc, Old) when is_number(Old) ->
+    {normalize_php_num(Old + 1), Old};
+apply_inc_dec(pre_dec, Old) when is_number(Old) ->
+    N = normalize_php_num(Old - 1),
+    {N, N};
+apply_inc_dec(post_dec, Old) when is_number(Old) ->
+    {normalize_php_num(Old - 1), Old};
+apply_inc_dec(Op, Old) ->
+    apply_inc_dec(Op, to_php_arith_num(Old)).
 
 -spec eval_binop(atom(), term(), term()) -> term().
 eval_binop(
@@ -1379,41 +1408,46 @@ eval_binop(
         pinchpi_array:to_list(R)
     );
 eval_binop('+', L, R) ->
-    normalize_php_num(to_php_num(L) + to_php_num(R));
+    normalize_php_num(to_php_arith_num(L) + to_php_arith_num(R));
 eval_binop('-', L, R) ->
-    normalize_php_num(to_php_num(L) - to_php_num(R));
+    normalize_php_num(to_php_arith_num(L) - to_php_arith_num(R));
 eval_binop('*', L, R) ->
-    normalize_php_num(to_php_num(L) * to_php_num(R));
+    normalize_php_num(to_php_arith_num(L) * to_php_arith_num(R));
 eval_binop('/', L, R) ->
-    to_php_num(L) / to_php_num(R);
+    LN = to_php_arith_num(L),
+    RN = to_php_arith_num(R),
+    case is_integer(LN) andalso is_integer(RN) andalso LN rem RN =:= 0 of
+        true -> normalize_php_num(LN div RN);
+        false -> LN / RN
+    end;
 eval_binop('%', L, R) ->
     to_php_int(L) rem to_php_int(R);
 eval_binop('**', L, R) ->
-    trunc(math:pow(to_php_num(L), to_php_num(R)));
+    trunc(math:pow(to_php_arith_num(L), to_php_arith_num(R)));
 eval_binop('.', L, R) ->
     <<(to_php_string(L))/binary, (to_php_string(R))/binary>>;
 eval_binop('===', L, R) ->
-    L =:= R;
+    L =/= nan andalso R =/= nan andalso L =:= R;
 eval_binop('!==', L, R) ->
-    L =/= R;
+    L =:= nan orelse R =:= nan orelse L =/= R;
 eval_binop('==', L, R) ->
     loose_eq(L, R);
 eval_binop('!=', L, R) ->
     not loose_eq(L, R);
 eval_binop('<', L, R) ->
-    to_php_num(L) < to_php_num(R);
+    php_cmp(L, R) =:= lt;
 eval_binop('<=', L, R) ->
-    to_php_num(L) =< to_php_num(R);
+    Cmp = php_cmp(L, R),
+    Cmp =:= lt orelse Cmp =:= eq;
 eval_binop('>', L, R) ->
-    to_php_num(L) > to_php_num(R);
+    php_cmp(L, R) =:= gt;
 eval_binop('>=', L, R) ->
-    to_php_num(L) >= to_php_num(R);
+    Cmp = php_cmp(L, R),
+    Cmp =:= gt orelse Cmp =:= eq;
 eval_binop('<=>', L, R) ->
-    LN = to_php_num(L),
-    RN = to_php_num(R),
-    case {LN < RN, LN > RN} of
-        {true, _} -> -1;
-        {_, true} -> 1;
+    case php_cmp(L, R) of
+        lt -> -1;
+        gt -> 1;
         _ -> 0
     end;
 eval_binop('&&', L, R) ->
@@ -1429,19 +1463,29 @@ eval_binop('xor', L, R) ->
 eval_binop('&', L, R) when is_binary(L) andalso is_binary(R) ->
     str_bitop(bit_and, L, R, <<>>);
 eval_binop('&', L, R) ->
-    to_php_int(L) band to_php_int(R);
+    wrap_int64(wrap_int64(trunc(to_php_arith_num(L))) band wrap_int64(trunc(to_php_arith_num(R))));
 eval_binop('|', L, R) when is_binary(L) andalso is_binary(R) ->
     str_bitop_or(L, R, <<>>);
 eval_binop('|', L, R) ->
-    to_php_int(L) bor to_php_int(R);
+    wrap_int64(wrap_int64(trunc(to_php_arith_num(L))) bor wrap_int64(trunc(to_php_arith_num(R))));
 eval_binop('^', L, R) when is_binary(L) andalso is_binary(R) ->
     str_bitop(bit_xor, L, R, <<>>);
 eval_binop('^', L, R) ->
-    to_php_int(L) bxor to_php_int(R);
+    wrap_int64(wrap_int64(trunc(to_php_arith_num(L))) bxor wrap_int64(trunc(to_php_arith_num(R))));
 eval_binop('<<', L, R) ->
-    to_php_int(L) bsl to_php_int(R);
+    Shift = trunc(to_php_arith_num(R)),
+    case Shift >= 64 of
+        true -> 0;
+        false -> wrap_int64(wrap_int64(trunc(to_php_arith_num(L))) bsl Shift)
+    end;
 eval_binop('>>', L, R) ->
-    to_php_int(L) bsr to_php_int(R).
+    Shift = trunc(to_php_arith_num(R)),
+    Val = wrap_int64(trunc(to_php_arith_num(L))),
+    case Shift >= 64 of
+        true when Val < 0 -> -1;
+        true -> 0;
+        false -> wrap_int64(Val bsr Shift)
+    end.
 
 str_bitop(bit_and, <<A, RA/binary>>, <<B, RB/binary>>, Acc) ->
     str_bitop(bit_and, RA, RB, <<Acc/binary, (A band B)>>);
@@ -1460,16 +1504,79 @@ str_bitop_or(<<>>, <<>>, Acc) ->
     Acc.
 
 -spec loose_eq(term(), term()) -> boolean().
-loose_eq(L, R) when is_number(L) andalso is_binary(R) -> L == to_php_num(R);
-loose_eq(L, R) when is_binary(L) andalso is_number(R) -> to_php_num(L) == R;
-loose_eq(L, R) -> L == R.
+loose_eq(nan, _) ->
+    false;
+loose_eq(_, nan) ->
+    false;
+loose_eq(L, R) when is_boolean(L) orelse is_boolean(R) ->
+    to_php_bool(L) =:= to_php_bool(R);
+loose_eq(undefined, R) ->
+    R =:= undefined orelse R =:= <<>> orelse R =:= 0 orelse R == 0.0 orelse
+        is_empty_php_array(R);
+loose_eq(L, undefined) ->
+    loose_eq(undefined, L);
+loose_eq(L, R) when is_number(L) andalso is_binary(R) ->
+    case parse_php_num_strict(R) of
+        {ok, RN} -> L == RN;
+        error -> false
+    end;
+loose_eq(L, R) when is_binary(L) andalso is_number(R) ->
+    loose_eq(R, L);
+loose_eq(L, R) ->
+    L == R.
+
+is_empty_php_array(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    pinchpi_array:size(Arr) =:= 0;
+is_empty_php_array(_) ->
+    false.
+
+php_cmp(nan, _) ->
+    nan;
+php_cmp(_, nan) ->
+    nan;
+php_cmp(L, R) when is_boolean(L) orelse is_boolean(R) ->
+    cmp_term(to_php_bool(L), to_php_bool(R));
+php_cmp(L, R) when is_binary(L) andalso is_binary(R) ->
+    case {parse_php_num_strict(L), parse_php_num_strict(R)} of
+        {{ok, LN}, {ok, RN}} -> cmp_term(LN, RN);
+        _ -> cmp_term(L, R)
+    end;
+php_cmp(L, R) when is_number(L) andalso is_binary(R) ->
+    case parse_php_num_strict(R) of
+        {ok, RN} -> cmp_term(L, RN);
+        error -> cmp_term(to_php_string(L), R)
+    end;
+php_cmp(L, R) when is_binary(L) andalso is_number(R) ->
+    case php_cmp(R, L) of
+        lt -> gt;
+        gt -> lt;
+        Other -> Other
+    end;
+php_cmp(undefined, R) ->
+    case loose_eq(undefined, R) of
+        true -> eq;
+        false -> lt
+    end;
+php_cmp(L, undefined) ->
+    case loose_eq(L, undefined) of
+        true -> eq;
+        false -> gt
+    end;
+php_cmp(L, R) ->
+    cmp_term(L, R).
+
+cmp_term(A, B) when A < B -> lt;
+cmp_term(A, B) when A > B -> gt;
+cmp_term(_, _) -> eq.
 
 -spec to_php_bool(term()) -> boolean().
 to_php_bool(false) -> false;
 to_php_bool(undefined) -> false;
 to_php_bool(0) -> false;
+to_php_bool(F) when is_float(F) andalso F == 0.0 -> false;
 to_php_bool(<<>>) -> false;
 to_php_bool(<<"0">>) -> false;
+to_php_bool(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A) -> pinchpi_array:size(A) > 0;
 to_php_bool(_) -> true.
 
 -spec to_php_int(term()) -> integer().
@@ -1504,20 +1611,33 @@ to_php_num(Other) ->
 -spec parse_php_num_strict(binary()) -> {ok, number()} | error.
 parse_php_num_strict(Bin) ->
     Trimmed = string:trim(Bin),
-    Norm =
+    Norm0 =
         case Trimmed of
             <<".", R/binary>> -> <<"0.", R/binary>>;
             <<"-.", R/binary>> -> <<"-0.", R/binary>>;
+            <<"+.", R/binary>> -> <<"+0.", R/binary>>;
             _ -> Trimmed
         end,
     try
-        {ok, binary_to_integer(Norm)}
+        {ok, normalize_php_num(binary_to_integer(Norm0))}
     catch
         error:badarg ->
+            Norm = ensure_float_dot(Norm0),
             try
                 {ok, binary_to_float(Norm)}
             catch
                 error:badarg -> error
+            end
+    end.
+
+ensure_float_dot(Bin) ->
+    case binary:match(Bin, <<".">>) of
+        {_, _} ->
+            Bin;
+        nomatch ->
+            case binary:split(Bin, [<<"e">>, <<"E">>]) of
+                [Mant, Exp] -> <<Mant/binary, ".0e", Exp/binary>>;
+                _ -> Bin
             end
     end.
 
@@ -1877,28 +1997,67 @@ eval_binop_checked(Op, LVal, RVal, Ctx) when
 ->
     case is_bad_arith_operand(LVal) orelse is_bad_arith_operand(RVal) of
         true ->
-            T1 = php_type_name(LVal),
-            T2 = php_type_name(RVal),
-            OpBin = atom_to_binary(Op),
-            Msg = <<"Unsupported operand types: ", T1/binary, " ", OpBin/binary, " ", T2/binary>>,
-            throw_php_error(<<"TypeError">>, Msg, Ctx);
+            unsupported_binop_error(Op, LVal, RVal, Ctx);
         false ->
             eval_checked_binop(Op, LVal, RVal, Ctx)
+    end;
+eval_binop_checked(Op, LVal, RVal, Ctx) when Op =:= '<<' orelse Op =:= '>>' ->
+    case is_bad_arith_operand(LVal) orelse is_bad_arith_operand(RVal) of
+        true ->
+            unsupported_binop_error(Op, LVal, RVal, Ctx);
+        false ->
+            case trunc(to_php_arith_num(RVal)) < 0 of
+                true ->
+                    throw_php_error(
+                        <<"ArithmeticError">>, <<"Bit shift by negative number">>, Ctx
+                    );
+                false ->
+                    {eval_binop(Op, LVal, RVal), Ctx}
+            end
     end;
 eval_binop_checked(Op, LVal, RVal, Ctx) ->
     eval_checked_binop(Op, LVal, RVal, Ctx).
 
+unsupported_binop_error(Op, LVal, RVal, Ctx) ->
+    T1 = php_type_name(LVal),
+    T2 = php_type_name(RVal),
+    OpBin = atom_to_binary(Op),
+    Msg = <<"Unsupported operand types: ", T1/binary, " ", OpBin/binary, " ", T2/binary>>,
+    throw_php_error(<<"TypeError">>, Msg, Ctx).
+
 is_bad_arith_operand(V) when is_binary(V) ->
-    parse_php_num_strict(V) =:= error;
+    parse_php_leading_num(V) =:= error;
 is_bad_arith_operand(_) ->
     false.
 
+to_php_arith_num(N) when is_number(N) ->
+    N;
+to_php_arith_num(Bin) when is_binary(Bin) ->
+    case parse_php_leading_num(Bin) of
+        {ok, N} -> N;
+        error -> 0
+    end;
+to_php_arith_num(Other) ->
+    to_php_int(Other).
+
+parse_php_leading_num(Bin) ->
+    Re = <<"^\\s*([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)">>,
+    case re:run(Bin, Re, [{capture, [1], binary}]) of
+        {match, [NumStr]} ->
+            parse_php_num_strict(NumStr);
+        nomatch ->
+            error
+    end.
+
 -spec eval_mod_op(term(), term(), pos_integer(), pinchpi_context:ctx()) ->
-    {integer(), pinchpi_context:ctx()}.
+    {integer() | {throw, term()}, pinchpi_context:ctx()}.
 eval_mod_op(LVal, RVal, Line, Ctx) ->
     {LInt, Ctx1} = mod_int_operand(LVal, Line, Ctx),
     {RInt, Ctx2} = mod_int_operand(RVal, Line, Ctx1),
-    {LInt rem RInt, Ctx2}.
+    case RInt =:= 0 of
+        true -> throw_php_error(<<"DivisionByZeroError">>, <<"Modulo by zero">>, Ctx2);
+        false -> {LInt rem RInt, Ctx2}
+    end.
 
 mod_int_operand(N, Line, Ctx) when
     is_integer(N) andalso (N > 9223372036854775807 orelse N < -9223372036854775808)

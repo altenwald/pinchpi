@@ -167,20 +167,7 @@ format_dump(N, Indent, _Ctx) when is_integer(N) ->
 format_dump(nan, Indent, _Ctx) ->
     [indent_pad(Indent), <<"float(NAN)\n">>];
 format_dump(F, Indent, _Ctx) when is_float(F) ->
-    Clean =
-        case abs(F) >= 1.7976931348623157e308 of
-            true ->
-                format_php_float(F);
-            false ->
-                Abs = abs(F),
-                case Abs == 0.0 orelse (Abs >= 1.0e-5 andalso Abs < 1.0e14) of
-                    true ->
-                        Raw = float_to_binary(F, [compact, {decimals, 14}]),
-                        trim_float_zeros(Raw);
-                    false ->
-                        trim_float_zeros(iolist_to_binary(io_lib:format("~.14g", [F])))
-                end
-        end,
+    Clean = trim_float_zeros(format_php_float_full(F)),
     [indent_pad(Indent), <<"float(">>, Clean, <<")\n">>];
 format_dump(B, Indent, _Ctx) when is_binary(B) ->
     [
@@ -482,15 +469,22 @@ format_php_float(F) ->
     Abs = abs(F),
     case Abs >= 1.0e14 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
         true ->
-            Raw = float_to_binary(F, [short]),
+            Raw = iolist_to_binary(io_lib:format("~.14g", [F])),
             format_sci_upper(Raw);
         false ->
             try
                 float_to_binary(F, [compact, {decimals, 12}])
             catch
-                error:badarg -> format_sci_upper(float_to_binary(F, [short]))
+                error:badarg -> format_sci_upper(iolist_to_binary(io_lib:format("~.14g", [F])))
             end
     end.
+
+format_php_float_full(F) when F >= 1.7976931348623157e308 ->
+    <<"INF">>;
+format_php_float_full(F) when F =< -1.7976931348623157e308 ->
+    <<"-INF">>;
+format_php_float_full(F) ->
+    format_sci_upper(float_to_binary(F, [short])).
 
 format_sci_upper(Bin) ->
     case binary:split(Bin, <<"e">>) of
