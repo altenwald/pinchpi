@@ -536,7 +536,7 @@ trim_mantissa_zeros(Bin) ->
         {_, _} ->
             Trimmed = string:trim(Bin, trailing, "0"),
             case binary:last(Trimmed) of
-                $. -> <<Trimmed/binary, "0">>;
+                $. -> binary:part(Trimmed, 0, byte_size(Trimmed) - 1);
                 _ -> Trimmed
             end;
         nomatch ->

@@ -143,7 +143,7 @@ parse_top_items(Tokens, _Acc) ->
 -spec parse_block([pinchpi_lexer:token()]) ->
     {pinchpi_struct:struct_map(), [pinchpi_lexer:token()]}.
 parse_block([{'{', Line} | Rest]) ->
-    {Stmts, Rest1} = parse_stmt_list(Rest, []),
+    {Stmts, Rest1} = parse_block_stmts(Rest, []),
     case Rest1 of
         [{'}', _} | Rest2] ->
             {ast(block, #{stmts => lists:flatten(Stmts), line => Line}), Rest2};
@@ -152,6 +152,34 @@ parse_block([{'{', Line} | Rest]) ->
     end;
 parse_block(Tokens) ->
     syntax_error(Tokens).
+
+parse_block_stmts([{t_close_tag, _} | Rest], Acc) ->
+    parse_block_html(Rest, Acc);
+parse_block_stmts([{'}', _} | _] = Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens};
+parse_block_stmts([], Acc) ->
+    {lists:reverse(Acc), []};
+parse_block_stmts(Tokens, Acc) ->
+    {Stmt, Rest} = parse_stmt(Tokens),
+    parse_block_stmts(Rest, [Stmt | Acc]).
+
+parse_block_html([{t_inline_html, Line, Text} | Rest], Acc) ->
+    Node = ast(inline_html, #{text => Text, line => Line}),
+    parse_block_html(Rest, [Node | Acc]);
+parse_block_html([{t_open_tag, _} | Rest], Acc) ->
+    parse_block_stmts(Rest, Acc);
+parse_block_html([{t_open_tag_with_echo, Line} | Rest], Acc) ->
+    {Exprs, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
+    Rest2 = skip_close_echo(Rest1),
+    Node = ast(echo_stmt, #{exprs => Exprs, line => Line}),
+    parse_block_html(Rest2, [Node | Acc]);
+parse_block_html(Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens}.
+
+skip_close_echo([{';', _}, {t_close_tag, _} | R]) -> R;
+skip_close_echo([{t_close_tag, _} | R]) -> R;
+skip_close_echo([{';', _} | R]) -> R;
+skip_close_echo(R) -> R.
 
 parse_stmt_list([], Acc) ->
     {lists:reverse(Acc), []};

@@ -52,6 +52,20 @@ try_stateless([Fun | Rest], Name, Args) ->
 list_to_php_array(Items) ->
     lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Items).
 
+throw_lib_error(Cls, Msg, Ctx) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
+    }),
+    {ErrObj, _} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    {throw, ErrObj}.
+
+format_eval_parse_err({syntax_error, _Line, Msg}) when is_binary(Msg) ->
+    Msg;
+format_eval_parse_err({unexpected_char, C, _Line}) ->
+    list_to_binary(io_lib:format("syntax error, unexpected character 0x~2.16.0B", [C]));
+format_eval_parse_err(Other) ->
+    list_to_binary(io_lib:format("~p", [Other])).
+
 read_call_stack() ->
     case erlang:get(pinchpi_call_stack) of
         L when is_list(L) -> L;
@@ -257,8 +271,9 @@ dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
                     _ -> undefined
                 end,
             {ok, Val, Ctx1};
-        {error, _} ->
-            {ok, false, Ctx}
+        {error, Err} ->
+            Msg = format_eval_parse_err(Err),
+            {ok, throw_lib_error(<<"ParseError">>, Msg, Ctx), Ctx}
     end;
 dispatch_ctx(<<"func_num_args">>, [], Ctx) ->
     Args = get_frame_args(Ctx),
@@ -274,7 +289,13 @@ dispatch_ctx(<<"func_get_arg">>, [Idx], Ctx) when is_integer(Idx) ->
 dispatch_ctx(<<"func_get_args">>, [], Ctx) ->
     {ok, list_to_php_array(get_frame_args(Ctx)), Ctx};
 dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
-    {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
+    case binary:match(Name, <<"::">>) of
+        nomatch ->
+            {ok, true, pinchpi_context:define_const(Ctx, Name, Val)};
+        _ ->
+            Msg = <<"define(): Argument #1 ($constant_name) cannot be a class constant">>,
+            {ok, throw_lib_error(<<"ValueError">>, Msg, Ctx), Ctx}
+    end;
 dispatch_ctx(<<"defined">>, [Name], Ctx) when is_binary(Name) ->
     {ok, pinchpi_context:get_const(Ctx, Name) =/= error, Ctx};
 dispatch_ctx(<<"set_exception_handler">>, [Cb], Ctx) ->
@@ -779,6 +800,7 @@ register_builtins(Ctx) ->
         {<<"TypeError">>, <<"Error">>, []},
         {<<"ArgumentCountError">>, <<"TypeError">>, []},
         {<<"ValueError">>, <<"Error">>, []},
+        {<<"ParseError">>, <<"Error">>, []},
         {<<"ArithmeticError">>, <<"Error">>, []},
         {<<"DivisionByZeroError">>, <<"Error">>, []},
         {<<"FiberError">>, <<"Error">>, []},

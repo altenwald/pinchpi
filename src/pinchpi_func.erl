@@ -462,15 +462,20 @@ bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx) ->
             );
         error ->
             Given = php_given_type(Val),
-            Prefix =
+            {Prefix, DefSuffix} =
                 case get_call_stack() of
-                    [{Fn, _} | _] -> <<Fn/binary, "(): ">>;
-                    [] -> <<>>
+                    [{Fn, DefL} | _] ->
+                        {
+                            <<Fn/binary, "(): ">>,
+                            <<" and defined in /eval:", (integer_to_binary(DefL))/binary>>
+                        };
+                    [] ->
+                        {<<>>, <<>>}
                 end,
             Msg =
                 <<Prefix/binary, "Argument #", (integer_to_binary(Idx))/binary, " ($", Name/binary,
                     ") must be of type ", Type/binary, ", ", Given/binary,
-                    " given, called in /eval:1">>,
+                    " given, called in /eval on line 1", DefSuffix/binary>>,
             throw_func_error(<<"TypeError">>, Msg, Ctx)
     end.
 

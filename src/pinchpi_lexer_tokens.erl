@@ -154,6 +154,16 @@ unescape_double(<<$\\, $", Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $">>);
 unescape_double(<<$\\, $$, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, $$>>);
+unescape_double(<<$\\, $x, H1, H2, Rest/binary>>, Acc) ->
+    case is_hex(H1) andalso is_hex(H2) of
+        true ->
+            Byte = list_to_integer([H1, H2], 16),
+            unescape_double(Rest, <<Acc/binary, Byte>>);
+        false ->
+            unescape_double_x1(H1, <<H2, Rest/binary>>, Acc)
+    end;
+unescape_double(<<$\\, $x, H1, Rest/binary>>, Acc) ->
+    unescape_double_x1(H1, Rest, Acc);
 unescape_double(<<$\\, D1, D2, D3, Rest/binary>>, Acc) when
     D1 >= $0 andalso D1 =< $7 andalso D2 >= $0 andalso D2 =< $7 andalso D3 >= $0 andalso D3 =< $7
 ->
@@ -170,6 +180,15 @@ unescape_double(<<C, Rest/binary>>, Acc) ->
     unescape_double(Rest, <<Acc/binary, C>>);
 unescape_double(<<>>, Acc) ->
     Acc.
+
+unescape_double_x1(H1, Rest, Acc) ->
+    case is_hex(H1) of
+        true ->
+            Byte = list_to_integer([H1], 16),
+            unescape_double(Rest, <<Acc/binary, Byte>>);
+        false ->
+            unescape_double(Rest, <<Acc/binary, $\\, $x, H1>>)
+    end.
 
 -spec parse_number(binary()) -> {{t_lnumber, integer()} | {t_dnumber, float()}, binary()}.
 parse_number(<<"0", Prefix, Rest/binary>>) when Prefix =:= $x; Prefix =:= $X ->
