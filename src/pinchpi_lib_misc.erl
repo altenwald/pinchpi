@@ -1,7 +1,13 @@
 -module(pinchpi_lib_misc).
 
 -export([
-    dispatch/2, var_dump/2, format_print_r/2, format_print_r/3, php_var_export/1, format_php_float/1
+    dispatch/2,
+    var_dump/2,
+    format_print_r/2,
+    format_print_r/3,
+    php_var_export/1,
+    format_php_float/1,
+    format_php_float_full/1
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
@@ -169,7 +175,7 @@ format_dump(nan, Indent, _Ctx) ->
 format_dump(F, Indent, _Ctx) when is_float(F) ->
     Abs = abs(F),
     Clean =
-        case Abs >= 1.0e15 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
+        case Abs >= 1.0e15 orelse (Abs > 0.0 andalso Abs =< 1.0e-5) of
             true ->
                 trim_float_zeros(format_php_float_full(F));
             false ->
@@ -535,20 +541,21 @@ php_var_export(_) ->
 trim_float_zeros(Bin) ->
     case binary:split(Bin, <<"E">>) of
         [Mant, Exp] ->
-            <<(trim_mantissa_zeros(Mant))/binary, "E", Exp/binary>>;
+            <<(trim_mantissa_zeros(Mant, true))/binary, "E", Exp/binary>>;
         [Bin] ->
             case binary:split(Bin, <<"e">>) of
-                [Mant, Exp] -> <<(trim_mantissa_zeros(Mant))/binary, "e", Exp/binary>>;
-                [Mant] -> trim_mantissa_zeros(Mant)
+                [Mant, Exp] -> <<(trim_mantissa_zeros(Mant, true))/binary, "e", Exp/binary>>;
+                [Mant] -> trim_mantissa_zeros(Mant, false)
             end
     end.
 
--spec trim_mantissa_zeros(binary()) -> binary().
-trim_mantissa_zeros(Bin) ->
+-spec trim_mantissa_zeros(binary(), boolean()) -> binary().
+trim_mantissa_zeros(Bin, KeepDotZero) ->
     case binary:match(Bin, [<<".">>]) of
         {_, _} ->
             Trimmed = string:trim(Bin, trailing, "0"),
             case binary:last(Trimmed) of
+                $. when KeepDotZero -> <<Trimmed/binary, "0">>;
                 $. -> binary:part(Trimmed, 0, byte_size(Trimmed) - 1);
                 _ -> Trimmed
             end;

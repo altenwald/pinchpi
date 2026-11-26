@@ -657,7 +657,10 @@ eval_node(
 ) ->
     {LVal, Ctx1} = eval_node(L, Ctx),
     {RVal, Ctx2} = eval_node(R, Ctx1),
-    eval_mod_op(LVal, RVal, Line, Ctx2);
+    case is_bad_arith_operand(LVal) orelse is_bad_arith_operand(RVal) of
+        true -> unsupported_binop_error('%', LVal, RVal, Ctx2);
+        false -> eval_mod_op(LVal, RVal, Line, Ctx2)
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
@@ -1298,18 +1301,14 @@ run_finally(FinBody, Res, Ctx) ->
 
 -spec eval_unary(atom(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
-eval_unary(Op, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) when
-    Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
-->
-    {New, Ret} = apply_inc_dec(Op, to_php_num(pinchpi_context:get_var(Ctx, Name))),
-    {Ret, pinchpi_context:set_var(Ctx, Name, New)};
 eval_unary(Op, Expr, Ctx) when
     Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
 ->
-    {Val, Ctx1} = eval_node(Expr, Ctx),
-    {New, Ret} = apply_inc_dec(Op, to_php_num(Val)),
-    {_, Ctx2} = assign_target(Expr, New, Ctx1),
-    {Ret, Ctx2};
+    {Val, Ctx1} = eval_quiet_or_var(Expr, Ctx),
+    Line = maps:get(line, Expr, 1),
+    {New, Ret, Ctx2} = eval_inc_dec_val(Op, Val, Line, Ctx1),
+    {_, Ctx3} = assign_target(Expr, New, Ctx2),
+    {Ret, Ctx3};
 eval_unary(clone, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     pinchpi_object:clone_instance(Val, Ctx1);
@@ -1343,23 +1342,25 @@ eval_unary('-', Expr, Ctx) ->
                 <<"TypeError">>, <<"Unsupported operand types: ", T1/binary, " * int">>, Ctx1
             );
         false ->
-            {normalize_php_num(-to_php_arith_num(Val)), Ctx1}
+            Ctx2 = maybe_warn_non_numeric(Val, maps:get(line, Expr, 1), Ctx1),
+            {normalize_php_num(-to_php_arith_num(Val)), Ctx2}
+    end;
+eval_unary('~', Expr, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    case is_binary(Val) of
+        true ->
+            {<<<<(bnot B)>> || <<B>> <= Val>>, Ctx1};
+        false ->
+            {IntVal, Ctx2} = mod_int_operand(Val, maps:get(line, Expr, 1), Ctx1),
+            {wrap_int64(bnot IntVal), Ctx2}
     end;
 eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =
         case Op of
-            '!' ->
-                not to_php_bool(Val);
-            '+' ->
-                to_php_arith_num(Val);
-            '~' ->
-                case is_binary(Val) of
-                    true -> <<<<(bnot B)>> || <<B>> <= Val>>;
-                    false -> wrap_int64(bnot wrap_int64(trunc(to_php_arith_num(Val))))
-                end;
-            '@' ->
-                Val
+            '!' -> not to_php_bool(Val);
+            '+' -> to_php_arith_num(Val);
+            '@' -> Val
         end,
     {Res, Ctx1}.
 
@@ -1911,7 +1912,7 @@ eval_checked_binop(Op, LVal, RVal, Ctx) ->
             {ErrObj, Ctx1} = pinchpi_object:new_instance(<<"TypeError">>, [Arg], Ctx),
             {{throw, ErrObj}, Ctx1};
         false ->
-            case (Op =:= '/' orelse Op =:= '%') andalso to_php_num(RVal) == 0 of
+            case (Op =:= '/' orelse Op =:= '%') andalso to_php_arith_num(RVal) == 0 of
                 true ->
                     Arg = pinchpi_struct:ast(arg, #{
                         value => pinchpi_struct:ast(literal, #{
@@ -2063,6 +2064,76 @@ parse_php_leading_num(Bin) ->
             error
     end.
 
+eval_quiet_or_var(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
+    {pinchpi_context:get_var(Ctx, Name), Ctx};
+eval_quiet_or_var(Expr, Ctx) ->
+    eval_node(Expr, Ctx).
+
+maybe_warn_non_numeric(Val, Line, Ctx) when is_binary(Val) ->
+    case parse_php_num_strict(Val) of
+        {ok, _} -> Ctx;
+        error -> emit_php_error(2, <<"A non-numeric value encountered">>, Line, Ctx)
+    end;
+maybe_warn_non_numeric(_, _, Ctx) ->
+    Ctx.
+
+eval_inc_dec_val(Op, Old, Line, Ctx) when is_binary(Old) ->
+    case parse_php_num_strict(Old) of
+        {ok, N} ->
+            {New, _} = apply_inc_dec(Op, N),
+            Ret = inc_dec_ret(Op, Old, New),
+            {New, Ret, Ctx};
+        error ->
+            eval_inc_dec_str(Op, Old, Line, Ctx)
+    end;
+eval_inc_dec_val(Op, Old, _Line, Ctx) ->
+    {New, Ret} = apply_inc_dec(Op, to_php_arith_num(Old)),
+    {New, Ret, Ctx}.
+
+inc_dec_ret(pre_inc, _Old, New) -> New;
+inc_dec_ret(pre_dec, _Old, New) -> New;
+inc_dec_ret(post_inc, Old, _New) -> Old;
+inc_dec_ret(post_dec, Old, _New) -> Old.
+
+eval_inc_dec_str(Op, Old, Line, Ctx) when Op =:= pre_inc orelse Op =:= post_inc ->
+    Msg = <<"Increment on non-numeric string is deprecated, use str_increment() instead">>,
+    Ctx1 = emit_php_error(8192, Msg, Line, Ctx),
+    New = php_str_inc(Old),
+    {New, inc_dec_ret(Op, Old, New), Ctx1};
+eval_inc_dec_str(_Op, Old, Line, Ctx) ->
+    Msg = <<"Decrement on non-numeric string has no effect and is deprecated">>,
+    Ctx1 = emit_php_error(8192, Msg, Line, Ctx),
+    {Old, Old, Ctx1}.
+
+php_str_inc(<<>>) ->
+    <<"1">>;
+php_str_inc(Bin) ->
+    Last = binary:last(Bin),
+    Prefix = binary:part(Bin, 0, byte_size(Bin) - 1),
+    case inc_alnum_char(Last) of
+        {ok, Next} ->
+            <<Prefix/binary, Next>>;
+        {carry, Next} ->
+            case Prefix of
+                <<>> -> <<(carry_head(Next)), Next>>;
+                _ -> <<(php_str_inc(Prefix))/binary, Next>>
+            end;
+        none ->
+            Bin
+    end.
+
+inc_alnum_char(C) when C >= $0 andalso C < $9 -> {ok, C + 1};
+inc_alnum_char($9) -> {carry, $0};
+inc_alnum_char(C) when C >= $a andalso C < $z -> {ok, C + 1};
+inc_alnum_char($z) -> {carry, $a};
+inc_alnum_char(C) when C >= $A andalso C < $Z -> {ok, C + 1};
+inc_alnum_char($Z) -> {carry, $A};
+inc_alnum_char(_) -> none.
+
+carry_head($0) -> $1;
+carry_head($a) -> $a;
+carry_head($A) -> $A.
+
 -spec eval_mod_op(term(), term(), pos_integer(), pinchpi_context:ctx()) ->
     {integer() | {throw, term()}, pinchpi_context:ctx()}.
 eval_mod_op(LVal, RVal, Line, Ctx) ->
@@ -2080,12 +2151,12 @@ mod_int_operand(N, Line, Ctx) when
 mod_int_operand(F, Line, Ctx) when
     is_float(F) andalso (F >= 9223372036854775808.0 orelse F < -9223372036854775808.0)
 ->
-    FStr = pinchpi_lib_misc:format_php_float(F),
+    FStr = pinchpi_lib_misc:format_php_float_full(F),
     Msg = <<"The float ", FStr/binary, " is not representable as an int, cast occurred">>,
     Ctx1 = emit_php_error(2, Msg, Line, Ctx),
     {wrap_int64(trunc(F)), Ctx1};
 mod_int_operand(V, _Line, Ctx) ->
-    {to_php_int(V), Ctx}.
+    {wrap_int64(trunc(to_php_arith_num(V))), Ctx}.
 
 wrap_int64(N) ->
     Masked = N band 16#FFFFFFFFFFFFFFFF,
