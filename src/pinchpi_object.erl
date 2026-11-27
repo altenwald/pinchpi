@@ -16,7 +16,10 @@
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
-    {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
+    {
+        pinchpi_struct:struct_map() | {throw, term()} | {fatal, binary(), pos_integer()},
+        pinchpi_context:ctx()
+    }.
 new_instance(RawClassName, ArgNodes, Ctx) ->
     ClassName = resolve_class_ref(RawClassName, Ctx),
     case pinchpi_context:get_class(Ctx, ClassName) of
@@ -31,33 +34,63 @@ new_instance(RawClassName, ArgNodes, Ctx) ->
                 '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
                 name := CanonName
             } = ClassDef} ->
-            {InitProps0, Ctx0} = init_hierarchy_props(ClassDef, Ctx),
-            InitProps =
-                case is_subclass_or_impl(CanonName, <<"Throwable">>, Ctx0) of
-                    true -> InitProps0#{<<"__trace">> => build_trace()};
-                    false -> InitProps0
-                end,
-            Ref = pinchpi_context:alloc_heap(Ctx0, InitProps),
-            Obj = pinchpi_struct:runtime(object, #{
-                class => CanonName,
-                properties => Ref,
-                id => maps:get(id, Ref)
-            }),
-            case find_method(CanonName, <<"__destruct">>, Ctx0) of
-                {ok, _} ->
-                    PrevD =
-                        case erlang:get(pinchpi_destructors) of
-                            L when is_list(L) -> L;
-                            _ -> []
-                        end,
-                    erlang:put(pinchpi_destructors, [Obj | PrevD]);
-                error ->
-                    ok
-            end,
-            run_constructor(ClassDef, Obj, ArgNodes, Ctx0);
+            case find_abstract_hook(CanonName, ClassDef) of
+                {ok, Msg} ->
+                    {{fatal, Msg, pinchpi_eval:current_line()}, Ctx};
+                none ->
+                    instantiate_class_def(CanonName, ClassDef, ArgNodes, Ctx)
+            end;
         error ->
             erlang:error({undefined_class, ClassName})
     end.
+
+instantiate_class_def(CanonName, ClassDef, ArgNodes, Ctx) ->
+    {InitProps0, Ctx0} = init_hierarchy_props(ClassDef, Ctx),
+    InitProps =
+        case is_subclass_or_impl(CanonName, <<"Throwable">>, Ctx0) of
+            true -> InitProps0#{<<"__trace">> => build_trace()};
+            false -> InitProps0
+        end,
+    Ref = pinchpi_context:alloc_heap(Ctx0, InitProps),
+    Obj = pinchpi_struct:runtime(object, #{
+        class => CanonName,
+        properties => Ref,
+        id => maps:get(id, Ref)
+    }),
+    case find_method(CanonName, <<"__destruct">>, Ctx0) of
+        {ok, _} ->
+            PrevD =
+                case erlang:get(pinchpi_destructors) of
+                    L when is_list(L) -> L;
+                    _ -> []
+                end,
+            erlang:put(pinchpi_destructors, [Obj | PrevD]);
+        error ->
+            ok
+    end,
+    run_constructor(ClassDef, Obj, ArgNodes, Ctx0).
+
+find_abstract_hook(CanonName, #{members := Members}) ->
+    AbsHooks = [
+        {PName, HName}
+     || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := PName, hooks := Hooks} <- Members,
+        #{name := HName, body := undefined} <- Hooks
+    ],
+    case AbsHooks of
+        [{PName, HName} | _] ->
+            ClsLabel =
+                case CanonName of
+                    <<"class@anonymous", _/binary>> -> <<"class@anonymous\0", CanonName/binary>>;
+                    _ -> CanonName
+                end,
+            {ok,
+                <<"Class ", ClsLabel/binary, " must implement 1 abstract method (", ClsLabel/binary,
+                    "::$", PName/binary, "::", HName/binary, ")">>};
+        [] ->
+            none
+    end;
+find_abstract_hook(_, _) ->
+    none.
 
 -spec get_prop(term(), binary(), boolean(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
@@ -1021,13 +1054,34 @@ set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
             ),
             {Val, Ctx1};
         _ ->
+            Ctx1 =
+                case
+                    (not maps:is_key(Key, PropMap)) andalso
+                        find_prop_def(ClassName, Prop, Ctx) =:= #{}
+                of
+                    true ->
+                        case {ClassName, erlang:get(pinchpi_log_errors)} of
+                            {<<"class@anonymous", _/binary>>, true} ->
+                                ClsLabel = <<"class@anonymous\0", ClassName/binary>>,
+                                Msg =
+                                    <<"Creation of dynamic property ", ClsLabel/binary, "::$",
+                                        Prop/binary, " is deprecated">>,
+                                pinchpi_eval:emit_php_error(
+                                    8192, Msg, pinchpi_eval:current_line(), Ctx
+                                );
+                            _ ->
+                                Ctx
+                        end;
+                    false ->
+                        Ctx
+                end,
             case maps:find(Key, PropMap) of
                 {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = PropRef} ->
-                    ok = pinchpi_context:write_heap(Ctx, PropRef, Val);
+                    ok = pinchpi_context:write_heap(Ctx1, PropRef, Val);
                 _ ->
-                    ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Key => Val})
+                    ok = pinchpi_context:write_heap(Ctx1, Ref, PropMap#{Key => Val})
             end,
-            {Val, Ctx}
+            {Val, Ctx1}
     end.
 
 deref_prop_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->

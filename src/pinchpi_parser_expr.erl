@@ -174,7 +174,7 @@ parse_atom_or_name([{t_line, L} | Rest]) ->
 parse_atom_or_name([{t_file, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<"/eval">>, kind => string, line => L}), Rest};
 parse_atom_or_name([{t_dir, L} | Rest]) ->
-    {pinchpi_struct:ast(literal, #{value => <<"/">>, kind => string, line => L}), Rest};
+    {pinchpi_struct:ast(literal, #{value => <<>>, kind => dir_c, line => L}), Rest};
 parse_atom_or_name([{t_func_c, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => func_c, line => L}), Rest};
 parse_atom_or_name([{t_method_c, L} | Rest]) ->

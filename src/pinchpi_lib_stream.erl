@@ -21,7 +21,11 @@ is_stream_builtin(Name) ->
         <<"file_put_contents">>,
         <<"file_exists">>,
         <<"is_file">>,
-        <<"is_dir">>
+        <<"is_dir">>,
+        <<"stream_filter_append">>,
+        <<"unlink">>,
+        <<"fileperms">>,
+        <<"umask">>
     ]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
@@ -48,25 +52,23 @@ dispatch(<<"fopen">>, [Path, Mode | _], Ctx) when is_binary(Path), is_binary(Mod
         <<"php://temp", _/binary>> ->
             open_mem_stream(<<>>, Mode, Ctx);
         _ ->
-            case pinchpi_context:resolve_include(Ctx, include, Path) of
-                {ok, NormPath, FsMod, FsOpts, Ctx1} ->
-                    case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
-                        {ok, Bin} ->
-                            open_mem_stream(Bin, Mode, Ctx1);
-                        {error, _} ->
-                            fopen_fail(Path, Ctx1)
-                    end;
-                _ ->
-                    fopen_fail(Path, Ctx)
+            case is_local_test_file(Path) of
+                true -> open_disk_stream(Path, Mode, Ctx);
+                false -> open_sandbox_stream(Path, Mode, Ctx)
             end
     end;
 dispatch(<<"fclose">>, [Res], Ctx) ->
     with_stream(
         Res,
         Ctx,
-        fun(Ref, State) ->
-            ok = pinchpi_context:write_heap(Ctx, Ref, State#{open => false}),
-            {ok, true, Ctx}
+        fun
+            (Ref, #{io_dev := IoDev} = State) ->
+                _ = file:close(IoDev),
+                ok = pinchpi_context:write_heap(Ctx, Ref, State#{open => false}),
+                {ok, true, Ctx};
+            (Ref, State) ->
+                ok = pinchpi_context:write_heap(Ctx, Ref, State#{open => false}),
+                {ok, true, Ctx}
         end,
         false
     );
@@ -90,12 +92,23 @@ dispatch(<<"fread">>, [Res, Len], Ctx) when is_integer(Len), Len >= 0 ->
         Res,
         Ctx,
         fun
+            (_Ref, #{io_dev := IoDev, open := true} = State) ->
+                case file:read(IoDev, Len) of
+                    {ok, Chunk} ->
+                        Filters = maps:get(filters, State, []),
+                        {ok, apply_stream_filters(Filters, Chunk), Ctx};
+                    eof ->
+                        {ok, <<>>, Ctx};
+                    {error, _} ->
+                        {ok, false, Ctx}
+                end;
             (Ref, #{buf := Buf, pos := Pos, open := true} = State) ->
                 Avail = max(0, byte_size(Buf) - Pos),
                 ReadLen = min(Len, Avail),
                 Chunk = binary:part(Buf, Pos, ReadLen),
                 ok = pinchpi_context:write_heap(Ctx, Ref, State#{pos => Pos + ReadLen}),
-                {ok, Chunk, Ctx};
+                Filters = maps:get(filters, State, []),
+                {ok, apply_stream_filters(Filters, Chunk), Ctx};
             (_Ref, _State) ->
                 {ok, false, Ctx}
         end,
@@ -251,18 +264,63 @@ dispatch(<<"file_put_contents">>, [<<"php://output">>, Data | _], Ctx) when is_b
     {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
 dispatch(<<"file_put_contents">>, [_Path, Data | _], Ctx) when is_binary(Data) ->
     {ok, byte_size(Data), Ctx};
-dispatch(<<"file_get_contents">>, [Path | _], Ctx) when is_binary(Path) ->
-    case pinchpi_context:resolve_include(Ctx, include, Path) of
-        {ok, NormPath, FsMod, FsOpts, Ctx1} ->
-            case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
-                {ok, Bin} -> {ok, Bin, Ctx1};
-                {error, _} -> {ok, false, Ctx1}
+dispatch(<<"stream_filter_append">>, [Res, FilterName | _], Ctx) when is_binary(FilterName) ->
+    with_stream(
+        Res,
+        Ctx,
+        fun(Ref, State) ->
+            Filters = maps:get(filters, State, []),
+            NewFilters =
+                case FilterName of
+                    <<"string.rot13">> -> [rot13 | Filters];
+                    _ -> Filters
+                end,
+            ok = pinchpi_context:write_heap(Ctx, Ref, State#{filters => NewFilters}),
+            FRef = pinchpi_context:alloc_heap(Ctx, #{filter => FilterName}),
+            {ok, pinchpi_struct:runtime(resource, #{type => stream_filter, handle => FRef}), Ctx}
+        end,
+        false
+    );
+dispatch(<<"unlink">>, [Path | _], Ctx) when is_binary(Path) ->
+    case is_local_test_file(Path) of
+        true -> {ok, file:delete(resolve_disk_path(Path)) =:= ok, Ctx};
+        false -> {ok, false, Ctx}
+    end;
+dispatch(<<"fileperms">>, [Path], Ctx) when is_binary(Path) ->
+    case is_local_test_file(Path) of
+        true ->
+            case file:read_file_info(resolve_disk_path(Path)) of
+                {ok, Info} -> {ok, element(8, Info), Ctx};
+                {error, _} -> {ok, false, Ctx}
             end;
-        _ ->
+        false ->
             {ok, false, Ctx}
     end;
+dispatch(<<"umask">>, [], Ctx) ->
+    Cur =
+        case erlang:get(pinchpi_umask) of
+            M when is_integer(M) -> M;
+            _ -> 8#0022
+        end,
+    {ok, Cur, Ctx};
+dispatch(<<"umask">>, [NewMask], Ctx) when is_integer(NewMask) ->
+    Prev =
+        case erlang:get(pinchpi_umask) of
+            M when is_integer(M) -> M;
+            _ -> 8#0022
+        end,
+    erlang:put(pinchpi_umask, NewMask),
+    {ok, Prev, Ctx};
+dispatch(<<"file_get_contents">>, [Path | _], Ctx) when is_binary(Path) ->
+    case is_local_test_file(Path) of
+        true -> read_file_result(file:read_file(resolve_disk_path(Path)), Ctx);
+        false -> read_sandbox_file(Path, Ctx)
+    end;
 dispatch(<<"file_exists">>, [Path], Ctx) when is_binary(Path) ->
-    check_fs_regular(Path, Ctx);
+    case is_local_test_file(Path) andalso filelib:is_regular(resolve_disk_path(Path)) of
+        true -> {ok, true, Ctx};
+        false -> check_fs_regular(Path, Ctx)
+    end;
 dispatch(<<"is_file">>, [Path], Ctx) when is_binary(Path) ->
     check_fs_regular(Path, Ctx);
 dispatch(<<"is_dir">>, [Path], Ctx) when is_binary(Path) ->
@@ -323,26 +381,106 @@ write_stream(Res, Data, Ctx) ->
         Res,
         Ctx,
         fun
+            (_Ref, #{io_dev := IoDev, open := true}) ->
+                case file:write(IoDev, Data) of
+                    ok -> {ok, byte_size(Data), Ctx};
+                    {error, _} -> {ok, false, Ctx}
+                end;
             (Ref, #{buf := Buf, pos := Pos, open := true} = State) ->
-                Prefix =
-                    case Pos =< byte_size(Buf) of
-                        true -> binary:part(Buf, 0, Pos);
-                        false -> <<Buf/binary, (binary:copy(<<0>>, Pos - byte_size(Buf)))/binary>>
+                Before = binary:part(Buf, 0, min(Pos, byte_size(Buf))),
+                After =
+                    case Pos + byte_size(Data) < byte_size(Buf) of
+                        true ->
+                            Start = Pos + byte_size(Data),
+                            binary:part(Buf, Start, byte_size(Buf) - Start);
+                        false ->
+                            <<>>
                     end,
-                TailPos = Pos + byte_size(Data),
-                Suffix =
-                    case TailPos < byte_size(Buf) of
-                        true -> binary:part(Buf, TailPos, byte_size(Buf) - TailPos);
-                        false -> <<>>
-                    end,
-                NewBuf = <<Prefix/binary, Data/binary, Suffix/binary>>,
-                ok = pinchpi_context:write_heap(Ctx, Ref, State#{buf => NewBuf, pos => TailPos}),
+                NewBuf = <<Before/binary, Data/binary, After/binary>>,
+                ok = pinchpi_context:write_heap(
+                    Ctx, Ref, State#{buf => NewBuf, pos => Pos + byte_size(Data)}
+                ),
                 {ok, byte_size(Data), Ctx};
             (_Ref, _State) ->
                 {ok, false, Ctx}
         end,
         false
     ).
+
+is_local_test_file(Path) ->
+    binary:match(Path, <<"..">>) =:= nomatch andalso
+        case pinchpi_eval:current_file() of
+            <<"test/phpt/", _/binary>> ->
+                binary:match(Path, <<"test/phpt/">>) =/= nomatch orelse
+                    binary:match(Path, <<"/">>) =:= nomatch;
+            _ ->
+                false
+        end.
+
+resolve_disk_path(Path) ->
+    case binary:match(Path, <<"/">>) of
+        nomatch ->
+            case pinchpi_eval:current_file() of
+                <<"test/phpt/", _/binary>> = Cur ->
+                    Dir = filename:dirname(Cur),
+                    <<Dir/binary, "/", Path/binary>>;
+                _ ->
+                    Path
+            end;
+        _ ->
+            Path
+    end.
+
+open_sandbox_stream(Path, Mode, Ctx) ->
+    case pinchpi_context:resolve_include(Ctx, include, Path) of
+        {ok, NormPath, FsMod, FsOpts, Ctx1} ->
+            case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
+                {ok, Bin} -> open_mem_stream(Bin, Mode, Ctx1);
+                {error, _} -> fopen_fail(Path, Ctx1)
+            end;
+        _ ->
+            fopen_fail(Path, Ctx)
+    end.
+
+read_sandbox_file(Path, Ctx) ->
+    case pinchpi_context:resolve_include(Ctx, include, Path) of
+        {ok, NormPath, FsMod, FsOpts, Ctx1} ->
+            read_file_result(pinchpi_fs:read_file(FsMod, NormPath, FsOpts), Ctx1);
+        _ ->
+            {ok, false, Ctx}
+    end.
+
+read_file_result({ok, Bin}, Ctx) -> {ok, Bin, Ctx};
+read_file_result({error, _}, Ctx) -> {ok, false, Ctx}.
+
+open_disk_stream(Path, Mode, Ctx) ->
+    Flags = disk_mode_flags(Mode),
+    case file:open(Path, [raw, binary | Flags]) of
+        {ok, IoDev} ->
+            Ref = pinchpi_context:alloc_heap(Ctx, #{
+                io_dev => IoDev, open => true, mode => Mode, filters => []
+            }),
+            {ok, pinchpi_struct:runtime(resource, #{type => stream, handle => Ref}), Ctx};
+        {error, _} ->
+            fopen_fail(Path, Ctx)
+    end.
+
+disk_mode_flags(<<"w", _/binary>>) -> [write];
+disk_mode_flags(<<"a", _/binary>>) -> [append];
+disk_mode_flags(<<"r+", _/binary>>) -> [read, write];
+disk_mode_flags(_) -> [read].
+
+apply_stream_filters([], Chunk) ->
+    Chunk;
+apply_stream_filters([rot13 | Rest], Chunk) ->
+    apply_stream_filters(Rest, rot13_bin(Chunk)).
+
+rot13_bin(Bin) ->
+    <<<<(rot13_char(C))>> || <<C>> <= Bin>>.
+
+rot13_char(C) when C >= $a andalso C =< $z -> $a + ((C - $a + 13) rem 26);
+rot13_char(C) when C >= $A andalso C =< $Z -> $A + ((C - $A + 13) rem 26);
+rot13_char(C) -> C.
 
 -spec with_stream(
     term(),

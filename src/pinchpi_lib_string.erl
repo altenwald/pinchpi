@@ -125,8 +125,96 @@ dispatch(<<"str_pad">>, [S, Len, Pad]) when
     {ok, php_str_pad(S, Len, Pad)};
 dispatch(<<"bin2hex">>, [Bin]) when is_binary(Bin) ->
     {ok, iolist_to_binary([io_lib:format("~2.16.0b", [B]) || <<B>> <= Bin])};
+dispatch(<<"htmlentities">>, [Str]) when is_binary(Str) ->
+    {ok, do_htmlentities(Str, 3, default_charset())};
+dispatch(<<"htmlentities">>, [Str, Flags]) when is_binary(Str) andalso is_integer(Flags) ->
+    {ok, do_htmlentities(Str, Flags, default_charset())};
+dispatch(<<"htmlentities">>, [Str, Flags, Enc]) when
+    is_binary(Str) andalso is_integer(Flags) andalso is_binary(Enc)
+->
+    {ok, do_htmlentities(Str, Flags, Enc)};
+dispatch(<<"html_entity_decode">>, [Str]) when is_binary(Str) ->
+    {ok, do_html_decode(Str, 3, default_charset())};
+dispatch(<<"html_entity_decode">>, [Str, Flags]) when is_binary(Str) andalso is_integer(Flags) ->
+    {ok, do_html_decode(Str, Flags, default_charset())};
+dispatch(<<"html_entity_decode">>, [Str, Flags, Enc]) when
+    is_binary(Str) andalso is_integer(Flags) andalso is_binary(Enc)
+->
+    {ok, do_html_decode(Str, Flags, Enc)};
 dispatch(_, _) ->
     error.
+
+default_charset() ->
+    case erlang:get(pinchpi_ini_vars) of
+        #{<<"default_charset">> := CS} -> CS;
+        _ -> <<"UTF-8">>
+    end.
+
+is_single_byte_enc(Enc) ->
+    L = string:lowercase(Enc),
+    L =:= <<"cp1252">> orelse L =:= <<"windows-1252">> orelse
+        L =:= <<"iso-8859-1">> orelse L =:= <<"iso8859-1">>.
+
+do_htmlentities(Bin, Flags, Enc) ->
+    SingleByte = is_single_byte_enc(Enc),
+    do_html_enc(Bin, Flags, SingleByte, <<>>).
+
+do_html_enc(<<>>, _Flags, _SB, Acc) ->
+    Acc;
+do_html_enc(<<"<", Rest/binary>>, Flags, SB, Acc) ->
+    do_html_enc(Rest, Flags, SB, <<Acc/binary, "&lt;">>);
+do_html_enc(<<">", Rest/binary>>, Flags, SB, Acc) ->
+    do_html_enc(Rest, Flags, SB, <<Acc/binary, "&gt;">>);
+do_html_enc(<<"&", Rest/binary>>, Flags, SB, Acc) ->
+    do_html_enc(Rest, Flags, SB, <<Acc/binary, "&amp;">>);
+do_html_enc(<<"\"", Rest/binary>>, Flags, SB, Acc) when (Flags band 2) =/= 0 ->
+    do_html_enc(Rest, Flags, SB, <<Acc/binary, "&quot;">>);
+do_html_enc(<<"'", Rest/binary>>, Flags, SB, Acc) when (Flags band 1) =/= 0 ->
+    do_html_enc(Rest, Flags, SB, <<Acc/binary, "&#039;">>);
+do_html_enc(<<C, Rest/binary>>, Flags, true, Acc) when C >= 16#A0 ->
+    Rep = entity_for_cp(C),
+    do_html_enc(Rest, Flags, true, <<Acc/binary, Rep/binary>>);
+do_html_enc(<<C/utf8, Rest/binary>>, Flags, false, Acc) when C >= 16#A0 ->
+    Rep = entity_for_cp(C),
+    do_html_enc(Rest, Flags, false, <<Acc/binary, Rep/binary>>);
+do_html_enc(<<C, Rest/binary>>, Flags, SB, Acc) ->
+    do_html_enc(Rest, Flags, SB, <<Acc/binary, C>>).
+
+entity_for_cp(16#A0) -> <<"&nbsp;">>;
+entity_for_cp(16#A3) -> <<"&pound;">>;
+entity_for_cp(16#A9) -> <<"&copy;">>;
+entity_for_cp(16#AE) -> <<"&reg;">>;
+entity_for_cp(16#B0) -> <<"&deg;">>;
+entity_for_cp(CP) -> <<"&#", (integer_to_binary(CP))/binary, ";">>.
+
+do_html_decode(Bin, Flags, Enc) ->
+    SingleByte = is_single_byte_enc(Enc),
+    do_html_dec(Bin, Flags, SingleByte, <<>>).
+
+do_html_dec(<<>>, _Flags, _SB, Acc) ->
+    Acc;
+do_html_dec(<<"&lt;", Rest/binary>>, Flags, SB, Acc) ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, $<>>);
+do_html_dec(<<"&gt;", Rest/binary>>, Flags, SB, Acc) ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, $>>>);
+do_html_dec(<<"&amp;", Rest/binary>>, Flags, SB, Acc) ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, $&>>);
+do_html_dec(<<"&quot;", Rest/binary>>, Flags, SB, Acc) when (Flags band 2) =/= 0 ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, $">>);
+do_html_dec(<<"&#039;", Rest/binary>>, Flags, SB, Acc) when (Flags band 1) =/= 0 ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, $'>>);
+do_html_dec(<<"&apos;", Rest/binary>>, Flags, SB, Acc) when (Flags band 1) =/= 0 ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, $'>>);
+do_html_dec(<<"&pound;", Rest/binary>>, Flags, true, Acc) ->
+    do_html_dec(Rest, Flags, true, <<Acc/binary, 16#A3>>);
+do_html_dec(<<"&pound;", Rest/binary>>, Flags, false, Acc) ->
+    do_html_dec(Rest, Flags, false, <<Acc/binary, 16#A3/utf8>>);
+do_html_dec(<<"&nbsp;", Rest/binary>>, Flags, true, Acc) ->
+    do_html_dec(Rest, Flags, true, <<Acc/binary, 16#A0>>);
+do_html_dec(<<"&nbsp;", Rest/binary>>, Flags, false, Acc) ->
+    do_html_dec(Rest, Flags, false, <<Acc/binary, 16#A0/utf8>>);
+do_html_dec(<<C, Rest/binary>>, Flags, SB, Acc) ->
+    do_html_dec(Rest, Flags, SB, <<Acc/binary, C>>).
 
 -spec explode(binary(), binary()) -> pinchpi_array:php_array().
 explode(Sep, S) ->

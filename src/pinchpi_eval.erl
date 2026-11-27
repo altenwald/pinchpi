@@ -11,6 +11,7 @@
     emit_php_error_or_throw/4,
     current_line/0,
     current_file/0,
+    write_error_log/1,
     format_trace_entries/3,
     eval_pass_by_ref_arg/5
 ]).
@@ -89,6 +90,12 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_variables_order),
         erlang:erase(pinchpi_ini_vars),
         erlang:erase(pinchpi_time_limit),
+        erlang:erase(pinchpi_error_log),
+        erlang:erase(pinchpi_error_log_mode),
+        erlang:erase(pinchpi_log_errors),
+        erlang:erase(pinchpi_display_errors),
+        erlang:erase(pinchpi_xmlrpc_errors),
+        erlang:erase(pinchpi_umask),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -643,6 +650,13 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := method_c}, Ctx
                 end
         end,
     {Name, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := dir_c}, Ctx) ->
+    Dir =
+        case current_file() of
+            <<"/eval">> -> <<"/">>;
+            F -> filename:dirname(F)
+        end,
+    {Dir, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) when
     is_integer(Val) andalso Val > 9223372036854775807
 ->
@@ -2415,8 +2429,21 @@ format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
         end,
     File = current_file(),
     LineBin = integer_to_binary(Line),
-    <<BaseOut/binary, "\nFatal error: ", Msg/binary, " in ", File/binary, " on line ",
-        LineBin/binary, "\n">>;
+    case {erlang:get(pinchpi_xmlrpc_errors), erlang:get(pinchpi_html_errors)} of
+        {true, _} ->
+            <<BaseOut/binary,
+                "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>"
+                "<member><name>faultCode</name><value><int>0</int></value></member>"
+                "<member><name>faultString</name><value><string>Fatal error:", Msg/binary, " in ",
+                File/binary, " on line ", LineBin/binary,
+                "</string></value></member></struct></value></fault></methodResponse>">>;
+        {_, true} ->
+            <<BaseOut/binary, "<br />\n<b>Fatal error</b>:  ", Msg/binary, " in <b>", File/binary,
+                "</b> on line <b>", LineBin/binary, "</b><br />\n">>;
+        _ ->
+            <<BaseOut/binary, "\nFatal error: ", Msg/binary, " in ", File/binary, " on line ",
+                LineBin/binary, "\n">>
+    end;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
 
@@ -2592,17 +2619,14 @@ emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
                     Prefix = error_level_prefix(Level),
                     LineBin = integer_to_binary(Line),
                     File = current_file(),
-                    Formatted =
-                        case erlang:get(pinchpi_html_errors) of
-                            true ->
-                                <<"<br />\n<b>", Prefix/binary, "</b>:  ", Msg/binary, " in <b>",
-                                    File/binary, "</b> on line <b>", LineBin/binary,
-                                    "</b><br />\n">>;
-                            _ ->
-                                <<"\n", Prefix/binary, ": ", Msg/binary, " in ", File/binary,
-                                    " on line ", LineBin/binary, "\n">>
-                        end,
-                    {ok, pinchpi_context:write_output(Ctx2, Formatted)};
+                    _ = maybe_log_php_error(Prefix, Msg, File, LineBin),
+                    case erlang:get(pinchpi_display_errors) of
+                        false ->
+                            {ok, Ctx2};
+                        _ ->
+                            Formatted = format_php_error_msg(Prefix, Msg, File, LineBin),
+                            {ok, pinchpi_context:write_output(Ctx2, Formatted)}
+                    end;
                 _ ->
                     {ok, Ctx2}
             end
@@ -2664,7 +2688,86 @@ init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_raw_input, raw_input, Opts),
     maybe_put_ini(pinchpi_sys_temp_dir, sys_temp_dir, Opts),
     maybe_put_ini(pinchpi_uploaded_files, uploaded_files, Opts),
-    maybe_put_ini(pinchpi_variables_order, variables_order, Opts).
+    maybe_put_ini(pinchpi_variables_order, variables_order, Opts),
+    maybe_put_ini(pinchpi_error_log, error_log, Opts),
+    maybe_put_ini(pinchpi_error_log_mode, error_log_mode, Opts),
+    maybe_put_ini(pinchpi_log_errors, log_errors, Opts),
+    maybe_put_ini(pinchpi_display_errors, display_errors, Opts),
+    maybe_put_ini(pinchpi_xmlrpc_errors, xmlrpc_errors, Opts),
+    case maps:find(default_charset, Opts) of
+        {ok, DC} -> erlang:put(pinchpi_ini_vars, #{<<"default_charset">> => DC});
+        error -> ok
+    end.
+
+format_php_error_msg(Prefix, Msg, File, LineBin) ->
+    case erlang:get(pinchpi_html_errors) of
+        true ->
+            <<"<br />\n<b>", Prefix/binary, "</b>:  ", Msg/binary, " in <b>", File/binary,
+                "</b> on line <b>", LineBin/binary, "</b><br />\n">>;
+        _ ->
+            <<"\n", Prefix/binary, ": ", Msg/binary, " in ", File/binary, " on line ",
+                LineBin/binary, "\n">>
+    end.
+
+maybe_log_php_error(Prefix, Msg, File, LineBin) ->
+    case erlang:get(pinchpi_log_errors) of
+        true ->
+            Line =
+                <<"PHP ", Prefix/binary, ":  ", Msg/binary, " in ", File/binary, " on line ",
+                    LineBin/binary>>,
+            write_error_log(Line);
+        _ ->
+            ok
+    end.
+
+-spec write_error_log(binary()) -> ok | {error, term()}.
+write_error_log(Msg) ->
+    case erlang:get(pinchpi_error_log) of
+        LogPath when is_binary(LogPath), LogPath =/= <<>> ->
+            Existed = filelib:is_regular(LogPath),
+            EscMsg = binary:replace(Msg, <<0>>, <<"\\0">>, [global]),
+            {{Y, M, D}, {H, Min, S}} = calendar:universal_time(),
+            Mon = month_name(M),
+            Ts = iolist_to_binary(
+                io_lib:format(
+                    "[~2..0B-~s-~4..0B ~2..0B:~2..0B:~2..0B UTC] ",
+                    [D, Mon, Y, H, Min, S]
+                )
+            ),
+            Res = file:write_file(LogPath, <<Ts/binary, EscMsg/binary, "\n">>, [append]),
+            case (not Existed) andalso Res =:= ok of
+                true ->
+                    Mode =
+                        case erlang:get(pinchpi_error_log_mode) of
+                            ModeInt when is_integer(ModeInt) -> ModeInt;
+                            _ -> 8#0644
+                        end,
+                    Umask =
+                        case erlang:get(pinchpi_umask) of
+                            U when is_integer(U) -> U;
+                            _ -> 8#0022
+                        end,
+                    _ = file:change_mode(LogPath, Mode band (bnot Umask)),
+                    ok;
+                false ->
+                    Res
+            end;
+        _ ->
+            ok
+    end.
+
+month_name(1) -> <<"Jan">>;
+month_name(2) -> <<"Feb">>;
+month_name(3) -> <<"Mar">>;
+month_name(4) -> <<"Apr">>;
+month_name(5) -> <<"May">>;
+month_name(6) -> <<"Jun">>;
+month_name(7) -> <<"Jul">>;
+month_name(8) -> <<"Aug">>;
+month_name(9) -> <<"Sep">>;
+month_name(10) -> <<"Oct">>;
+month_name(11) -> <<"Nov">>;
+month_name(12) -> <<"Dec">>.
 
 run_header_callback({throw, _}, Ctx) ->
     Ctx;

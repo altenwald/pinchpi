@@ -93,6 +93,10 @@ dispatch(<<"ini_get">>, _) ->
     {ok, <<>>};
 dispatch(<<"phpversion">>, _) ->
     {ok, <<"8.4.0">>};
+dispatch(<<"memory_get_usage">>, _) ->
+    _ = erlang:garbage_collect(),
+    {memory, Mem} = erlang:process_info(self(), memory),
+    {ok, Mem};
 dispatch(<<"set_time_limit">>, [Secs]) ->
     S = to_int_val(Secs),
     case S > 0 of
@@ -103,7 +107,8 @@ dispatch(<<"set_time_limit">>, [Secs]) ->
 dispatch(<<"error_log">>, [_Msg, 1, Dest | _]) ->
     Ok = is_binary(Dest) andalso Dest =/= <<>>,
     {ok, Ok};
-dispatch(<<"error_log">>, [_Msg | _]) ->
+dispatch(<<"error_log">>, [Msg | _]) ->
+    _ = pinchpi_eval:write_error_log(to_str_val(Msg)),
     {ok, true};
 dispatch(<<"is_uploaded_file">>, [Path]) when is_binary(Path) ->
     Uploaded =
@@ -874,17 +879,7 @@ format_php_float(F) when F >= 1.7976931348623157e308 ->
 format_php_float(F) when F =< -1.7976931348623157e308 ->
     <<"-INF">>;
 format_php_float(F) ->
-    Prec = get_precision(),
-    Abs = abs(F),
-    case Prec =:= 0 orelse Abs >= 1.0e14 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
-        true ->
-            format_with_prec(F, Prec);
-        false ->
-            case Prec > 0 andalso Prec < 14 of
-                true -> format_with_prec(F, Prec);
-                false -> format_float_decimal(F, 12)
-            end
-    end.
+    ieee754_format(F, get_precision(), echo).
 
 format_float_decimal(F, Decimals) ->
     Short = float_to_binary(F, [short]),
@@ -898,7 +893,7 @@ format_float_decimal(F, Decimals) ->
             try
                 float_to_binary(F, [compact, {decimals, Decimals}])
             catch
-                error:badarg -> format_with_prec(F, get_precision())
+                error:badarg -> format_php_float(F)
             end
     end.
 
@@ -907,22 +902,147 @@ format_php_float_full(F) when F >= 1.7976931348623157e308 ->
 format_php_float_full(F) when F =< -1.7976931348623157e308 ->
     <<"-INF">>;
 format_php_float_full(F) ->
-    format_with_prec(F, get_serialize_precision()).
+    ieee754_format(F, get_serialize_precision(), serialize).
 
-format_with_prec(F, 0) ->
-    format_with_prec(F, 1);
-format_with_prec(F, Prec) when is_integer(Prec), Prec > 0 ->
-    Fmt = "~." ++ integer_to_list(Prec) ++ "g",
-    Raw = iolist_to_binary(io_lib:format(Fmt, [F])),
-    trim_sci_zeros(format_sci_upper(Raw));
-format_with_prec(F, _) ->
-    format_sci_upper(float_to_binary(F, [short])).
-
-trim_sci_zeros(Bin) ->
-    case binary:split(Bin, <<"E">>) of
-        [Mant, Exp] -> <<(trim_mantissa_zeros(Mant, false))/binary, "E", Exp/binary>>;
-        [Mant] -> trim_mantissa_zeros(Mant, false)
+ieee754_format(F, -1, Mode) ->
+    Short = float_to_binary(F, [short]),
+    case Mode of
+        var_export ->
+            case binary:match(Short, [<<".">>, <<"e">>, <<"E">>]) of
+                nomatch -> <<Short/binary, ".0">>;
+                _ -> format_sci_upper(Short)
+            end;
+        _ ->
+            format_sci_upper(Short)
+    end;
+ieee754_format(F, Prec0, Mode) ->
+    Prec = eff_prec(Prec0),
+    case F == 0.0 of
+        true ->
+            case Mode of
+                var_export -> <<"0.0">>;
+                serialize when Prec0 =:= 0 -> <<"0.0E+0">>;
+                _ -> <<"0">>
+            end;
+        false ->
+            {SignBin, DigitsList, Exp10} = float_exact_digits(F),
+            {RoundedDigits, FinalExp} = round_sig_digits(DigitsList, Exp10, Prec),
+            Trimmed = lists:reverse(drop_trailing_zeros(lists:reverse(RoundedDigits))),
+            ForceSci = (Prec0 =:= 0 andalso Mode =:= serialize),
+            format_php_digits(SignBin, Trimmed, FinalExp, Prec0, Mode, ForceSci)
     end.
+
+float_exact_digits(F) ->
+    <<Sign:1, ExpBits:11, MantBits:52>> = <<F:64/float>>,
+    SignBin =
+        case Sign of
+            1 -> <<"-">>;
+            0 -> <<>>
+        end,
+    {M, E} =
+        case ExpBits of
+            0 -> {MantBits, -1074};
+            _ -> {(1 bsl 52) bor MantBits, ExpBits - 1075}
+        end,
+    {IntVal, Scale10} =
+        case E >= 0 of
+            true -> {M bsl E, 0};
+            false -> {M * int_pow(5, -E), -E}
+        end,
+    Digits = integer_to_list(IntVal),
+    Exp10 = length(Digits) - 1 - Scale10,
+    {SignBin, Digits, Exp10}.
+
+int_pow(_, 0) ->
+    1;
+int_pow(Base, Exp) when Exp rem 2 =:= 0 ->
+    Half = int_pow(Base, Exp div 2),
+    Half * Half;
+int_pow(Base, Exp) ->
+    Base * int_pow(Base, Exp - 1).
+
+round_sig_digits(Digits, Exp10, Prec) ->
+    Len = length(Digits),
+    case Len =< Prec of
+        true ->
+            {Digits, Exp10};
+        false ->
+            {Keep, [Next | _]} = lists:split(Prec, Digits),
+            case Next >= $5 of
+                true -> add_one_digit(Keep, Exp10);
+                false -> {Keep, Exp10}
+            end
+    end.
+
+add_one_digit(Digits, Exp10) ->
+    case add_one_rev(lists:reverse(Digits)) of
+        {carry, Res} -> {[$1 | lists:reverse(Res)], Exp10 + 1};
+        {ok, Res} -> {lists:reverse(Res), Exp10}
+    end.
+
+add_one_rev([]) ->
+    {carry, []};
+add_one_rev([$9 | Rest]) ->
+    {Status, Tail} = add_one_rev(Rest),
+    {Status, [$0 | Tail]};
+add_one_rev([D | Rest]) ->
+    {ok, [D + 1 | Rest]}.
+
+drop_trailing_zeros([$0 | Rest]) -> drop_trailing_zeros(Rest);
+drop_trailing_zeros(List) -> List.
+
+format_php_digits(SignBin, Digits, Exp10, Prec0, Mode, ForceSci) ->
+    EffPrec = eff_prec(Prec0),
+    UseSci =
+        ForceSci orelse
+            (Exp10 < -4) orelse
+            (Prec0 =:= 0 andalso Exp10 =/= 0) orelse
+            (Prec0 > 0 andalso Exp10 >= EffPrec),
+    case UseSci of
+        true ->
+            [First | Rest] = Digits,
+            MantBin =
+                case Rest of
+                    [] when Mode =:= var_export orelse Mode =:= serialize orelse Prec0 =:= 0 ->
+                        <<First, ".0">>;
+                    [] ->
+                        <<First>>;
+                    _ ->
+                        <<(list_to_binary([First, $. | Rest]))/binary>>
+                end,
+            ExpSign =
+                case Exp10 >= 0 of
+                    true -> <<"+">>;
+                    false -> <<"-">>
+                end,
+            ExpBin = integer_to_binary(abs(Exp10)),
+            <<SignBin/binary, MantBin/binary, "E", ExpSign/binary, ExpBin/binary>>;
+        false ->
+            DecStr = format_decimal_digits(Digits, Exp10, Mode),
+            <<SignBin/binary, DecStr/binary>>
+    end.
+
+format_decimal_digits(Digits, Exp10, _Mode) when Exp10 < 0 ->
+    Zeros = lists:duplicate(-Exp10 - 1, $0),
+    list_to_binary([$0, $. | Zeros ++ Digits]);
+format_decimal_digits(Digits, Exp10, Mode) ->
+    IntLen = Exp10 + 1,
+    Len = length(Digits),
+    case Len =< IntLen of
+        true ->
+            Pad = lists:duplicate(IntLen - Len, $0),
+            IntBin = list_to_binary(Digits ++ Pad),
+            case Mode of
+                var_export -> <<IntBin/binary, ".0">>;
+                _ -> IntBin
+            end;
+        false ->
+            {IntPart, FracPart} = lists:split(IntLen, Digits),
+            list_to_binary(IntPart ++ [$. | FracPart])
+    end.
+
+eff_prec(0) -> 1;
+eff_prec(P) -> P.
 
 get_precision() ->
     case erlang:get(pinchpi_precision) of
@@ -952,10 +1072,7 @@ php_var_export(true) ->
 php_var_export(false) ->
     <<"false">>;
 php_var_export(F) when is_float(F) ->
-    case F == 0.0 of
-        true -> <<"0.0">>;
-        false -> format_php_float_full(F)
-    end;
+    ieee754_format(F, get_serialize_precision(), var_export);
 php_var_export(N) when is_integer(N) ->
     integer_to_binary(N);
 php_var_export(B) when is_binary(B) ->

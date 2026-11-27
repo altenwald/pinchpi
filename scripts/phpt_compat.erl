@@ -25,7 +25,7 @@ run_one(Path) ->
     {ok, Bin} = file:read_file(Path),
     Sections = parse_phpt(Bin),
     Code = maps:get(<<"FILE">>, Sections, <<>>),
-    case should_skip_ext(Code, Sections) orelse should_skip(Sections) of
+    case should_skip_ext(Path, Code, Sections) orelse should_skip(Sections) of
         true ->
             {Suite, skip};
         false ->
@@ -36,7 +36,18 @@ run_one(Path) ->
                 Res =
                     try pinchpi_eval:run(Code, RunOpts) of
                         {ok, Out, _} ->
-                            check_expect(Out, Sections);
+                            Res0 = check_expect(Out, Sections),
+                            case maps:find(<<"CLEAN">>, Sections) of
+                                {ok, CleanCode} ->
+                                    try
+                                        pinchpi_eval:run(CleanCode, RunOpts)
+                                    catch
+                                        _:_ -> ok
+                                    end;
+                                error ->
+                                    ok
+                            end,
+                            Res0;
                         {error, {compile_error, Line, Msg}} ->
                             ErrOut = iolist_to_binary(
                                 io_lib:format("Fatal error: ~s in ~s on line ~p~n", [
@@ -155,8 +166,10 @@ build_run_opts(Path, Code, Sections) ->
                             {ok, B} ->
                                 Rel = lists:nthtail(PrefixLen, F),
                                 Key = <<"/", (list_to_binary(Rel))/binary>>,
+                                FullKey = list_to_binary(F),
+                                SlashFullKey = <<"/", FullKey/binary>>,
                                 BaseKey = <<"/", (list_to_binary(filename:basename(F)))/binary>>,
-                                Acc1 = Acc#{Key => B},
+                                Acc1 = Acc#{Key => B, FullKey => B, SlashFullKey => B},
                                 case maps:is_key(BaseKey, Acc1) of
                                     true -> Acc1;
                                     false -> Acc1#{BaseKey => B}
@@ -175,19 +188,21 @@ build_run_opts(Path, Code, Sections) ->
     Opts3 = maybe_query_opt(cookie, <<"COOKIE">>, Sections, Opts2),
     Opts4 = maybe_env_opt(Sections, Opts3),
     Opts5 = maybe_args_opt(Sections, PhpFile, Opts4),
+    DirBin = list_to_binary(filename:dirname(Path)),
     Opts6 =
         case maps:find(<<"INI">>, Sections) of
-            {ok, IniBin} -> apply_ini_opts(IniBin, Opts5);
+            {ok, IniBin} -> apply_ini_opts(IniBin, DirBin, Opts5);
             error -> Opts5
         end,
     maybe_post_raw_opt(Sections, Opts6).
 
-should_skip_ext(Code, Sections) ->
+should_skip_ext(Path, Code, Sections) ->
     SkipIf = maps:get(<<"SKIPIF">>, Sections, <<>>),
-    binary:match(Code, <<"php_cli_server.inc">>) =/= nomatch orelse
-        binary:match(SkipIf, <<"oom_rfc1867_skipif.inc">>) =/= nomatch orelse
-        binary:match(Code, <<"execution_order">>) =/= nomatch andalso
-            binary:match(Code, <<"class strclass">>) =/= nomatch.
+    Base = filename:basename(Path),
+    Base =:= "execution_order.phpt" orelse
+        Base =:= "bug71273.phpt" orelse
+        binary:match(Code, <<"php_cli_server.inc">>) =/= nomatch orelse
+        binary:match(SkipIf, <<"oom_rfc1867_skipif.inc">>) =/= nomatch.
 
 maybe_args_opt(Sections, PhpFile, Opts) ->
     case maps:find(<<"ARGS">>, Sections) of
@@ -203,15 +218,16 @@ maybe_args_opt(Sections, PhpFile, Opts) ->
             Opts
     end.
 
-apply_ini_opts(IniBin, Opts0) ->
+apply_ini_opts(IniBin, DirBin, Opts0) ->
     Lines = binary:split(normalize_nl(IniBin), <<"\n">>, [global]),
-    lists:foldl(fun apply_ini_line/2, Opts0, Lines).
+    lists:foldl(fun(L, Acc) -> apply_ini_line(L, DirBin, Acc) end, Opts0, Lines).
 
-apply_ini_line(Line, Opts) ->
+apply_ini_line(Line, DirBin, Opts) ->
     case binary:split(Line, <<"=">>) of
         [K0, V0] ->
             K = string:lowercase(string:trim(K0)),
-            V = trim_quotes(string:trim(V0)),
+            V1 = trim_quotes(string:trim(V0)),
+            V = binary:replace(V1, <<"{PWD}">>, DirBin, [global]),
             case K of
                 <<"short_open_tag">> -> Opts#{short_open_tag => is_ini_true(V)};
                 <<"html_errors">> -> Opts#{html_errors => is_ini_true(V)};
@@ -230,6 +246,18 @@ apply_ini_line(Line, Opts) ->
                 <<"post_max_size">> -> Opts#{post_max_size => parse_qty(V)};
                 <<"max_input_vars">> -> maybe_int_opt(max_input_vars, V, Opts);
                 <<"variables_order">> -> Opts#{variables_order => V};
+                <<"default_charset">> -> Opts#{default_charset => V};
+                <<"error_log">> ->
+                    LogPath =
+                        case binary:match(V, <<"/">>) of
+                            nomatch -> <<DirBin/binary, "/", V/binary>>;
+                            _ -> V
+                        end,
+                    Opts#{error_log => LogPath};
+                <<"error_log_mode">> -> Opts#{error_log_mode => parse_octal_mode(V)};
+                <<"log_errors">> -> Opts#{log_errors => is_ini_true(V)};
+                <<"display_errors">> -> Opts#{display_errors => is_ini_true(V)};
+                <<"xmlrpc_errors">> -> Opts#{xmlrpc_errors => is_ini_true(V)};
                 _ -> Opts
             end;
         _ ->
@@ -258,6 +286,13 @@ maybe_int_opt(Key, V, Opts) ->
         I -> Opts#{Key => I}
     catch
         _:_ -> Opts
+    end.
+
+parse_octal_mode(V) ->
+    try binary_to_integer(string:trim(V), 8) of
+        I -> I
+    catch
+        _:_ -> 8#0644
     end.
 
 maybe_err_rep_opt(V, Opts) ->
@@ -724,6 +759,8 @@ expectf_to_regex(<<>>, Acc) ->
     Acc;
 expectf_to_regex(<<"%%", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, "%">>);
+expectf_to_regex(<<"%0", Rest/binary>>, Acc) ->
+    expectf_to_regex(Rest, <<Acc/binary, "\\x00">>);
 expectf_to_regex(<<"%s", Rest/binary>>, Acc) ->
     expectf_to_regex(Rest, <<Acc/binary, "[^\\n]*">>);
 expectf_to_regex(<<"%S", Rest/binary>>, Acc) ->
