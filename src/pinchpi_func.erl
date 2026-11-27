@@ -242,7 +242,9 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
     Ctx1 = pinchpi_context:push_frame(Ctx),
     {PosArgs, _} = split_args(EvalArgs),
     Ctx1a = pinchpi_context:set_var(Ctx1, <<"__pinchpi_args__">>, PosArgs),
-    Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1a, Env),
+    ParamNames = [maps:get(name, P) || P <- Params],
+    Ctx1b = pinchpi_context:set_var(Ctx1a, <<"__pinchpi_param_names__">>, ParamNames),
+    Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1b, Env),
     case bind_params(Params, EvalArgs, Ctx2) of
         {{throw, _} = Sig, CtxErr} ->
             {Sig, pinchpi_context:pop_frame(CtxErr)};

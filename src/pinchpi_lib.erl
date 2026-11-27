@@ -276,18 +276,40 @@ dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
             {ok, throw_lib_error(<<"ParseError">>, Msg, Ctx), Ctx}
     end;
 dispatch_ctx(<<"func_num_args">>, [], Ctx) ->
-    Args = get_frame_args(Ctx),
-    {ok, length(Args), Ctx};
+    case find_frame_args(Ctx) of
+        {ok, Args} ->
+            {ok, length(Args), Ctx};
+        error ->
+            Msg = <<"func_num_args() must be called from a function context">>,
+            {ok, throw_lib_error(<<"Error">>, Msg, Ctx), Ctx}
+    end;
 dispatch_ctx(<<"func_get_arg">>, [Idx], Ctx) when is_integer(Idx) ->
-    Args = get_frame_args(Ctx),
-    Val =
-        case Idx >= 0 andalso Idx < length(Args) of
-            true -> lists:nth(Idx + 1, Args);
-            false -> false
-        end,
-    {ok, Val, Ctx};
+    case find_frame_args(Ctx) of
+        error ->
+            Msg = <<"func_get_arg() cannot be called from the global scope">>,
+            {ok, throw_lib_error(<<"Error">>, Msg, Ctx), Ctx};
+        {ok, _Args} when Idx < 0 ->
+            Msg =
+                <<"func_get_arg(): Argument #1 ($position) must be greater than or equal to 0">>,
+            {ok, throw_lib_error(<<"ValueError">>, Msg, Ctx), Ctx};
+        {ok, Args} when Idx >= length(Args) ->
+            Msg =
+                <<
+                    "func_get_arg(): Argument #1 ($position) must be less than "
+                    "the number of the arguments passed to the currently executed function"
+                >>,
+            {ok, throw_lib_error(<<"ValueError">>, Msg, Ctx), Ctx};
+        {ok, Args} ->
+            {ok, lists:nth(Idx + 1, Args), Ctx}
+    end;
 dispatch_ctx(<<"func_get_args">>, [], Ctx) ->
-    {ok, list_to_php_array(get_frame_args(Ctx)), Ctx};
+    case find_frame_args(Ctx) of
+        {ok, Args} ->
+            {ok, list_to_php_array(Args), Ctx};
+        error ->
+            Msg = <<"func_get_args() cannot be called from the global scope">>,
+            {ok, throw_lib_error(<<"Error">>, Msg, Ctx), Ctx}
+    end;
 dispatch_ctx(<<"define">>, [Name, Val], Ctx) when is_binary(Name) ->
     case binary:match(Name, <<"::">>) of
         nomatch ->
@@ -650,12 +672,33 @@ has_builtin(Name) when is_binary(Name) ->
             <<"base_convert">>
         ]).
 
--spec get_frame_args(pinchpi_context:ctx()) -> [term()].
-get_frame_args(Ctx) ->
-    case pinchpi_context:get_var(Ctx, <<"__pinchpi_args__">>) of
-        Args when is_list(Args) -> Args;
-        _ -> []
+-spec find_frame_args(pinchpi_context:ctx()) -> {ok, [term()]} | error.
+find_frame_args(Ctx) ->
+    case pinchpi_context:find_var(Ctx, <<"__pinchpi_args__">>) of
+        {ok, Args} when is_list(Args) ->
+            ParamNames =
+                case pinchpi_context:find_var(Ctx, <<"__pinchpi_param_names__">>) of
+                    {ok, PNs} when is_list(PNs) -> PNs;
+                    _ -> []
+                end,
+            {ok, resolve_frame_args(Args, ParamNames, Ctx)};
+        _ ->
+            error
     end.
+
+resolve_frame_args([], _ParamNames, _Ctx) ->
+    [];
+resolve_frame_args([_Arg | ARest], [PName | PRest], Ctx) ->
+    [pinchpi_context:get_var(Ctx, PName) | resolve_frame_args(ARest, PRest, Ctx)];
+resolve_frame_args([{pinchpi_by_ref, Ref} | ARest], [], Ctx) ->
+    Val =
+        case pinchpi_context:read_heap(Ctx, Ref) of
+            {ok, V} -> V;
+            error -> undefined
+        end,
+    [Val | resolve_frame_args(ARest, [], Ctx)];
+resolve_frame_args([Arg | ARest], [], Ctx) ->
+    [Arg | resolve_frame_args(ARest, [], Ctx)].
 
 -spec invoke_user_func(term(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()}.

@@ -451,25 +451,37 @@ eval_node(
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.GlobalStmt',
-        vars := [{static, Name, DefaultExpr}],
+        vars := [{static, _, _} | _] = Vars,
         line := Line
     },
     Ctx
 ) ->
-    Key = {pinchpi_static, Name, Line},
-    case erlang:get(Key) of
-        undefined ->
-            {InitVal, Ctx1} =
-                case DefaultExpr of
-                    undefined -> {undefined, Ctx};
-                    _ -> eval_node(DefaultExpr, Ctx)
-                end,
-            Ref = pinchpi_context:alloc_heap(Ctx1, InitVal),
-            erlang:put(Key, Ref),
-            {undefined, pinchpi_context:set_var(Ctx1, Name, Ref)};
-        Ref ->
-            {undefined, pinchpi_context:set_var(Ctx, Name, Ref)}
-    end;
+    Scope =
+        case erlang:get(pinchpi_call_stack) of
+            Stack when is_list(Stack) -> [Fn || {Fn, _} <- Stack];
+            _ -> []
+        end,
+    Ctx1 = lists:foldl(
+        fun({static, Name, DefaultExpr}, Acc) ->
+            Key = {pinchpi_static, Scope, Name, Line},
+            case erlang:get(Key) of
+                undefined ->
+                    {InitVal, Acc1} =
+                        case DefaultExpr of
+                            undefined -> {undefined, Acc};
+                            _ -> eval_node(DefaultExpr, Acc)
+                        end,
+                    Ref = pinchpi_context:alloc_heap(Acc1, InitVal),
+                    erlang:put(Key, Ref),
+                    pinchpi_context:set_var(Acc1, Name, {pinchpi_bind_ref, Ref});
+                Ref ->
+                    pinchpi_context:set_var(Acc, Name, {pinchpi_bind_ref, Ref})
+            end
+        end,
+        Ctx,
+        Vars
+    ),
+    {undefined, Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GlobalStmt', vars := Vars}, Ctx) ->
     Ctx1 = lists:foldl(
         fun

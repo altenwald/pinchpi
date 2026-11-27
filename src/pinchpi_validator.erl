@@ -14,9 +14,37 @@ validate(AST) ->
     end.
 
 validate_list(Nodes, Mode) when is_list(Nodes) ->
+    check_dup_statics(Nodes, #{}),
     lists:foreach(fun(N) -> validate_node(N, Mode) end, Nodes);
 validate_list(_, _) ->
     ok.
+
+check_dup_statics([], _Seen) ->
+    ok;
+check_dup_statics(
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.GlobalStmt',
+            vars := [{static, _, _} | _] = Vars,
+            line := Line
+        }
+        | Rest
+    ],
+    Seen
+) ->
+    Seen1 = lists:foldl(
+        fun({static, Name, _}, Acc) ->
+            case maps:is_key(Name, Acc) of
+                true -> fail(Line, <<"Duplicate declaration of static variable $", Name/binary>>);
+                false -> Acc#{Name => true}
+            end
+        end,
+        Seen,
+        Vars
+    ),
+    check_dup_statics(Rest, Seen1);
+check_dup_statics([_ | Rest], Seen) ->
+    check_dup_statics(Rest, Seen).
 
 validate_node(#{'__struct__' := 'Elixir.PinchPi.AST.Block', stmts := Stmts}, _Mode) ->
     validate_list(Stmts, read);
