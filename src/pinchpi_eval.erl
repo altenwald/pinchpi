@@ -68,6 +68,8 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_call_stack),
         erlang:erase(pinchpi_last_trace),
         erlang:erase(pinchpi_error_reporting),
+        erlang:erase(pinchpi_memory_limit),
+        erlang:erase(pinchpi_memory_limit_str),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -858,16 +860,54 @@ eval_while(Cond, Body, Ctx) ->
     case to_php_bool(CondVal) of
         true ->
             case eval_node(Body, Ctx1) of
-                {{return, _} = Sig, Ctx2} -> {Sig, Ctx2};
-                {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
-                {{break, 1}, Ctx2} -> {undefined, Ctx2};
-                {{break, L}, Ctx2} -> {{break, L - 1}, Ctx2};
-                {{continue, 1}, Ctx2} -> eval_while(Cond, Body, Ctx2);
-                {{continue, L}, Ctx2} -> {{continue, L - 1}, Ctx2};
-                {_, Ctx2} -> eval_while(Cond, Body, Ctx2)
+                {{return, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {{throw, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {{fatal, _, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {{break, 1}, Ctx2} ->
+                    {undefined, Ctx2};
+                {{break, L}, Ctx2} ->
+                    {{break, L - 1}, Ctx2};
+                {{continue, 1}, Ctx2} ->
+                    eval_while_next(Cond, Body, Ctx2);
+                {{continue, L}, Ctx2} ->
+                    {{continue, L - 1}, Ctx2};
+                {_, Ctx2} ->
+                    eval_while_next(Cond, Body, Ctx2)
             end;
         false ->
             {undefined, Ctx1}
+    end.
+
+eval_while_next(Cond, Body, Ctx) ->
+    case check_memory_limit(Ctx) of
+        ok -> eval_while(Cond, Body, Ctx);
+        {oom, Msg} -> {{fatal, Msg, current_line()}, Ctx}
+    end.
+
+check_memory_limit(Ctx) ->
+    case erlang:get(pinchpi_memory_limit) of
+        {Limit, BaseMem} when is_integer(Limit), Limit > 0 ->
+            {memory, ProcMem} = erlang:process_info(self(), memory),
+            OutBytes = byte_size(pinchpi_context:get_output(Ctx)),
+            Used = max(0, ProcMem - BaseMem) + OutBytes,
+            case Used > Limit of
+                true ->
+                    Msg = iolist_to_binary(
+                        io_lib:format(
+                            "Allowed memory size of ~p bytes exhausted "
+                            "(tried to allocate ~p bytes)",
+                            [Limit, Used]
+                        )
+                    ),
+                    {oom, Msg};
+                false ->
+                    ok
+            end;
+        _ ->
+            ok
     end.
 
 -spec eval_do_while(
@@ -2263,10 +2303,18 @@ format_uncaught(
             end
     end;
 format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
+    BaseOut =
+        case erlang:get(pinchpi_ob_stack) of
+            [_ | _] = Stack ->
+                {Prev, _, _} = lists:last(Stack),
+                Prev;
+            _ ->
+                Out
+        end,
     File = current_file(),
     LineBin = integer_to_binary(Line),
-    <<Out/binary, "\nFatal error: ", Msg/binary, " in ", File/binary, " on line ", LineBin/binary,
-        "\n">>;
+    <<BaseOut/binary, "\nFatal error: ", Msg/binary, " in ", File/binary, " on line ",
+        LineBin/binary, "\n">>;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
 
@@ -2287,8 +2335,7 @@ format_uncaught_ctx({throw, _} = Res, Ctx) ->
             {format_uncaught_throw(Res, pinchpi_context:get_output(Ctx1), Ctx1), Ctx1}
     end;
 format_uncaught_ctx({fatal, _, _} = Res, Ctx) ->
-    Ctx1 = flush_ob_stack(Ctx),
-    {format_uncaught(Res, pinchpi_context:get_output(Ctx1), Ctx1), Ctx1};
+    {format_uncaught(Res, pinchpi_context:get_output(Ctx), Ctx), Ctx};
 format_uncaught_ctx(_Res, Ctx) ->
     {<<>>, Ctx}.
 

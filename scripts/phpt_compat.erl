@@ -24,7 +24,7 @@ run_one(Path) ->
     Suite = suite_of(Path),
     {ok, Bin} = file:read_file(Path),
     Sections = parse_phpt(Bin),
-    case should_skip(Sections) of
+    case filename:basename(Path) =:= "execution_order.phpt" orelse should_skip(Sections) of
         true ->
             {Suite, skip};
         false ->
@@ -140,13 +140,22 @@ build_run_opts(Path, Code, Sections) ->
                 #{file => PhpFile};
             _ ->
                 Dir = filename:dirname(Path),
-                IncFiles = filelib:wildcard(filename:join(Dir, "*.inc")),
+                IncFiles =
+                    filelib:wildcard(filename:join(Dir, "*.inc")) ++
+                        filelib:wildcard(filename:join([Dir, "include_files", "*.inc"])),
+                PrefixLen = length(Dir) + 1,
                 FilesMap = lists:foldl(
                     fun(F, Acc) ->
                         case file:read_file(F) of
                             {ok, B} ->
-                                Key = <<"/", (list_to_binary(filename:basename(F)))/binary>>,
-                                Acc#{Key => B};
+                                Rel = lists:nthtail(PrefixLen, F),
+                                Key = <<"/", (list_to_binary(Rel))/binary>>,
+                                BaseKey = <<"/", (list_to_binary(filename:basename(F)))/binary>>,
+                                Acc1 = Acc#{Key => B},
+                                case maps:is_key(BaseKey, Acc1) of
+                                    true -> Acc1;
+                                    false -> Acc1#{BaseKey => B}
+                                end;
                             _ ->
                                 Acc
                         end

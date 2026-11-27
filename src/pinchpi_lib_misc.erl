@@ -63,8 +63,24 @@ dispatch(<<"error_reporting">>, [NewLevel | _]) when is_integer(NewLevel) ->
     {ok, Prev};
 dispatch(<<"error_reporting">>, _) ->
     {ok, 32767};
+dispatch(<<"ini_set">>, [<<"memory_limit">>, Val]) ->
+    Prev = get_memory_limit_str(),
+    ValBin = to_str_val(Val),
+    erlang:put(pinchpi_memory_limit_str, ValBin),
+    case parse_memory_limit(ValBin) of
+        unlimited ->
+            erlang:erase(pinchpi_memory_limit);
+        Limit when is_integer(Limit), Limit > 0 ->
+            {memory, BaseMem} = erlang:process_info(self(), memory),
+            erlang:put(pinchpi_memory_limit, {Limit, BaseMem});
+        _ ->
+            ok
+    end,
+    {ok, Prev};
 dispatch(<<"ini_set">>, _) ->
     {ok, <<>>};
+dispatch(<<"ini_get">>, [<<"memory_limit">>]) ->
+    {ok, get_memory_limit_str()};
 dispatch(<<"ini_get">>, _) ->
     {ok, <<>>};
 dispatch(<<"set_error_handler">>, _) ->
@@ -407,6 +423,41 @@ deref_heap(Ctx, Ref) ->
         {ok, V} -> V;
         error -> undefined
     end.
+
+get_memory_limit_str() ->
+    case erlang:get(pinchpi_memory_limit_str) of
+        P when is_binary(P) -> P;
+        _ -> <<"128M">>
+    end.
+
+parse_memory_limit(<<"-1">>) ->
+    unlimited;
+parse_memory_limit(Bin) ->
+    Trimmed = string:trim(Bin),
+    Size = byte_size(Trimmed),
+    case Size of
+        0 ->
+            error;
+        _ ->
+            Last = binary:at(Trimmed, Size - 1),
+            Mult = mem_unit_mult(Last),
+            NumBin =
+                case Mult of
+                    1 -> Trimmed;
+                    _ -> binary:part(Trimmed, 0, Size - 1)
+                end,
+            try binary_to_integer(NumBin) of
+                N when N > 0 -> N * Mult;
+                _ -> error
+            catch
+                _:_ -> error
+            end
+    end.
+
+mem_unit_mult(C) when C =:= $k; C =:= $K -> 1024;
+mem_unit_mult(C) when C =:= $m; C =:= $M -> 1024 * 1024;
+mem_unit_mult(C) when C =:= $g; C =:= $G -> 1024 * 1024 * 1024;
+mem_unit_mult(_) -> 1.
 
 -spec print_r_io(term(), non_neg_integer(), pinchpi_context:ctx() | undefined) -> iodata().
 print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Indent, Ctx) when
