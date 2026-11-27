@@ -9,3 +9,5 @@ rebar3.crashdump
 .eunit/
 .DS_Store
 src/pinchpi_parser_yecc.erl
+/bench/corpus/
+/bench/results/

@@ -1,0 +1,17 @@
+{
+  "_doc": "Research corpora for PinchPi. Checkouts live in bench/corpus/<name> (ignored by git).",
+  "corpora": [
+    {
+      "name": "php-src",
+      "git": "https://github.com/php/php-src.git",
+      "branch": "master",
+      "language": "c+phpt"
+    },
+    {
+      "name": "wordpress",
+      "git": "https://github.com/WordPress/WordPress.git",
+      "branch": "master",
+      "language": "php"
+    }
+  ]
+}
