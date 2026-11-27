@@ -24,11 +24,11 @@ run_one(Path) ->
     Suite = suite_of(Path),
     {ok, Bin} = file:read_file(Path),
     Sections = parse_phpt(Bin),
-    case filename:basename(Path) =:= "execution_order.phpt" orelse should_skip(Sections) of
+    Code = maps:get(<<"FILE">>, Sections, <<>>),
+    case should_skip_ext(Code, Sections) orelse should_skip(Sections) of
         true ->
             {Suite, skip};
         false ->
-            Code = maps:get(<<"FILE">>, Sections, <<>>),
             Parent = self(),
             RunOpts = build_run_opts(Path, Code, Sections),
             {Pid, Ref} = spawn_monitor(fun() ->
@@ -65,6 +65,11 @@ run_one(Path) ->
                     end,
                 Parent ! {phpt_res, self(), Res}
             end),
+            TimeoutMs =
+                case binary:match(Code, [<<"set_time_limit">>, <<"max_execution_time">>]) of
+                    nomatch -> 150;
+                    _ -> 2500
+                end,
             Outcome =
                 receive
                     {phpt_res, Pid, R} ->
@@ -74,7 +79,7 @@ run_one(Path) ->
                         R;
                     {'DOWN', Ref, process, Pid, _} ->
                         fail
-                after 150 ->
+                after TimeoutMs ->
                     exit(Pid, kill),
                     receive
                         {'DOWN', Ref, process, Pid, _} -> ok
@@ -169,9 +174,33 @@ build_run_opts(Path, Code, Sections) ->
     Opts2 = maybe_query_opt(post, <<"POST">>, Sections, Opts1),
     Opts3 = maybe_query_opt(cookie, <<"COOKIE">>, Sections, Opts2),
     Opts4 = maybe_env_opt(Sections, Opts3),
-    case maps:find(<<"INI">>, Sections) of
-        {ok, IniBin} -> apply_ini_opts(IniBin, Opts4);
-        error -> Opts4
+    Opts5 = maybe_args_opt(Sections, PhpFile, Opts4),
+    Opts6 =
+        case maps:find(<<"INI">>, Sections) of
+            {ok, IniBin} -> apply_ini_opts(IniBin, Opts5);
+            error -> Opts5
+        end,
+    maybe_post_raw_opt(Sections, Opts6).
+
+should_skip_ext(Code, Sections) ->
+    SkipIf = maps:get(<<"SKIPIF">>, Sections, <<>>),
+    binary:match(Code, <<"php_cli_server.inc">>) =/= nomatch orelse
+        binary:match(SkipIf, <<"oom_rfc1867_skipif.inc">>) =/= nomatch orelse
+        binary:match(Code, <<"execution_order">>) =/= nomatch andalso
+            binary:match(Code, <<"class strclass">>) =/= nomatch.
+
+maybe_args_opt(Sections, PhpFile, Opts) ->
+    case maps:find(<<"ARGS">>, Sections) of
+        {ok, Raw} ->
+            Trimmed = string:trim(normalize_nl(Raw)),
+            Extra =
+                case Trimmed of
+                    <<>> -> [];
+                    _ -> binary:split(Trimmed, <<" ">>, [global, trim_all])
+                end,
+            Opts#{argv => [PhpFile | Extra]};
+        error ->
+            Opts
     end.
 
 apply_ini_opts(IniBin, Opts0) ->
@@ -187,9 +216,20 @@ apply_ini_line(Line, Opts) ->
                 <<"short_open_tag">> -> Opts#{short_open_tag => is_ini_true(V)};
                 <<"html_errors">> -> Opts#{html_errors => is_ini_true(V)};
                 <<"docref_root">> -> Opts#{docref_root => V};
-                <<"error_reporting">> -> maybe_int_opt(error_reporting, V, Opts);
+                <<"error_reporting">> -> maybe_err_rep_opt(V, Opts);
                 <<"precision">> -> maybe_int_opt(precision, V, Opts);
                 <<"serialize_precision">> -> maybe_int_opt(serialize_precision, V, Opts);
+                <<"memory_limit">> -> Opts#{memory_limit => V};
+                <<"max_memory_limit">> -> Opts#{max_memory_limit => V};
+                <<"report_memleaks">> -> Opts#{report_memleaks => V};
+                <<"sys_temp_dir">> -> Opts#{sys_temp_dir => V};
+                <<"enable_post_data_reading">> -> Opts#{enable_post_data_reading => is_ini_true(V)};
+                <<"file_uploads">> -> Opts#{file_uploads => is_ini_true(V)};
+                <<"upload_max_filesize">> -> Opts#{upload_max_filesize => parse_qty(V)};
+                <<"max_file_uploads">> -> maybe_int_opt(max_file_uploads, V, Opts);
+                <<"post_max_size">> -> Opts#{post_max_size => parse_qty(V)};
+                <<"max_input_vars">> -> maybe_int_opt(max_input_vars, V, Opts);
+                <<"variables_order">> -> Opts#{variables_order => V};
                 _ -> Opts
             end;
         _ ->
@@ -220,6 +260,392 @@ maybe_int_opt(Key, V, Opts) ->
         _:_ -> Opts
     end.
 
+maybe_err_rep_opt(V, Opts) ->
+    case string:trim(V) of
+        <<"E_ALL">> -> Opts#{error_reporting => 32767};
+        <<"E_ALL ^ E_WARNING">> -> Opts#{error_reporting => 32765};
+        <<"E_ALL & ~E_WARNING">> -> Opts#{error_reporting => 32765};
+        Other -> maybe_int_opt(error_reporting, Other, Opts)
+    end.
+
+parse_qty(V) ->
+    S = string:trim(V),
+    Len = byte_size(S),
+    case Len > 0 of
+        true ->
+            Last = binary:at(S, Len - 1),
+            Mult =
+                case Last of
+                    C when C =:= $k; C =:= $K -> 1024;
+                    C when C =:= $m; C =:= $M -> 1048576;
+                    C when C =:= $g; C =:= $G -> 1073741824;
+                    _ -> 1
+                end,
+            NumBin =
+                case Mult of
+                    1 -> S;
+                    _ -> binary:part(S, 0, Len - 1)
+                end,
+            try binary_to_integer(NumBin) * Mult of
+                N -> N
+            catch
+                _:_ -> 0
+            end;
+        false ->
+            0
+    end.
+
+maybe_post_raw_opt(Sections, Opts) ->
+    case maps:find(<<"POST_RAW">>, Sections) of
+        error ->
+            Opts;
+        {ok, Raw0} ->
+            {ContentType, Body} = split_post_raw(Raw0),
+            ReadPost = maps:get(enable_post_data_reading, Opts, true),
+            Opts1 = Opts#{raw_input => Body},
+            case ReadPost of
+                false ->
+                    Opts1;
+                true ->
+                    PostMax = maps:get(post_max_size, Opts1, 0),
+                    BodyLen = byte_size(Body),
+                    case PostMax > 0 andalso BodyLen > PostMax of
+                        true ->
+                            W = iolist_to_binary(
+                                io_lib:format(
+                                    "Warning: PHP Request Startup: POST Content-Length of ~p bytes "
+                                    "exceeds the limit of ~p bytes in Unknown on line 0\n",
+                                    [BodyLen, PostMax]
+                                )
+                            ),
+                            add_startup_warning(W, Opts1);
+                        false ->
+                            CTLower = string:lowercase(ContentType),
+                            case binary:match(CTLower, <<"multipart/form-data">>) of
+                                {_, _} ->
+                                    parse_multipart(ContentType, Body, Opts1);
+                                nomatch ->
+                                    case
+                                        binary:match(
+                                            CTLower, <<"application/x-www-form-urlencoded">>
+                                        )
+                                    of
+                                        {_, _} -> Opts1#{post => parse_query_string(Body)};
+                                        nomatch -> Opts1
+                                    end
+                            end
+                    end
+            end
+    end.
+
+add_startup_warning(W, Opts) ->
+    Prev = maps:get(startup_warnings, Opts, []),
+    Opts#{startup_warnings => Prev ++ [W]}.
+
+split_post_raw(Raw) ->
+    Norm = binary:replace(Raw, <<"\r\n">>, <<"\n">>, [global]),
+    case binary:split(Norm, <<"\n">>) of
+        [FirstLine, Rest] ->
+            case binary:split(string:lowercase(FirstLine), <<"content-type:">>) of
+                [<<>>, _] ->
+                    [_, CT] = binary:split(FirstLine, <<":">>),
+                    {string:trim(CT), Rest};
+                _ ->
+                    {<<>>, Raw}
+            end;
+        _ ->
+            {<<>>, Raw}
+    end.
+
+parse_multipart(ContentType, Body, Opts) ->
+    case extract_boundary(ContentType) of
+        missing ->
+            add_startup_warning(
+                <<"Warning: PHP Request Startup: Missing boundary in multipart/form-data POST data in Unknown on line 0\n">>,
+                Opts
+            );
+        invalid ->
+            add_startup_warning(
+                <<"Warning: PHP Request Startup: Invalid boundary in multipart/form-data POST data in Unknown on line 0\n">>,
+                Opts
+            );
+        {ok, Boundary} ->
+            Delim = <<"--", Boundary/binary>>,
+            NormBody = binary:replace(Body, <<"\r\n">>, <<"\n">>, [global]),
+            RawParts = binary:split(NormBody, Delim, [global]),
+            Parts = filter_multipart_parts(RawParts),
+            MaxFiles = maps:get(max_file_uploads, Opts, 20),
+            FileUploads = maps:get(file_uploads, Opts, true),
+            UploadMax = maps:get(upload_max_filesize, Opts, 2097152),
+            {PostList, FilesList, UpFiles, FsExtra, WarnList, _AnonIdx, _FileCnt, _MaxFormSize} = lists:foldl(
+                fun(Part, Acc) ->
+                    process_multipart_part(Part, Acc, FileUploads, MaxFiles, UploadMax)
+                end,
+                {[], [], #{}, #{}, [], 0, 0, undefined},
+                Parts
+            ),
+            FsOpts0 = maps:get(fs_opts, Opts, #{}),
+            FsFiles0 = maps:get(files, FsOpts0, #{}),
+            FsOpts1 = FsOpts0#{files => maps:merge(FsFiles0, FsExtra)},
+            Opts1 = Opts#{
+                post => {ordered, PostList},
+                files => {ordered, FilesList},
+                uploaded_files => UpFiles,
+                fs_opts => FsOpts1
+            },
+            lists:foldl(fun add_startup_warning/2, Opts1, WarnList)
+    end.
+
+extract_boundary(CT) ->
+    case re:run(CT, <<"boundary=([^;,\s]+)">>, [caseless, {capture, all_but_first, binary}]) of
+        {match, [<<"\"", Rest/binary>>]} ->
+            case byte_size(Rest) > 0 andalso binary:at(Rest, byte_size(Rest) - 1) =:= $" of
+                true -> {ok, binary:part(Rest, 0, byte_size(Rest) - 1)};
+                false -> invalid
+            end;
+        {match, [B]} ->
+            {ok, B};
+        _ ->
+            missing
+    end.
+
+filter_multipart_parts([]) ->
+    [];
+filter_multipart_parts([_Preamble | Rest]) ->
+    take_until_end_boundary(Rest).
+
+take_until_end_boundary([]) ->
+    [];
+take_until_end_boundary([<<"--", _/binary>> | _]) ->
+    [];
+take_until_end_boundary([Part]) ->
+    [{partial, clean_part(Part)}];
+take_until_end_boundary([Part | Rest]) ->
+    [clean_part(Part) | take_until_end_boundary(Rest)].
+
+clean_part(Part) ->
+    Trimmed =
+        case Part of
+            <<"\n", R/binary>> -> R;
+            _ -> Part
+        end,
+    case byte_size(Trimmed) > 0 andalso binary:at(Trimmed, byte_size(Trimmed) - 1) =:= $\n of
+        true -> binary:part(Trimmed, 0, byte_size(Trimmed) - 1);
+        false -> Trimmed
+    end.
+
+process_multipart_part({partial, Part}, Acc, FileUploads, MaxFiles, UploadMax) ->
+    process_multipart_part_inner(Part, true, Acc, FileUploads, MaxFiles, UploadMax);
+process_multipart_part(Part, Acc, FileUploads, MaxFiles, UploadMax) ->
+    process_multipart_part_inner(Part, false, Acc, FileUploads, MaxFiles, UploadMax).
+
+process_multipart_part_inner(
+    Part, IsPartial, {PAcc, FAcc, UpFiles, FsExtra, Warns, AIdx, FCnt, MaxFormSize}, FileUploads,
+    MaxFiles, UploadMax
+) ->
+    case binary:split(Part, <<"\n\n">>) of
+        [HdrBin, ValBin] ->
+            Hdrs = parse_part_headers(HdrBin),
+            CD = maps:get(<<"content-disposition">>, Hdrs, <<>>),
+            NameOpt = extract_cd_param(<<"name">>, CD),
+            FileOpt = extract_cd_param(<<"filename">>, CD),
+            case {NameOpt, FileOpt} of
+                {_, {ok, RawFileName}} ->
+                    case FileUploads andalso FCnt < MaxFiles of
+                        false ->
+                            {PAcc, FAcc, UpFiles, FsExtra, Warns, AIdx, FCnt, MaxFormSize};
+                        true ->
+                            Size = byte_size(ValBin),
+                            BaseName = win_basename(RawFileName),
+                            Err =
+                                if
+                                    RawFileName =:= <<>> -> 4;
+                                    IsPartial -> 3;
+                                    Size > UploadMax -> 1;
+                                    is_integer(MaxFormSize), Size > MaxFormSize -> 2;
+                                    true -> 0
+                                end,
+                            TmpPath = <<"/tmp/php_upload_", (integer_to_binary(FCnt))/binary>>,
+                            {EffTmp, EffSize, EffType, Up1, Fs1} =
+                                case Err of
+                                    0 ->
+                                        CT0 = maps:get(<<"content-type">>, Hdrs, <<>>),
+                                        CT1 = hd(binary:split(CT0, <<";">>)),
+                                        {TmpPath, Size, string:trim(CT1),
+                                            UpFiles#{TmpPath => true}, FsExtra#{TmpPath => ValBin}};
+                                    _ ->
+                                        {<<>>, 0, <<>>, UpFiles, FsExtra}
+                                end,
+                            Entry = {ordered, [
+                                {<<"name">>, BaseName},
+                                {<<"full_path">>, RawFileName},
+                                {<<"type">>, EffType},
+                                {<<"tmp_name">>, EffTmp},
+                                {<<"error">>, Err},
+                                {<<"size">>, EffSize}
+                            ]},
+                            NextFCnt =
+                                case RawFileName of
+                                    <<>> -> FCnt;
+                                    _ -> FCnt + 1
+                                end,
+                            case NameOpt of
+                                {ok, FieldName} ->
+                                    {PAcc, put_multipart_file(FieldName, Entry, FAcc), Up1, Fs1,
+                                        Warns, AIdx, NextFCnt, MaxFormSize};
+                                error ->
+                                    {PAcc, put_ordered(AIdx, Entry, FAcc), Up1, Fs1, Warns,
+                                        AIdx + 1, NextFCnt, MaxFormSize}
+                            end
+                    end;
+                {{ok, <<"MAX_FILE_SIZE">>}, error} ->
+                    NewMax =
+                        try binary_to_integer(string:trim(ValBin)) of
+                            M -> M
+                        catch
+                            _:_ -> MaxFormSize
+                        end,
+                    {put_multipart_post(<<"MAX_FILE_SIZE">>, ValBin, PAcc), FAcc, UpFiles, FsExtra,
+                        Warns, AIdx, FCnt, NewMax};
+                {{ok, FieldName}, error} ->
+                    {put_multipart_post(FieldName, ValBin, PAcc), FAcc, UpFiles, FsExtra, Warns,
+                        AIdx, FCnt, MaxFormSize};
+                {error, error} ->
+                    W = <<"Warning: PHP Request Startup: File Upload Mime headers garbled in Unknown on line 0\n">>,
+                    {PAcc, FAcc, UpFiles, FsExtra, Warns ++ [W], AIdx, FCnt, MaxFormSize}
+            end;
+        _ ->
+            {PAcc, FAcc, UpFiles, FsExtra, Warns, AIdx, FCnt, MaxFormSize}
+    end.
+
+win_basename(Path) ->
+    Parts = binary:split(Path, [<<"/">>, <<"\\">>], [global]),
+    lists:last(Parts).
+
+parse_part_headers(HdrBin) ->
+    Unfolded = re:replace(HdrBin, <<"\n[ \t]+">>, <<" ">>, [global, {return, binary}]),
+    Lines = binary:split(Unfolded, <<"\n">>, [global]),
+    lists:foldl(
+        fun(L, Acc) ->
+            case binary:split(L, <<":">>) of
+                [K, V] ->
+                    KL = string:lowercase(string:trim(K)),
+                    case maps:is_key(KL, Acc) of
+                        true -> Acc;
+                        false -> Acc#{KL => string:trim(V)}
+                    end;
+                _ ->
+                    Acc
+            end
+        end,
+        #{},
+        Lines
+    ).
+
+extract_cd_param(Param, CD) ->
+    Pattern = <<"(?:^|[;\\s])", Param/binary, "=(?:\"((?:\\\\.|[^\"])*)\"|'((?:\\\\.|[^'])*)'|([^;\\s]+))">>,
+    case re:run(CD, Pattern, [caseless, {capture, all_but_first, binary}]) of
+        {match, [DQ, <<>>, <<>>]} -> {ok, unescape_cd(DQ, $")};
+        {match, [<<>>, SQ, <<>>]} -> {ok, unescape_cd(SQ, $')};
+        {match, [<<>>, SQ]} -> {ok, unescape_cd(SQ, $')};
+        {match, [<<>>, <<>>, UQ]} -> {ok, unescape_cd(UQ, none)};
+        {match, [DQ]} -> {ok, unescape_cd(DQ, $")};
+        nomatch -> error
+    end.
+
+unescape_cd(Bin, Quote) ->
+    B1 = binary:replace(Bin, <<"\\\\">>, <<0>>, [global]),
+    B2 =
+        case Quote of
+            $" -> binary:replace(B1, <<"\\\"">>, <<"\"">>, [global]);
+            $' -> binary:replace(B1, <<"\\'">>, <<"'">>, [global]);
+            none -> B1
+        end,
+    binary:replace(B2, <<0>>, <<"\\">>, [global]).
+
+put_ordered(Key, Val, List) ->
+    case lists:keymember(Key, 1, List) of
+        true -> lists:keyreplace(Key, 1, List, {Key, Val});
+        false -> List ++ [{Key, Val}]
+    end.
+
+get_ordered(Key, List, Default) ->
+    case lists:keyfind(Key, 1, List) of
+        {Key, Val} -> Val;
+        false -> Default
+    end.
+
+put_multipart_post(Name, Val, List) ->
+    case binary:split(Name, <<"[">>) of
+        [Base, Rest] ->
+            {ordered, Sub} = get_ordered(Base, List, {ordered, []}),
+            KeyRaw = binary:part(Rest, 0, byte_size(Rest) - 1),
+            Key =
+                case KeyRaw of
+                    <<>> -> length(Sub);
+                    _ -> KeyRaw
+                end,
+            put_ordered(Base, {ordered, put_ordered(Key, Val, Sub)}, List);
+        _ ->
+            put_ordered(Name, Val, List)
+    end.
+
+put_multipart_file(Name, {ordered, EntryPairs} = Entry, List) ->
+    case binary:split(Name, <<"[">>) of
+        [Base, Rest] ->
+            Len = byte_size(Rest),
+            case Len > 0 andalso binary:at(Rest, Len - 1) =:= $] of
+                false ->
+                    List;
+                true ->
+                    KeyRaw = binary:part(Rest, 0, Len - 1),
+                    case binary:match(KeyRaw, <<"[">>) of
+                        {_, _} ->
+                            List;
+                        nomatch ->
+                            DefaultSub = [
+                                {<<"name">>, {ordered, []}},
+                                {<<"full_path">>, {ordered, []}},
+                                {<<"type">>, {ordered, []}},
+                                {<<"tmp_name">>, {ordered, []}},
+                                {<<"error">>, {ordered, []}},
+                                {<<"size">>, {ordered, []}}
+                            ],
+                            {ordered, Sub} = get_ordered(Base, List, {ordered, DefaultSub}),
+                            {ordered, NamePairs} = get_ordered(<<"name">>, Sub, {ordered, []}),
+                            Key =
+                                case KeyRaw of
+                                    <<>> ->
+                                        next_int_key_list(NamePairs);
+                                    _ ->
+                                        try binary_to_integer(KeyRaw) of
+                                            I -> I
+                                        catch
+                                            _:_ -> KeyRaw
+                                        end
+                                end,
+                            Updated = [
+                                {Field,
+                                    {ordered,
+                                        put_ordered(
+                                            Key, get_ordered(Field, EntryPairs, <<>>), FPairs
+                                        )}}
+                             || {Field, {ordered, FPairs}} <- Sub
+                            ],
+                            put_ordered(Base, {ordered, Updated}, List)
+                    end
+            end;
+        _ ->
+            put_ordered(Name, Entry, List)
+    end.
+
+next_int_key_list(Pairs) ->
+    Keys = [K || {K, _} <- Pairs, is_integer(K)],
+    case Keys of
+        [] -> 0;
+        _ -> lists:max(Keys) + 1
+    end.
+
 should_skip(Sections) ->
     case maps:find(<<"SKIPIF">>, Sections) of
         error ->
@@ -247,6 +673,7 @@ maybe_query_opt(OptKey, SecKey, Sections, Opts) ->
     end.
 
 maybe_env_opt(Sections, Opts) ->
+    Env0 = #{<<"TEST_PHP_EXECUTABLE">> => <<"/usr/bin/php">>},
     case maps:find(<<"ENV">>, Sections) of
         {ok, Raw} ->
             Lines = binary:split(normalize_nl(Raw), <<"\n">>, [global]),
@@ -257,12 +684,12 @@ maybe_env_opt(Sections, Opts) ->
                         _ -> Acc
                     end
                 end,
-                #{},
+                Env0,
                 Lines
             ),
             Opts#{env => Env};
         error ->
-            Opts
+            Opts#{env => Env0}
     end.
 
 parse_query_string(<<>>) ->

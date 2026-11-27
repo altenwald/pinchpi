@@ -146,6 +146,15 @@ dispatch(<<"array_intersect">>, [Arr | Others], Ctx) ->
         pinchpi_array:to_list(Arr)
     ),
     {ok, Res, Ctx};
+dispatch(<<"array_key_exists">>, [undefined, Arr], Ctx) ->
+    Ctx1 = pinchpi_eval:emit_php_error(
+        8192,
+        <<"Using null as the key parameter for array_key_exists() is deprecated, ",
+            "use an empty string instead">>,
+        pinchpi_eval:current_line(),
+        Ctx
+    ),
+    {ok, pinchpi_array:exists(Arr, <<>>), Ctx1};
 dispatch(<<"array_key_exists">>, [Key, Arr], Ctx) ->
     {ok, pinchpi_array:exists(Arr, Key), Ctx};
 dispatch(<<"in_array">>, [Needle, Arr], Ctx) ->

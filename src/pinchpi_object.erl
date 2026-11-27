@@ -447,9 +447,11 @@ run_checked_method(
         try
             FullMethod = <<OwnerClass/binary, "::", MethodName/binary>>,
             PlainArgs = [V || {_, V} <- EvalArgs],
-            pinchpi_func:with_call_stack(FullMethod, 1, PlainArgs, fun() ->
-                pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx1)
-            end)
+            pinchpi_func:with_call_stack(
+                FullMethod, pinchpi_eval:current_line(), PlainArgs, fun() ->
+                    pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx1)
+                end
+            )
         after
             erlang:put(pinchpi_called_class, PrevCalled),
             erlang:put(pinchpi_current_method, PrevMethod),

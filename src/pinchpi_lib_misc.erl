@@ -9,7 +9,10 @@
     format_php_float/1,
     format_php_float_full/1,
     class_prop_vis/2,
-    sort_by_prop_order/3
+    sort_by_prop_order/3,
+    ini_parse_quantity/2,
+    ini_set_ctx/3,
+    parse_memory_limit/1
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
@@ -37,10 +40,10 @@ dispatch(<<"get_class">>, [_]) ->
     {ok, false};
 dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
-dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern), is_binary(Subject) ->
+dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern) andalso is_binary(Subject) ->
     {ok, preg_match(Pattern, Subject)};
 dispatch(<<"preg_replace">>, [Pattern, Replacement, Subject]) when
-    is_binary(Pattern), is_binary(Replacement), is_binary(Subject)
+    is_binary(Pattern) andalso is_binary(Replacement) andalso is_binary(Subject)
 ->
     {Regex, Opts} = parse_pcre(Pattern),
     {ok,
@@ -63,26 +66,65 @@ dispatch(<<"error_reporting">>, [NewLevel | _]) when is_integer(NewLevel) ->
     {ok, Prev};
 dispatch(<<"error_reporting">>, _) ->
     {ok, 32767};
-dispatch(<<"ini_set">>, [<<"memory_limit">>, Val]) ->
-    Prev = get_memory_limit_str(),
-    ValBin = to_str_val(Val),
-    erlang:put(pinchpi_memory_limit_str, ValBin),
-    case parse_memory_limit(ValBin) of
-        unlimited ->
-            erlang:erase(pinchpi_memory_limit);
-        Limit when is_integer(Limit), Limit > 0 ->
-            {memory, BaseMem} = erlang:process_info(self(), memory),
-            erlang:put(pinchpi_memory_limit, {Limit, BaseMem});
-        _ ->
-            ok
-    end,
-    {ok, Prev};
-dispatch(<<"ini_set">>, _) ->
-    {ok, <<>>};
 dispatch(<<"ini_get">>, [<<"memory_limit">>]) ->
     {ok, get_memory_limit_str()};
+dispatch(<<"ini_get">>, [<<"max_memory_limit">>]) ->
+    {ok, get_max_memory_limit_str()};
+dispatch(<<"ini_get">>, [<<"precision">>]) ->
+    {ok, integer_to_binary(get_precision())};
+dispatch(<<"ini_get">>, [<<"serialize_precision">>]) ->
+    {ok, integer_to_binary(get_serialize_precision())};
+dispatch(<<"ini_get">>, [<<"variables_order">>]) ->
+    Vo =
+        case erlang:get(pinchpi_variables_order) of
+            V when is_binary(V) -> V;
+            _ -> <<"EGPCS">>
+        end,
+    {ok, Vo};
+dispatch(<<"ini_get">>, [<<"default_charset">>]) ->
+    {ok, get_ini_var(<<"default_charset">>, <<"UTF-8">>)};
+dispatch(<<"ini_get">>, [Key]) when
+    Key =:= <<"input_encoding">> orelse
+        Key =:= <<"internal_encoding">> orelse
+        Key =:= <<"output_encoding">>
+->
+    {ok, get_ini_var(Key, <<>>)};
 dispatch(<<"ini_get">>, _) ->
     {ok, <<>>};
+dispatch(<<"phpversion">>, _) ->
+    {ok, <<"8.4.0">>};
+dispatch(<<"set_time_limit">>, [Secs]) ->
+    S = to_int_val(Secs),
+    case S > 0 of
+        true -> erlang:put(pinchpi_time_limit, {S, erlang:monotonic_time(millisecond)});
+        false -> erlang:erase(pinchpi_time_limit)
+    end,
+    {ok, true};
+dispatch(<<"error_log">>, [_Msg, 1, Dest | _]) ->
+    Ok = is_binary(Dest) andalso Dest =/= <<>>,
+    {ok, Ok};
+dispatch(<<"error_log">>, [_Msg | _]) ->
+    {ok, true};
+dispatch(<<"is_uploaded_file">>, [Path]) when is_binary(Path) ->
+    Uploaded =
+        case erlang:get(pinchpi_uploaded_files) of
+            M when is_map(M) -> maps:is_key(Path, M);
+            _ -> false
+        end,
+    {ok, Uploaded};
+dispatch(<<"is_uploaded_file">>, _) ->
+    {ok, false};
+dispatch(<<"realpath">>, [Path]) when is_binary(Path) andalso Path =/= <<>> ->
+    {ok, Path};
+dispatch(<<"realpath">>, _) ->
+    {ok, false};
+dispatch(<<"sys_get_temp_dir">>, []) ->
+    Dir =
+        case erlang:get(pinchpi_sys_temp_dir) of
+            D when is_binary(D) andalso D =/= <<>> -> D;
+            _ -> <<"/tmp">>
+        end,
+    {ok, Dir};
 dispatch(<<"set_error_handler">>, _) ->
     {ok, undefined};
 dispatch(<<"restore_error_handler">>, _) ->
@@ -446,6 +488,173 @@ get_memory_limit_str() ->
         _ -> <<"128M">>
     end.
 
+get_max_memory_limit_str() ->
+    case erlang:get(pinchpi_max_memory_limit) of
+        P when is_binary(P) -> P;
+        _ -> <<"-1">>
+    end.
+
+-spec ini_set_ctx(term(), term(), pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
+ini_set_ctx(<<"max_memory_limit">>, _Val, Ctx) ->
+    {ok, false, Ctx};
+ini_set_ctx(<<"memory_limit">>, Val, Ctx) ->
+    Prev = get_memory_limit_str(),
+    ValBin = to_str_val(Val),
+    MaxStr = get_max_memory_limit_str(),
+    MaxBytes = parse_memory_limit(MaxStr),
+    ReqBytes = parse_memory_limit(ValBin),
+    {EffStr, EffBytes, Ctx1} = clamp_memory_limit(ValBin, ReqBytes, MaxStr, MaxBytes, Ctx),
+    erlang:put(pinchpi_memory_limit_str, EffStr),
+    case EffBytes of
+        unlimited ->
+            erlang:erase(pinchpi_memory_limit);
+        Limit when is_integer(Limit) andalso Limit > 0 ->
+            {memory, BaseMem} = erlang:process_info(self(), memory),
+            erlang:put(pinchpi_memory_limit, {Limit, BaseMem});
+        _ ->
+            ok
+    end,
+    {ok, Prev, Ctx1};
+ini_set_ctx(<<"precision">>, Val, Ctx) ->
+    Prev = integer_to_binary(get_precision()),
+    erlang:put(pinchpi_precision, to_int_val(Val)),
+    {ok, Prev, Ctx};
+ini_set_ctx(<<"serialize_precision">>, Val, Ctx) ->
+    Prev = integer_to_binary(get_serialize_precision()),
+    erlang:put(pinchpi_serialize_precision, to_int_val(Val)),
+    {ok, Prev, Ctx};
+ini_set_ctx(Key, Val, Ctx) when
+    Key =:= <<"default_charset">> orelse
+        Key =:= <<"input_encoding">> orelse
+        Key =:= <<"internal_encoding">> orelse
+        Key =:= <<"output_encoding">>
+->
+    Def =
+        case Key of
+            <<"default_charset">> -> <<"UTF-8">>;
+            _ -> <<>>
+        end,
+    Prev = get_ini_var(Key, Def),
+    Map =
+        case erlang:get(pinchpi_ini_vars) of
+            M when is_map(M) -> M;
+            _ -> #{}
+        end,
+    erlang:put(pinchpi_ini_vars, Map#{Key => to_str_val(Val)}),
+    {ok, Prev, Ctx};
+ini_set_ctx(_Key, _Val, Ctx) ->
+    {ok, <<>>, Ctx}.
+
+get_ini_var(Key, Default) ->
+    case erlang:get(pinchpi_ini_vars) of
+        #{Key := Val} -> Val;
+        _ -> Default
+    end.
+
+clamp_memory_limit(ValBin, ReqBytes, _MaxStr, unlimited, Ctx) ->
+    {ValBin, ReqBytes, Ctx};
+clamp_memory_limit(_ValBin, unlimited, MaxStr, MaxBytes, Ctx) when
+    is_integer(MaxBytes) andalso MaxBytes > 0
+->
+    {MaxStr, MaxBytes, Ctx};
+clamp_memory_limit(_ValBin, ReqBytes, MaxStr, MaxBytes, Ctx) when
+    is_integer(ReqBytes) andalso is_integer(MaxBytes) andalso MaxBytes > 0 andalso
+        ReqBytes > MaxBytes
+->
+    Msg = iolist_to_binary(
+        io_lib:format(
+            "Failed to set memory_limit to ~p bytes. "
+            "Setting to max_memory_limit instead (currently: ~p bytes)",
+            [ReqBytes, MaxBytes]
+        )
+    ),
+    Ctx1 = pinchpi_eval:emit_php_error(2, Msg, pinchpi_eval:current_line(), Ctx),
+    {MaxStr, MaxBytes, Ctx1};
+clamp_memory_limit(ValBin, ReqBytes, _MaxStr, _MaxBytes, Ctx) ->
+    {ValBin, ReqBytes, Ctx}.
+
+-spec ini_parse_quantity(term(), pinchpi_context:ctx()) ->
+    {ok, integer(), pinchpi_context:ctx()}.
+ini_parse_quantity(Val, Ctx) ->
+    Str = to_str_val(Val),
+    Trimmed = string:trim(Str),
+    {Sign, AfterSign} = take_qty_sign(Trimmed),
+    case parse_qty_num(AfterSign) of
+        none ->
+            {ok, 0, Ctx};
+        {Num, NumStr, Suffix} ->
+            {Mult, Ctx1} = parse_qty_suffix(Str, NumStr, Suffix, Ctx),
+            {ok, Sign * Num * Mult, Ctx1}
+    end.
+
+take_qty_sign(<<"-", Rest/binary>>) -> {-1, Rest};
+take_qty_sign(<<"+", Rest/binary>>) -> {1, Rest};
+take_qty_sign(Bin) -> {1, Bin}.
+
+parse_qty_num(<<"0x", Rest/binary>>) -> parse_qty_base(Rest, 16, <<"0x">>);
+parse_qty_num(<<"0X", Rest/binary>>) -> parse_qty_base(Rest, 16, <<"0X">>);
+parse_qty_num(<<"0b", Rest/binary>>) -> parse_qty_base(Rest, 2, <<"0b">>);
+parse_qty_num(<<"0B", Rest/binary>>) -> parse_qty_base(Rest, 2, <<"0B">>);
+parse_qty_num(<<"0o", Rest/binary>>) -> parse_qty_base(Rest, 8, <<"0o">>);
+parse_qty_num(<<"0O", Rest/binary>>) -> parse_qty_base(Rest, 8, <<"0O">>);
+parse_qty_num(Bin) -> parse_qty_base(Bin, 10, <<>>).
+
+parse_qty_base(Bin, Base, Prefix) ->
+    {Digits, Rest} = take_base_digits(Bin, Base, <<>>),
+    case Digits of
+        <<>> ->
+            none;
+        _ ->
+            Num = binary_to_integer(Digits, Base),
+            {Num, <<Prefix/binary, Digits/binary>>, Rest}
+    end.
+
+take_base_digits(<<C, Rest/binary>>, Base, Acc) ->
+    case is_base_digit(C, Base) of
+        true -> take_base_digits(Rest, Base, <<Acc/binary, C>>);
+        false -> {Acc, <<C, Rest/binary>>}
+    end;
+take_base_digits(<<>>, _Base, Acc) ->
+    {Acc, <<>>}.
+
+is_base_digit(C, 10) ->
+    C >= $0 andalso C =< $9;
+is_base_digit(C, 8) ->
+    C >= $0 andalso C =< $7;
+is_base_digit(C, 2) ->
+    C =:= $0 orelse C =:= $1;
+is_base_digit(C, 16) ->
+    (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f) orelse (C >= $A andalso C =< $F).
+
+parse_qty_suffix(_Orig, _NumStr, <<>>, Ctx) ->
+    {1, Ctx};
+parse_qty_suffix(Orig, NumStr, Suffix, Ctx) ->
+    Last = binary:at(Suffix, byte_size(Suffix) - 1),
+    Mult = qty_mult(Last),
+    case {byte_size(Suffix), Mult} of
+        {1, M} when M > 1 ->
+            {M, Ctx};
+        {1, 1} when Last =:= $b orelse Last =:= $B ->
+            {1, Ctx};
+        {_, 1} ->
+            LastStr = <<Last>>,
+            Msg =
+                <<"Invalid quantity \"", Orig/binary, "\": unknown multiplier \"", LastStr/binary,
+                    "\", interpreting as \"", NumStr/binary, "\" for backwards compatibility">>,
+            {1, pinchpi_eval:emit_php_error(2, Msg, pinchpi_eval:current_line(), Ctx)};
+        {_, M} ->
+            LastStr = <<Last>>,
+            Msg =
+                <<"Invalid quantity \"", Orig/binary, "\", interpreting as \"", NumStr/binary, " ",
+                    LastStr/binary, "\" for backwards compatibility">>,
+            {M, pinchpi_eval:emit_php_error(2, Msg, pinchpi_eval:current_line(), Ctx)}
+    end.
+
+qty_mult(C) when C =:= $k; C =:= $K -> 1024;
+qty_mult(C) when C =:= $m; C =:= $M -> 1048576;
+qty_mult(C) when C =:= $g; C =:= $G -> 1073741824;
+qty_mult(_) -> 1.
+
 eval_mktime(Args) ->
     {{CY, CM, CD}, {CH, CMin, CS}} = calendar:universal_time(),
     IntArgs = [to_int_val(A) || A <- Args],
@@ -551,7 +760,7 @@ php_serialize(false) ->
 php_serialize(I) when is_integer(I) ->
     <<"i:", (integer_to_binary(I))/binary, ";">>;
 php_serialize(F) when is_float(F) ->
-    <<"d:", (format_php_float(F))/binary, ";">>;
+    <<"d:", (format_php_float_full(F))/binary, ";">>;
 php_serialize(B) when is_binary(B) ->
     <<"s:", (integer_to_binary(byte_size(B)))/binary, ":\"", B/binary, "\";">>;
 php_serialize(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
@@ -665,12 +874,16 @@ format_php_float(F) when F >= 1.7976931348623157e308 ->
 format_php_float(F) when F =< -1.7976931348623157e308 ->
     <<"-INF">>;
 format_php_float(F) ->
+    Prec = get_precision(),
     Abs = abs(F),
-    case Abs >= 1.0e14 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
+    case Prec =:= 0 orelse Abs >= 1.0e14 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
         true ->
-            format_with_prec(F, get_precision());
+            format_with_prec(F, Prec);
         false ->
-            format_float_decimal(F, 12)
+            case Prec > 0 andalso Prec < 14 of
+                true -> format_with_prec(F, Prec);
+                false -> format_float_decimal(F, 12)
+            end
     end.
 
 format_float_decimal(F, Decimals) ->
@@ -696,6 +909,8 @@ format_php_float_full(F) when F =< -1.7976931348623157e308 ->
 format_php_float_full(F) ->
     format_with_prec(F, get_serialize_precision()).
 
+format_with_prec(F, 0) ->
+    format_with_prec(F, 1);
 format_with_prec(F, Prec) when is_integer(Prec), Prec > 0 ->
     Fmt = "~." ++ integer_to_list(Prec) ++ "g",
     Raw = iolist_to_binary(io_lib:format(Fmt, [F])),
@@ -711,7 +926,7 @@ trim_sci_zeros(Bin) ->
 
 get_precision() ->
     case erlang:get(pinchpi_precision) of
-        P when is_integer(P), P > 0 -> P;
+        P when is_integer(P) -> P;
         _ -> 14
     end.
 
@@ -748,7 +963,7 @@ php_var_export(B) when is_binary(B) ->
     <<"'", Esc/binary, "'">>;
 php_var_export(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
     Items = [
-        [php_var_export(K), <<" => ">>, php_var_export(V), <<",">>]
+        [<<"  ">>, php_var_export(K), <<" => ">>, php_var_export(V), <<",\n">>]
      || {K, V} <- pinchpi_array:to_list(Arr)
     ],
     iolist_to_binary([<<"array (\n">>, Items, <<")">>]);

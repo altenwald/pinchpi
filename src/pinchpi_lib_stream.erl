@@ -11,6 +11,7 @@ is_stream_builtin(Name) ->
         <<"fwrite">>,
         <<"fputs">>,
         <<"fgets">>,
+        <<"fgetc">>,
         <<"feof">>,
         <<"fseek">>,
         <<"rewind">>,
@@ -36,7 +37,12 @@ dispatch(<<"fopen">>, [Path, Mode | _], Ctx) when is_binary(Path), is_binary(Mod
         <<"php://stdin">> ->
             {ok, pinchpi_struct:runtime(resource, #{type => stdin_stream, handle => stdin}), Ctx};
         <<"php://input">> ->
-            {ok, pinchpi_struct:runtime(resource, #{type => stdin_stream, handle => input}), Ctx};
+            Raw =
+                case erlang:get(pinchpi_raw_input) of
+                    B when is_binary(B) -> B;
+                    _ -> <<>>
+                end,
+            open_mem_stream(Raw, Mode, Ctx);
         <<"php://memory">> ->
             open_mem_stream(<<>>, Mode, Ctx);
         <<"php://temp", _/binary>> ->
@@ -130,6 +136,25 @@ dispatch(<<"fgets">>, [Res | _], Ctx) ->
         end,
         false
     );
+dispatch(<<"fgetc">>, [Res], Ctx) ->
+    with_stream(
+        Res,
+        Ctx,
+        fun
+            (Ref, #{buf := Buf, pos := Pos, open := true} = State) ->
+                case Pos >= byte_size(Buf) of
+                    true ->
+                        {ok, false, Ctx};
+                    false ->
+                        Byte = binary:part(Buf, Pos, 1),
+                        ok = pinchpi_context:write_heap(Ctx, Ref, State#{pos => Pos + 1}),
+                        {ok, Byte, Ctx}
+                end;
+            (_Ref, _State) ->
+                {ok, false, Ctx}
+        end,
+        false
+    );
 dispatch(<<"feof">>, [Res], Ctx) ->
     with_stream(
         Res,
@@ -154,7 +179,9 @@ dispatch(<<"ftell">>, [Res], Ctx) ->
         Res,
         Ctx,
         fun
-            (_Ref, #{pos := Pos, open := true}) ->
+            (_Ref, #{seek_failed := true}) ->
+                {ok, false, Ctx};
+            (_Ref, #{pos := Pos, open := true}) when Pos >= 0 ->
                 {ok, Pos, Ctx};
             (_Ref, _State) ->
                 {ok, false, Ctx}
@@ -181,9 +208,12 @@ dispatch(<<"fseek">>, [Res, Offset | Rest], Ctx) when is_integer(Offset) ->
                     end,
                 case NewPos >= 0 of
                     true ->
-                        ok = pinchpi_context:write_heap(Ctx, Ref, State#{pos => NewPos}),
+                        ok = pinchpi_context:write_heap(
+                            Ctx, Ref, maps:remove(seek_failed, State#{pos => NewPos})
+                        ),
                         {ok, 0, Ctx};
                     false ->
+                        ok = pinchpi_context:write_heap(Ctx, Ref, State#{seek_failed => true}),
                         {ok, -1, Ctx}
                 end;
             (_Ref, _State) ->
@@ -213,7 +243,10 @@ dispatch(<<"stream_get_contents">>, [Res | _], Ctx) ->
         false
     );
 dispatch(<<"file_get_contents">>, [<<"php://input">> | _], Ctx) ->
-    read_stdin_req(all, <<>>, Ctx);
+    case erlang:get(pinchpi_raw_input) of
+        Bin when is_binary(Bin) -> {ok, Bin, Ctx};
+        _ -> read_stdin_req(all, <<>>, Ctx)
+    end;
 dispatch(<<"file_put_contents">>, [<<"php://output">>, Data | _], Ctx) when is_binary(Data) ->
     {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
 dispatch(<<"file_put_contents">>, [_Path, Data | _], Ctx) when is_binary(Data) ->

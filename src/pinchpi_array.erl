@@ -34,6 +34,20 @@ from_list(Pairs) when is_list(Pairs) ->
 -spec from_map(term()) -> php_array().
 from_map(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
     Arr;
+from_map({ordered, Pairs}) when is_list(Pairs) ->
+    lists:foldl(
+        fun({K, Val}, Acc) ->
+            Item =
+                case Val of
+                    {ordered, _} -> from_map(Val);
+                    M when is_map(M) andalso not is_map_key('__struct__', M) -> from_map(M);
+                    _ -> Val
+                end,
+            put(Acc, K, Item)
+        end,
+        new(),
+        Pairs
+    );
 from_map(Map) when is_map(Map) ->
     lists:foldl(
         fun({K, Val}, Acc) ->
@@ -56,8 +70,17 @@ init_superglobals(Opts, Env) ->
     Post = from_map(maps:get(post, Opts, #{})),
     Cookie = from_map(maps:get(cookie, Opts, #{})),
     Files = from_map(maps:get(files, Opts, #{})),
-    EnvArr = from_map(Env),
-    DefaultServer = #{<<"PHP_SELF">> => <<"/eval">>, <<"REQUEST_METHOD">> => <<"GET">>},
+    VO = maps:get(variables_order, Opts, <<"EGPCS">>),
+    EnvArr =
+        case binary:match(VO, <<"E">>) of
+            nomatch -> new();
+            _ -> from_map(Env)
+        end,
+    ArgvList = maps:get(argv, Opts, []),
+    ArgvArr = lists:foldl(fun(A, Acc) -> append(Acc, A) end, new(), ArgvList),
+    ArgcVal = length(ArgvList),
+    DefaultServer0 = #{<<"PHP_SELF">> => <<"/eval">>, <<"REQUEST_METHOD">> => <<"GET">>},
+    DefaultServer = maybe_put_argv(DefaultServer0, ArgvList, ArgcVal, ArgvArr),
     ServerRaw = maps:get(server, Opts, #{}),
     ServerIn =
         case ServerRaw of
@@ -68,13 +91,17 @@ init_superglobals(Opts, Env) ->
             _ ->
                 #{}
         end,
-    Server = from_map(maps:merge(DefaultServer, ServerIn)),
+    Server =
+        case binary:match(VO, <<"S">>) of
+            nomatch -> new();
+            _ -> from_map(maps:merge(DefaultServer, ServerIn))
+        end,
     Request =
         case maps:find(request, Opts) of
             {ok, R} -> from_map(R);
             error -> merge(merge(Get, Post), Cookie)
         end,
-    #{
+    BaseGlobals = #{
         <<"_GET">> => Get,
         <<"_POST">> => Post,
         <<"_COOKIE">> => Cookie,
@@ -82,7 +109,13 @@ init_superglobals(Opts, Env) ->
         <<"_ENV">> => EnvArr,
         <<"_SERVER">> => Server,
         <<"_REQUEST">> => Request
-    }.
+    },
+    maybe_put_argv(BaseGlobals, ArgvList, ArgcVal, ArgvArr).
+
+maybe_put_argv(Map, [], _Argc, _Argv) ->
+    Map;
+maybe_put_argv(Map, _List, Argc, Argv) ->
+    Map#{<<"argc">> => Argc, <<"argv">> => Argv}.
 
 -spec append(php_array(), term()) -> php_array().
 append(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array', next_index := NextIdx} = Arr, Value) ->

@@ -45,10 +45,12 @@ run_validated(AST, Opts) ->
     erlang:put(pinchpi_current_file, maps:get(file, Opts, <<"/eval">>)),
     init_ini_opts(Opts),
     Ctx00 = hoist_functions(AST, pinchpi_context:new(Opts)),
-    Ctx0 = emit_parser_warnings(Ctx00),
+    Ctx01 = emit_startup_warnings(Opts, Ctx00),
+    Ctx0 = emit_parser_warnings(Ctx01),
     try
         {Result, Ctx1} = eval_stmts(AST, Ctx0),
-        Ctx1b = pinchpi_object:run_destructors(Ctx1),
+        Ctx1a = run_header_callback(Result, Ctx1),
+        Ctx1b = pinchpi_object:run_destructors(Ctx1a),
         {Output, Ctx2} = format_uncaught_ctx(Result, Ctx1b),
         Ctx3 = flush_ob_stack(Ctx2),
         FinalOut =
@@ -79,6 +81,14 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_serialize_precision),
         erlang:erase(pinchpi_memory_limit),
         erlang:erase(pinchpi_memory_limit_str),
+        erlang:erase(pinchpi_max_memory_limit),
+        erlang:erase(pinchpi_header_callback),
+        erlang:erase(pinchpi_raw_input),
+        erlang:erase(pinchpi_sys_temp_dir),
+        erlang:erase(pinchpi_uploaded_files),
+        erlang:erase(pinchpi_variables_order),
+        erlang:erase(pinchpi_ini_vars),
+        erlang:erase(pinchpi_time_limit),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -858,9 +868,14 @@ isset_array_access(Target, Idx, Ctx) ->
         false ->
             case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Array') of
                 true ->
+                    Ctx3 =
+                        case Key of
+                            undefined -> warn_null_offset(current_line(), Ctx2);
+                            _ -> Ctx2
+                        end,
                     case pinchpi_array:find(Container, Key) of
-                        {ok, V} -> {V =/= undefined, Ctx2};
-                        error -> {false, Ctx2}
+                        {ok, V} -> {V =/= undefined, Ctx3};
+                        error -> {false, Ctx3}
                     end;
                 false ->
                     {false, Ctx2}
@@ -904,6 +919,28 @@ eval_while_next(Cond, Body, Ctx) ->
     end.
 
 check_memory_limit(Ctx) ->
+    case check_time_limit() of
+        {oom, _} = TimeErr ->
+            TimeErr;
+        ok ->
+            do_check_memory_limit(Ctx)
+    end.
+
+check_time_limit() ->
+    case erlang:get(pinchpi_time_limit) of
+        {Secs, StartMs} when is_integer(Secs), Secs > 0 ->
+            case erlang:monotonic_time(millisecond) - StartMs >= Secs * 1000 of
+                true ->
+                    S = integer_to_binary(Secs),
+                    {oom, <<"Maximum execution time of ", S/binary, " second exceeded">>};
+                false ->
+                    ok
+            end;
+        _ ->
+            ok
+    end.
+
+do_check_memory_limit(Ctx) ->
     case erlang:get(pinchpi_memory_limit) of
         {Limit, BaseMem} when is_integer(Limit), Limit > 0 ->
             {memory, ProcMem} = erlang:process_info(self(), memory),
@@ -1021,15 +1058,21 @@ eval_for(Conds, Step, Body, Ctx) ->
                     {{break, L - 1}, Ctx2};
                 {{continue, 1}, Ctx2} ->
                     {_, Ctx3} = eval_stmts(Step, Ctx2),
-                    eval_for(Conds, Step, Body, Ctx3);
+                    eval_for_next(Conds, Step, Body, Ctx3);
                 {{continue, L}, Ctx2} ->
                     {{continue, L - 1}, Ctx2};
                 {_, Ctx2} ->
                     {_, Ctx3} = eval_stmts(Step, Ctx2),
-                    eval_for(Conds, Step, Body, Ctx3)
+                    eval_for_next(Conds, Step, Body, Ctx3)
             end;
         false ->
             {undefined, Ctx1}
+    end.
+
+eval_for_next(Conds, Step, Body, Ctx) ->
+    case check_memory_limit(Ctx) of
+        ok -> eval_for(Conds, Step, Body, Ctx);
+        {oom, Msg} -> {{fatal, Msg, current_line()}, Ctx}
     end.
 
 -spec eval_for_cond([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -1055,6 +1098,15 @@ eval_foreach(
 ) ->
     {_, Ctx1} = pinchpi_generator:call_method(Gen, <<"rewind">>, [], Ctx),
     eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx1);
+eval_foreach(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := <<"InfiniteIterator">>},
+    _KeyNode,
+    _ValNode,
+    _RefTarget,
+    _Body,
+    Ctx
+) ->
+    eval_foreach_infinite(Ctx);
 eval_foreach(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj,
     KeyNode,
@@ -1474,6 +1526,12 @@ visible_obj_pair(K, V, Cls, CurCls, VisMap, Ctx) ->
             false
     end.
 
+eval_foreach_infinite(Ctx) ->
+    case check_memory_limit(Ctx) of
+        ok -> eval_foreach_infinite(Ctx);
+        {oom, Msg} -> {{fatal, Msg, current_line()}, Ctx}
+    end.
+
 eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     case pinchpi_generator:call_method(Gen, <<"valid">>, [], Ctx) of
         {{throw, _} = Sig, Ctx1} ->
@@ -1764,11 +1822,22 @@ get_destructure_elem(Other, _Key, Line, Ctx) ->
     Type = php_type_name(Other),
     {undefined, emit_php_error(2, <<"Cannot use ", Type/binary, " as array">>, Line, Ctx)}.
 
+lookup_array_key(Arr, undefined, Line, Ctx) ->
+    Ctx1 = warn_null_offset(Line, Ctx),
+    lookup_array_key(Arr, <<>>, Line, Ctx1);
 lookup_array_key(Arr, Key, Line, Ctx) ->
     case pinchpi_array:find(Arr, Key) of
         {ok, Val} -> {deref_val(Val, Ctx), Ctx};
         error -> {undefined, warn_undef_array_key(Key, Line, Ctx)}
     end.
+
+warn_null_offset(Line, Ctx) ->
+    emit_php_error(
+        8192,
+        <<"Using null as an array offset is deprecated, use an empty string instead">>,
+        Line,
+        Ctx
+    ).
 
 warn_undef_array_key(Key, Line, Ctx) ->
     KMsg =
@@ -2556,8 +2625,13 @@ eval_include(Kind, RawPath, Ctx) ->
             {true, Ctx1};
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
-                {ok, Bin} -> eval_included_bin(Bin, Ctx1);
-                {error, _} -> {false, Ctx1}
+                {ok, Bin} ->
+                    Line = current_line(),
+                    pinchpi_func:with_call_stack(atom_to_binary(Kind), Line, [], fun() ->
+                        eval_included_bin(Bin, Ctx1)
+                    end);
+                {error, _} ->
+                    {false, Ctx1}
             end;
         error when Kind =:= require orelse Kind =:= require_once ->
             Line = current_line(),
@@ -2584,7 +2658,65 @@ init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_docref_root, docref_root, Opts),
     maybe_put_ini(pinchpi_error_reporting, error_reporting, Opts),
     maybe_put_ini(pinchpi_precision, precision, Opts),
-    maybe_put_ini(pinchpi_serialize_precision, serialize_precision, Opts).
+    maybe_put_ini(pinchpi_serialize_precision, serialize_precision, Opts),
+    maybe_put_ini(pinchpi_max_memory_limit, max_memory_limit, Opts),
+    maybe_put_ini(pinchpi_memory_limit_str, memory_limit, Opts),
+    maybe_put_ini(pinchpi_raw_input, raw_input, Opts),
+    maybe_put_ini(pinchpi_sys_temp_dir, sys_temp_dir, Opts),
+    maybe_put_ini(pinchpi_uploaded_files, uploaded_files, Opts),
+    maybe_put_ini(pinchpi_variables_order, variables_order, Opts).
+
+run_header_callback({throw, _}, Ctx) ->
+    Ctx;
+run_header_callback({fatal, _, _}, Ctx) ->
+    Ctx;
+run_header_callback(_, Ctx) ->
+    case erlang:erase(pinchpi_header_callback) of
+        undefined ->
+            Ctx;
+        Cb ->
+            {_Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [], Ctx),
+            Ctx1
+    end.
+
+emit_startup_warnings(Opts, Ctx) ->
+    Ctx0 = lists:foldl(
+        fun(W, Acc) -> pinchpi_context:write_output(Acc, W) end,
+        Ctx,
+        maps:get(startup_warnings, Opts, [])
+    ),
+    Ctx1 =
+        case maps:is_key(report_memleaks, Opts) of
+            true ->
+                Msg0 =
+                    <<"Deprecated: PHP Startup: Directive 'report_memleaks' is deprecated ",
+                        "in Unknown on line 0\n">>,
+                pinchpi_context:write_output(Ctx0, Msg0);
+            false ->
+                Ctx0
+        end,
+    MaxStr = maps:get(max_memory_limit, Opts, <<"-1">>),
+    MemStr = maps:get(memory_limit, Opts, <<"128M">>),
+    MaxBytes = pinchpi_lib_misc:parse_memory_limit(MaxStr),
+    ReqBytes = pinchpi_lib_misc:parse_memory_limit(MemStr),
+    case {ReqBytes, MaxBytes} of
+        {unlimited, M} when is_integer(M), M > 0 ->
+            erlang:put(pinchpi_memory_limit_str, MaxStr),
+            Ctx1;
+        {R, M} when is_integer(R), is_integer(M), M > 0, R > M ->
+            erlang:put(pinchpi_memory_limit_str, MaxStr),
+            Warn = iolist_to_binary(
+                io_lib:format(
+                    "Warning: Failed to set memory_limit to ~p bytes. "
+                    "Setting to max_memory_limit instead (currently: ~p bytes) "
+                    "in Unknown on line 0\n",
+                    [R, M]
+                )
+            ),
+            pinchpi_context:write_output(Ctx1, Warn);
+        _ ->
+            Ctx1
+    end.
 
 maybe_put_ini(ProcKey, OptKey, Opts) ->
     case maps:find(OptKey, Opts) of
@@ -2943,8 +3075,15 @@ resolve_assign_target(
                 {{throw, _} = Sig, Ctx2} ->
                     {Sig, Ctx2};
                 {Key, Ctx2} ->
+                    Ctx3 =
+                        case Key of
+                            undefined ->
+                                warn_null_offset(maps:get(line, Node, current_line()), Ctx2);
+                            _ ->
+                                Ctx2
+                        end,
                     KeyLit = pinchpi_struct:ast(literal, #{value => Key, kind => raw}),
-                    {Node#{target => ResTarget, index => KeyLit}, Ctx2}
+                    {Node#{target => ResTarget, index => KeyLit}, Ctx3}
             end
     end;
 resolve_assign_target(

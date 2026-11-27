@@ -83,6 +83,8 @@ dispatch(<<"str_replace">>, [Search, Replace, Subject]) when is_binary(Subject) 
     {ok, apply_str_replace(Searches, Replaces, Subject)};
 dispatch(<<"explode">>, [Sep, S]) when is_binary(Sep) andalso is_binary(S) ->
     {ok, explode(Sep, S)};
+dispatch(<<"join">>, Args) ->
+    dispatch(<<"implode">>, Args);
 dispatch(<<"implode">>, [Arr]) when is_map(Arr) ->
     {ok, implode(<<>>, Arr)};
 dispatch(<<"implode">>, [Sep, Arr]) when is_binary(Sep) ->
