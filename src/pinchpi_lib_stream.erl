@@ -534,7 +534,14 @@ dispatch(<<"lstat">>, [Path], Ctx) when is_binary(Path) ->
 dispatch(<<"rename">>, [From, To | _], Ctx) when is_binary(From), is_binary(To) ->
     obd_disk_op(<<"rename">>, From, Ctx, fun(PFrom, C1) ->
         obd_disk_op(<<"rename">>, To, C1, fun(PTo, C2) ->
-            {ok, file:rename(PFrom, PTo) =:= ok, C2}
+            case file:rename(PFrom, PTo) of
+                ok ->
+                    {ok, true, C2};
+                {error, _} ->
+                    Msg =
+                        <<"rename(", From/binary, ",", To/binary, "): No such file or directory">>,
+                    stream_warn_fail(Msg, C2)
+            end
         end)
     end);
 dispatch(<<"tempnam">>, [Dir, Prefix], Ctx) when is_binary(Dir), is_binary(Prefix) ->
