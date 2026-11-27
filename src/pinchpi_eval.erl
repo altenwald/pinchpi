@@ -54,12 +54,14 @@ run_validated(AST, Opts) ->
         Ctx1b = pinchpi_object:run_destructors(Ctx1a),
         {Output, Ctx2} = format_uncaught_ctx(Result, Ctx1b),
         Ctx3 = flush_ob_stack(Ctx2),
-        FinalOut =
+        FinalOut0 =
             case Result of
                 {throw, _} -> Output;
                 {fatal, _, _} -> Output;
                 _ -> pinchpi_context:get_output(Ctx3)
             end,
+        ShutOut = run_shutdown_functions(Ctx3),
+        FinalOut = <<FinalOut0/binary, ShutOut/binary>>,
         {ok, FinalOut, unwrap_val(Result)}
     after
         [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
@@ -97,6 +99,7 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_xmlrpc_errors),
         erlang:erase(pinchpi_umask),
         erlang:erase(pinchpi_strtok_state),
+        erlang:erase(pinchpi_shutdown_funcs),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -2716,33 +2719,57 @@ eval_include(Kind, RawPath, Ctx) ->
             {true, Ctx1};
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
-                {ok, Bin} ->
-                    Line = current_line(),
-                    pinchpi_func:with_call_stack(atom_to_binary(Kind), Line, [], fun() ->
-                        eval_included_bin(Bin, Ctx1)
-                    end);
-                {error, _} ->
-                    {false, Ctx1}
-            end;
-        error when Kind =:= require orelse Kind =:= require_once ->
-            Line = current_line(),
-            FnTag = atom_to_binary(Kind),
-            WarnPrefix = format_docref_prefix(FnTag),
-            WarnMsg = <<WarnPrefix/binary, ": Failed to open stream: No such file or directory">>,
-            case emit_php_error_or_throw(2, WarnMsg, Line, Ctx) of
-                {{throw, _} = Sig, Ctx1} ->
-                    {Sig, Ctx1};
-                {ok, Ctx1} ->
-                    Msg =
-                        <<"Failed opening required '", RawPath/binary, "' (include_path='.')">>,
-                    throw_php_error(<<"Error">>, Msg, Ctx1)
+                {ok, Bin} -> eval_included_in_stack(Kind, Bin, Ctx1);
+                {error, _} -> {false, Ctx1}
             end;
         error ->
-            Line = current_line(),
-            pinchpi_func:with_call_stack(<<"include">>, Line, [], fun() ->
-                emit_include_warnings(RawPath, Line, Ctx)
-            end)
+            case try_local_include(Kind, RawPath, Ctx) of
+                {ok, Res, Ctx1} -> {Res, Ctx1};
+                error -> handle_include_error(Kind, RawPath, Ctx)
+            end
     end.
+
+eval_included_in_stack(Kind, Bin, Ctx) ->
+    Line = current_line(),
+    pinchpi_func:with_call_stack(
+        atom_to_binary(Kind),
+        Line,
+        [],
+        fun() -> eval_included_bin(Bin, Ctx) end
+    ).
+
+try_local_include(Kind, RawPath, Ctx) ->
+    case pinchpi_lib_stream:is_local_test_file(RawPath) of
+        true ->
+            DiskPath = pinchpi_lib_stream:resolve_disk_path(RawPath),
+            case file:read_file(DiskPath) of
+                {ok, Bin} ->
+                    {Res, Ctx1} = eval_included_in_stack(Kind, Bin, Ctx),
+                    {ok, Res, Ctx1};
+                {error, _} ->
+                    error
+            end;
+        false ->
+            error
+    end.
+
+handle_include_error(Kind, RawPath, Ctx) when Kind =:= require orelse Kind =:= require_once ->
+    Line = current_line(),
+    FnTag = atom_to_binary(Kind),
+    WarnPrefix = format_docref_prefix(FnTag),
+    WarnMsg = <<WarnPrefix/binary, ": Failed to open stream: No such file or directory">>,
+    case emit_php_error_or_throw(2, WarnMsg, Line, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ok, Ctx1} ->
+            Msg = <<"Failed opening required '", RawPath/binary, "' (include_path='.')">>,
+            throw_php_error(<<"Error">>, Msg, Ctx1)
+    end;
+handle_include_error(_Kind, RawPath, Ctx) ->
+    Line = current_line(),
+    pinchpi_func:with_call_stack(<<"include">>, Line, [], fun() ->
+        emit_include_warnings(RawPath, Line, Ctx)
+    end).
 
 init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_html_errors, html_errors, Opts),
@@ -2847,6 +2874,26 @@ run_header_callback(_, Ctx) ->
         Cb ->
             {_Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [], Ctx),
             Ctx1
+    end.
+
+run_shutdown_functions(Ctx) ->
+    case erlang:erase(pinchpi_shutdown_funcs) of
+        Funcs when is_list(Funcs) andalso Funcs =/= [] ->
+            erlang:erase(pinchpi_time_limit),
+            PrevLen = byte_size(pinchpi_context:get_output(Ctx)),
+            Ctx1 = lists:foldl(
+                fun({Cb, Args}, CtxAcc) ->
+                    CallArgs = [{undefined, A} || A <- Args],
+                    {_Res, CtxNext} = pinchpi_func:invoke_callable(Cb, CallArgs, CtxAcc),
+                    CtxNext
+                end,
+                Ctx,
+                Funcs
+            ),
+            OutAfter = pinchpi_context:get_output(Ctx1),
+            binary:part(OutAfter, PrevLen, byte_size(OutAfter) - PrevLen);
+        _ ->
+            <<>>
     end.
 
 emit_startup_warnings(Opts, Ctx) ->

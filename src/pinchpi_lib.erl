@@ -370,6 +370,10 @@ dispatch_ctx(<<"ini_parse_quantity">>, [Val], Ctx) ->
     pinchpi_lib_misc:ini_parse_quantity(Val, Ctx);
 dispatch_ctx(<<"ini_set">>, [Key, Val], Ctx) ->
     pinchpi_lib_misc:ini_set_ctx(Key, Val, Ctx);
+dispatch_ctx(<<"ini_alter">>, [Key, Val], Ctx) ->
+    pinchpi_lib_misc:ini_set_ctx(Key, Val, Ctx);
+dispatch_ctx(<<"ini_restore">>, [Key], Ctx) ->
+    pinchpi_lib_misc:ini_restore_ctx(Key, Ctx);
 dispatch_ctx(<<"rename">>, [From, To | _], Ctx) ->
     FromBin = pinchpi_eval:to_php_string(From),
     ToBin = pinchpi_eval:to_php_string(To),
@@ -745,6 +749,8 @@ builtin_names() ->
         <<"preg_match">>,
         <<"error_reporting">>,
         <<"ini_set">>,
+        <<"ini_alter">>,
+        <<"ini_restore">>,
         <<"ini_get">>,
         <<"ini_parse_quantity">>,
         <<"sys_get_temp_dir">>,
@@ -792,6 +798,12 @@ builtin_names() ->
         <<"ceil">>,
         <<"pow">>,
         <<"sqrt">>,
+        <<"dechex">>,
+        <<"decbin">>,
+        <<"decoct">>,
+        <<"hexdec">>,
+        <<"bindec">>,
+        <<"octdec">>,
         <<"intdiv">>,
         <<"fdiv">>,
         <<"sin">>,

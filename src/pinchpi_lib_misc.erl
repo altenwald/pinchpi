@@ -12,6 +12,7 @@
     sort_by_prop_order/3,
     ini_parse_quantity/2,
     ini_set_ctx/3,
+    ini_restore_ctx/2,
     parse_memory_limit/1
 ]).
 
@@ -74,6 +75,15 @@ dispatch(<<"ini_get">>, [<<"precision">>]) ->
     {ok, integer_to_binary(get_precision())};
 dispatch(<<"ini_get">>, [<<"serialize_precision">>]) ->
     {ok, integer_to_binary(get_serialize_precision())};
+dispatch(<<"ini_get">>, [<<"error_reporting">>]) ->
+    Mask =
+        case erlang:get(pinchpi_error_reporting) of
+            M when is_integer(M) -> M;
+            _ -> 32767
+        end,
+    {ok, integer_to_binary(Mask)};
+dispatch(<<"ini_get">>, [<<"include_path">>]) ->
+    {ok, get_ini_var(<<"include_path">>, <<".">>)};
 dispatch(<<"ini_get">>, [<<"variables_order">>]) ->
     Vo =
         case erlang:get(pinchpi_variables_order) of
@@ -146,8 +156,16 @@ dispatch(<<"zend_version">>, _) ->
     {ok, <<"4.4.0">>};
 dispatch(<<"spl_autoload_register">>, _) ->
     {ok, true};
-dispatch(<<"register_shutdown_function">>, _) ->
-    {ok, true};
+dispatch(<<"register_shutdown_function">>, [Cb | Args]) ->
+    Prev =
+        case erlang:get(pinchpi_shutdown_funcs) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    erlang:put(pinchpi_shutdown_funcs, Prev ++ [{Cb, Args}]),
+    {ok, undefined};
+dispatch(<<"register_shutdown_function">>, []) ->
+    {ok, undefined};
 dispatch(<<"serialize">>, [Val]) ->
     {ok, php_serialize(Val)};
 dispatch(<<"unserialize">>, [Bin]) when is_binary(Bin) ->
@@ -528,15 +546,25 @@ ini_set_ctx(<<"serialize_precision">>, Val, Ctx) ->
     Prev = integer_to_binary(get_serialize_precision()),
     erlang:put(pinchpi_serialize_precision, to_int_val(Val)),
     {ok, Prev, Ctx};
+ini_set_ctx(<<"error_reporting">>, Val, Ctx) ->
+    Prev =
+        case erlang:get(pinchpi_error_reporting) of
+            M when is_integer(M) -> integer_to_binary(M);
+            _ -> <<"32767">>
+        end,
+    erlang:put(pinchpi_error_reporting, to_int_val(Val)),
+    {ok, Prev, Ctx};
 ini_set_ctx(Key, Val, Ctx) when
     Key =:= <<"default_charset">> orelse
         Key =:= <<"input_encoding">> orelse
         Key =:= <<"internal_encoding">> orelse
-        Key =:= <<"output_encoding">>
+        Key =:= <<"output_encoding">> orelse
+        Key =:= <<"include_path">>
 ->
     Def =
         case Key of
             <<"default_charset">> -> <<"UTF-8">>;
+            <<"include_path">> -> <<".">>;
             _ -> <<>>
         end,
     Prev = get_ini_var(Key, Def),
@@ -549,6 +577,25 @@ ini_set_ctx(Key, Val, Ctx) when
     {ok, Prev, Ctx};
 ini_set_ctx(_Key, _Val, Ctx) ->
     {ok, <<>>, Ctx}.
+
+-spec ini_restore_ctx(term(), pinchpi_context:ctx()) -> {ok, undefined, pinchpi_context:ctx()}.
+ini_restore_ctx(<<"precision">>, Ctx) ->
+    erlang:erase(pinchpi_precision),
+    {ok, undefined, Ctx};
+ini_restore_ctx(<<"serialize_precision">>, Ctx) ->
+    erlang:erase(pinchpi_serialize_precision),
+    {ok, undefined, Ctx};
+ini_restore_ctx(<<"error_reporting">>, Ctx) ->
+    erlang:erase(pinchpi_error_reporting),
+    {ok, undefined, Ctx};
+ini_restore_ctx(Key, Ctx) when is_binary(Key) ->
+    case erlang:get(pinchpi_ini_vars) of
+        M when is_map(M) -> erlang:put(pinchpi_ini_vars, maps:remove(Key, M));
+        _ -> ok
+    end,
+    {ok, undefined, Ctx};
+ini_restore_ctx(_Key, Ctx) ->
+    {ok, undefined, Ctx}.
 
 get_ini_var(Key, Default) ->
     case erlang:get(pinchpi_ini_vars) of

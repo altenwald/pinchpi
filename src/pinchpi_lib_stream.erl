@@ -1,6 +1,6 @@
 -module(pinchpi_lib_stream).
 
--export([dispatch/3, is_stream_builtin/1]).
+-export([dispatch/3, is_stream_builtin/1, is_local_test_file/1, resolve_disk_path/1]).
 
 -spec is_stream_builtin(binary()) -> boolean().
 is_stream_builtin(Name) ->
@@ -262,8 +262,13 @@ dispatch(<<"file_get_contents">>, [<<"php://input">> | _], Ctx) ->
     end;
 dispatch(<<"file_put_contents">>, [<<"php://output">>, Data | _], Ctx) when is_binary(Data) ->
     {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
-dispatch(<<"file_put_contents">>, [_Path, Data | _], Ctx) when is_binary(Data) ->
-    {ok, byte_size(Data), Ctx};
+dispatch(<<"file_put_contents">>, [Path, Data | _], Ctx) when is_binary(Path), is_binary(Data) ->
+    case is_local_test_file(Path) of
+        true ->
+            write_result(file:write_file(resolve_disk_path(Path), Data), Data, Ctx);
+        false ->
+            {ok, byte_size(Data), Ctx}
+    end;
 dispatch(<<"stream_filter_append">>, [Res, FilterName | _], Ctx) when is_binary(FilterName) ->
     with_stream(
         Res,
@@ -362,6 +367,11 @@ open_mem_stream(InitBuf, Mode, Ctx) ->
     Ref = pinchpi_context:alloc_heap(Ctx, #{buf => InitBuf, pos => 0, open => true, mode => Mode}),
     {ok, pinchpi_struct:runtime(resource, #{type => stream, handle => Ref}), Ctx}.
 
+write_result(ok, Data, Ctx) ->
+    {ok, byte_size(Data), Ctx};
+write_result({error, _}, _Data, Ctx) ->
+    {ok, false, Ctx}.
+
 -spec write_stream(term(), binary(), pinchpi_context:ctx()) ->
     {ok, integer() | false, pinchpi_context:ctx()}.
 write_stream(
@@ -382,10 +392,7 @@ write_stream(Res, Data, Ctx) ->
         Ctx,
         fun
             (_Ref, #{io_dev := IoDev, open := true}) ->
-                case file:write(IoDev, Data) of
-                    ok -> {ok, byte_size(Data), Ctx};
-                    {error, _} -> {ok, false, Ctx}
-                end;
+                write_result(file:write(IoDev, Data), Data, Ctx);
             (Ref, #{buf := Buf, pos := Pos, open := true} = State) ->
                 Before = binary:part(Buf, 0, min(Pos, byte_size(Buf))),
                 After =

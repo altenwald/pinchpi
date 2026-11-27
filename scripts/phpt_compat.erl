@@ -76,10 +76,14 @@ run_one(Path) ->
                     end,
                 Parent ! {phpt_res, self(), Res}
             end),
+            SkipIf = maps:get(<<"SKIPIF">>, Sections, <<>>),
             TimeoutMs =
-                case binary:match(Code, [<<"set_time_limit">>, <<"max_execution_time">>]) of
-                    nomatch -> 150;
-                    _ -> 4000
+                case
+                    binary:match(Code, [<<"set_time_limit">>, <<"max_execution_time">>]) =/= nomatch orelse
+                        binary:match(SkipIf, <<"SKIP_SLOW_TESTS">>) =/= nomatch
+                of
+                    false -> 150;
+                    true -> 4000
                 end,
             Outcome =
                 receive
@@ -296,12 +300,128 @@ parse_octal_mode(V) ->
     end.
 
 maybe_err_rep_opt(V, Opts) ->
-    case string:trim(V) of
-        <<"E_ALL">> -> Opts#{error_reporting => 32767};
-        <<"E_ALL ^ E_WARNING">> -> Opts#{error_reporting => 32765};
-        <<"E_ALL & ~E_WARNING">> -> Opts#{error_reporting => 32765};
-        Other -> maybe_int_opt(error_reporting, Other, Opts)
+    case eval_ini_expr(V) of
+        {ok, Int} -> Opts#{error_reporting => Int};
+        error -> Opts
     end.
+
+eval_ini_expr(Bin) ->
+    Tokens = tokenize_ini_expr(Bin, []),
+    case parse_ini_or(Tokens) of
+        {ok, Val, []} -> {ok, Val};
+        _ -> error
+    end.
+
+tokenize_ini_expr(<<>>, Acc) ->
+    lists:reverse(Acc);
+tokenize_ini_expr(<<C, Rest/binary>>, Acc) when C =:= $\s; C =:= $\t ->
+    tokenize_ini_expr(Rest, Acc);
+tokenize_ini_expr(<<C, Rest/binary>>, Acc) when
+    C =:= $|; C =:= $^; C =:= $&; C =:= $~; C =:= $!; C =:= $(; C =:= $)
+->
+    tokenize_ini_expr(Rest, [C | Acc]);
+tokenize_ini_expr(<<C, _/binary>> = Bin, Acc) when
+    (C >= $0 andalso C =< $9);
+    (C >= $a andalso C =< $z);
+    (C >= $A andalso C =< $Z);
+    C =:= $_
+->
+    {Word, Rest} = take_ini_word(Bin, <<>>),
+    Tok =
+        case ini_const_val(Word) of
+            {ok, N} -> {num, N};
+            error ->
+                try
+                    {num, binary_to_integer(Word)}
+                catch
+                    error:badarg -> {num, 0}
+                end
+        end,
+    tokenize_ini_expr(Rest, [Tok | Acc]);
+tokenize_ini_expr(<<_, Rest/binary>>, Acc) ->
+    tokenize_ini_expr(Rest, Acc).
+
+take_ini_word(<<C, Rest/binary>>, Acc) when
+    (C >= $0 andalso C =< $9);
+    (C >= $a andalso C =< $z);
+    (C >= $A andalso C =< $Z);
+    C =:= $_
+->
+    take_ini_word(Rest, <<Acc/binary, C>>);
+take_ini_word(Rest, Acc) ->
+    {Acc, Rest}.
+
+ini_const_val(<<"E_ERROR">>) -> {ok, 1};
+ini_const_val(<<"E_WARNING">>) -> {ok, 2};
+ini_const_val(<<"E_PARSE">>) -> {ok, 4};
+ini_const_val(<<"E_NOTICE">>) -> {ok, 8};
+ini_const_val(<<"E_CORE_ERROR">>) -> {ok, 16};
+ini_const_val(<<"E_CORE_WARNING">>) -> {ok, 32};
+ini_const_val(<<"E_COMPILE_ERROR">>) -> {ok, 64};
+ini_const_val(<<"E_COMPILE_WARNING">>) -> {ok, 128};
+ini_const_val(<<"E_USER_ERROR">>) -> {ok, 256};
+ini_const_val(<<"E_USER_WARNING">>) -> {ok, 512};
+ini_const_val(<<"E_USER_NOTICE">>) -> {ok, 1024};
+ini_const_val(<<"E_STRICT">>) -> {ok, 2048};
+ini_const_val(<<"E_RECOVERABLE_ERROR">>) -> {ok, 4096};
+ini_const_val(<<"E_DEPRECATED">>) -> {ok, 8192};
+ini_const_val(<<"E_USER_DEPRECATED">>) -> {ok, 16384};
+ini_const_val(<<"E_ALL">>) -> {ok, 30719};
+ini_const_val(_) -> error.
+
+parse_ini_or(Toks) ->
+    case parse_ini_xor(Toks) of
+        {ok, L, [$| | Rest]} ->
+            case parse_ini_or(Rest) of
+                {ok, R, Rem} -> {ok, L bor R, Rem};
+                Err -> Err
+            end;
+        Res ->
+            Res
+    end.
+
+parse_ini_xor(Toks) ->
+    case parse_ini_and(Toks) of
+        {ok, L, [$^ | Rest]} ->
+            case parse_ini_xor(Rest) of
+                {ok, R, Rem} -> {ok, L bxor R, Rem};
+                Err -> Err
+            end;
+        Res ->
+            Res
+    end.
+
+parse_ini_and(Toks) ->
+    case parse_ini_unary(Toks) of
+        {ok, L, [$& | Rest]} ->
+            case parse_ini_and(Rest) of
+                {ok, R, Rem} -> {ok, L band R, Rem};
+                Err -> Err
+            end;
+        Res ->
+            Res
+    end.
+
+parse_ini_unary([$~ | Rest]) ->
+    case parse_ini_unary(Rest) of
+        {ok, V, Rem} -> {ok, bnot V, Rem};
+        Err -> Err
+    end;
+parse_ini_unary([$! | Rest]) ->
+    case parse_ini_unary(Rest) of
+        {ok, 0, Rem} -> {ok, 1, Rem};
+        {ok, _, Rem} -> {ok, 0, Rem};
+        Err -> Err
+    end;
+parse_ini_unary([$( | Rest]) ->
+    case parse_ini_or(Rest) of
+        {ok, V, [$) | Rem]} -> {ok, V, Rem};
+        _ -> error
+    end;
+parse_ini_unary([{num, N} | Rest]) ->
+    {ok, N, Rest};
+parse_ini_unary(_) ->
+    error.
 
 parse_qty(V) ->
     S = string:trim(V),

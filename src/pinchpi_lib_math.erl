@@ -64,5 +64,24 @@ dispatch(<<"base_convert">>, [Num, From, To]) when
     catch
         error:badarg -> {ok, <<"0">>}
     end;
+dispatch(<<"dechex">>, [N]) when is_integer(N) ->
+    {ok, string:lowercase(integer_to_binary(N, 16))};
+dispatch(<<"decbin">>, [N]) when is_integer(N) ->
+    {ok, integer_to_binary(N, 2)};
+dispatch(<<"decoct">>, [N]) when is_integer(N) ->
+    {ok, integer_to_binary(N, 8)};
+dispatch(<<"hexdec">>, [S]) when is_binary(S) ->
+    parse_base_int(S, 16);
+dispatch(<<"bindec">>, [S]) when is_binary(S) ->
+    parse_base_int(S, 2);
+dispatch(<<"octdec">>, [S]) when is_binary(S) ->
+    parse_base_int(S, 8);
 dispatch(_, _) ->
     error.
+
+parse_base_int(S, Base) ->
+    try binary_to_integer(S, Base) of
+        Val -> {ok, Val}
+    catch
+        error:badarg -> {ok, 0}
+    end.
