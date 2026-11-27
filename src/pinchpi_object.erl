@@ -564,10 +564,11 @@ is_subclass_or_same(Sub, Target, Ctx) ->
 invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__call">>
 ->
-    case maps:is_key(<<"this">>, Env) of
-        true ->
-            case find_method(ClassName, <<"__call">>, Ctx) of
-                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+    case maps:find(<<"this">>, Env) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ThisCls}} ->
+            case find_method_owner(ThisCls, <<"__call">>, Ctx) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B},
+                    Owner} ->
                     PrevClass = pinchpi_context:get_current_class(Ctx),
                     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
                     ArgsArr = lists:foldl(
@@ -575,9 +576,9 @@ invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx) when
                         pinchpi_array:new(),
                         EvalArgs
                     ),
-                    Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
+                    Ctx2 = pinchpi_context:set_current_class(Ctx1, Owner),
                     {Res, Ctx3} = with_current_method(
-                        <<ClassName/binary, "::__call">>,
+                        <<Owner/binary, "::__call">>,
                         fun() ->
                             pinchpi_func:invoke_body(
                                 P,
@@ -592,7 +593,7 @@ invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx) when
                 error ->
                     erlang:error({undefined_method, ClassName, MethodName})
             end;
-        false ->
+        _ ->
             erlang:error({undefined_method, ClassName, MethodName})
     end;
 invoke_magic_call(ClassName, MethodName, _Env, _ArgNodes, _Ctx) ->

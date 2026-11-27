@@ -105,6 +105,8 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_autoloaders),
         erlang:erase(pinchpi_autoloading),
         erlang:erase(pinchpi_local_included),
+        erlang:erase(pinchpi_open_basedir),
+        erlang:erase(pinchpi_cwd),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -870,17 +872,31 @@ collect_trait_members(ClassName, [T | Rest], Acc, Ctx) ->
             throw_php_error(<<"Error">>, Msg, Ctx)
     end.
 
-register_checked_class(Name, Parent, ClassDef, Ctx) when is_binary(Parent) ->
-    {_, Ctx1} = pinchpi_object:try_autoload(Parent, Ctx),
-    case pinchpi_context:get_class(Ctx1, Parent) of
+register_checked_class(Name, Parent, ClassDef, Ctx0) when is_binary(Parent) ->
+    Ctx1 = autoload_implements(maps:get(implements, ClassDef, []), Ctx0),
+    {_, Ctx2} = pinchpi_object:try_autoload(Parent, Ctx1),
+    case pinchpi_context:get_class(Ctx2, Parent) of
         {ok, #{is_final := true}} ->
             Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
-            {{fatal, Msg, current_line()}, Ctx1};
+            {{fatal, Msg, current_line()}, Ctx2};
         _ ->
-            {undefined, pinchpi_context:register_class(Ctx1, Name, ClassDef)}
+            {undefined, pinchpi_context:register_class(Ctx2, Name, ClassDef)}
     end;
-register_checked_class(Name, _Ext, ClassDef, Ctx) ->
-    {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}.
+register_checked_class(Name, _Ext, ClassDef, Ctx0) ->
+    Ctx1 = autoload_implements(maps:get(implements, ClassDef, []), Ctx0),
+    {undefined, pinchpi_context:register_class(Ctx1, Name, ClassDef)}.
+
+autoload_implements(Ifaces, Ctx) when is_list(Ifaces) ->
+    lists:foldl(
+        fun(Iface, Acc) ->
+            {_, Next} = pinchpi_object:try_autoload(Iface, Acc),
+            Next
+        end,
+        Ctx,
+        Ifaces
+    );
+autoload_implements(_, Ctx) ->
+    Ctx.
 
 unset_prop_access(Target, Prop, Ctx) ->
     {Obj, Ctx1} = eval_quiet(Target, Ctx),
@@ -2859,6 +2875,8 @@ init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_log_errors, log_errors, Opts),
     maybe_put_ini(pinchpi_display_errors, display_errors, Opts),
     maybe_put_ini(pinchpi_xmlrpc_errors, xmlrpc_errors, Opts),
+    maybe_put_ini(pinchpi_open_basedir, open_basedir, Opts),
+    maybe_put_ini(pinchpi_cwd, cwd, Opts),
     maybe_put_ini_var(<<"arg_separator.input">>, arg_separator_input, Opts),
     maybe_put_ini_var(<<"default_charset">>, default_charset, Opts).
 

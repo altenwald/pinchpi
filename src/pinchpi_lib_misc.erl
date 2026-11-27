@@ -86,6 +86,13 @@ dispatch(<<"ini_get">>, [<<"include_path">>]) ->
     {ok, get_ini_var(<<"include_path">>, <<".">>)};
 dispatch(<<"ini_get">>, [<<"arg_separator.input">>]) ->
     {ok, get_ini_var(<<"arg_separator.input">>, <<"&">>)};
+dispatch(<<"ini_get">>, [<<"open_basedir">>]) ->
+    Obd =
+        case erlang:get(pinchpi_open_basedir) of
+            B when is_binary(B) -> B;
+            _ -> <<>>
+        end,
+    {ok, Obd};
 dispatch(<<"ini_get">>, [<<"variables_order">>]) ->
     Vo =
         case erlang:get(pinchpi_variables_order) of
@@ -315,6 +322,13 @@ format_dump(
         <<") {\n">>
     ],
     format_entries(Header, Entries0, Indent, Ctx);
+format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Resource', handle := H}, Indent, _Ctx) ->
+    Id =
+        case H of
+            #{id := N} when is_integer(N) -> integer_to_binary(N);
+            _ -> <<"1">>
+        end,
+    [indent_pad(Indent), <<"resource(">>, Id, <<") of type (stream)\n">>];
 format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}, Indent, _Ctx) ->
     Pad = indent_pad(Indent),
     [Pad, <<"object(Closure)#0 (0) {\n">>, Pad, <<"}\n">>];
@@ -580,6 +594,20 @@ ini_set_ctx(<<"error_log">>, Val, Ctx) ->
         end,
     erlang:put(pinchpi_error_log, to_str_val(Val)),
     {ok, Prev, Ctx};
+ini_set_ctx(<<"open_basedir">>, Val, Ctx) ->
+    Prev =
+        case erlang:get(pinchpi_open_basedir) of
+            B when is_binary(B) -> B;
+            _ -> <<>>
+        end,
+    ValBin = to_str_val(Val),
+    case Prev =:= <<>> orelse pinchpi_lib_stream:is_within_open_basedir(ValBin, Prev) of
+        true ->
+            erlang:put(pinchpi_open_basedir, ValBin),
+            {ok, Prev, Ctx};
+        false ->
+            {ok, false, Ctx}
+    end;
 ini_set_ctx(Key, Val, Ctx) when
     Key =:= <<"default_charset">> orelse
         Key =:= <<"input_encoding">> orelse
