@@ -131,12 +131,17 @@ find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames} = Ctx, Name) when is_b
 set_var(#ctx{heap = Heap, frames = Frames} = Ctx, {global, Name}, Value) when is_binary(Name) ->
     Root = lists:last(Frames),
     NewRoot =
-        case maps:find(Name, Root) of
-            {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
-                ok = pinchpi_mem:write(Heap, Ref, Value),
-                Root;
+        case Value of
+            {pinchpi_bind_ref, Ref} ->
+                Root#{Name => Ref};
             _ ->
-                Root#{Name => Value}
+                case maps:find(Name, Root) of
+                    {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+                        ok = pinchpi_mem:write(Heap, Ref, Value),
+                        Root;
+                    _ ->
+                        Root#{Name => Value}
+                end
         end,
     NewFrames =
         case Frames of

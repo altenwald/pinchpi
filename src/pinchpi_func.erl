@@ -6,6 +6,8 @@
     call/3,
     invoke_callable/3,
     eval_args/2,
+    eval_args_for_params/4,
+    first_throw/1,
     invoke_body/5
 ]).
 
@@ -86,7 +88,8 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
         Name =:= <<"ksort">> orelse Name =:= <<"krsort">> orelse
         Name =:= <<"asort">> orelse Name =:= <<"arsort">>
 ->
-    {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
+    Ctx0 = warn_if_non_var_arg(FirstArg, Ctx),
+    {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx0),
     case first_throw(EvalArgs) of
         {ok, Sig} ->
             {Sig, Ctx1};
@@ -97,18 +100,20 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
     end;
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
-        {ok, #{
-            '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
-            params := Params,
-            body := Body,
-            line := DefLine
-        }} ->
-            {EvalArgs, Ctx1} = eval_args_for_params(Params, ArgNodes, Ctx),
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                params := Params,
+                body := Body,
+                line := DefLine
+            } = FuncDef} ->
+            ByRef = maps:get(by_ref, FuncDef, false),
+            {EvalArgs, Ctx1} = eval_args_for_params(Name, Params, ArgNodes, Ctx),
             case first_throw(EvalArgs) of
                 {ok, Sig} ->
                     {Sig, Ctx1};
                 error ->
-                    call_user_func_def(Name, DefLine, Params, Body, EvalArgs, Ctx1)
+                    call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx1)
             end;
         _ ->
             {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx),
@@ -118,6 +123,8 @@ call(CalleeNode, ArgNodes, Ctx) ->
     case pinchpi_eval:eval_expr(CalleeNode, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {Callee, Ctx1} when is_binary(Callee) ->
+            call(Callee, ArgNodes, Ctx1);
         {Callee, Ctx1} ->
             {EvalArgs, Ctx2} = eval_args(ArgNodes, Ctx1),
             invoke_callable(Callee, EvalArgs, Ctx2)
@@ -202,13 +209,15 @@ do_invoke_callable(Name, EvalArgs, Ctx) when is_binary(Name) ->
             pinchpi_object:call_static(Cls, Method, ArgNodes, Ctx);
         [_] ->
             case pinchpi_context:get_func(Ctx, Name) of
-                {ok, #{
-                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
-                    params := Params,
-                    body := Body,
-                    line := DefLine
-                }} ->
-                    call_user_func_def(Name, DefLine, Params, Body, EvalArgs, Ctx);
+                {ok,
+                    #{
+                        '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                        params := Params,
+                        body := Body,
+                        line := DefLine
+                    } = FuncDef} ->
+                    ByRef = maps:get(by_ref, FuncDef, false),
+                    call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx);
                 error ->
                     call_builtin(Name, EvalArgs, Ctx)
             end
@@ -266,27 +275,30 @@ eval_args(first_class_callable, Ctx) ->
 eval_args(ArgNodes, Ctx) ->
     eval_arg_list(ArgNodes, [], Ctx).
 
-eval_args_for_params(Params, ArgNodes, Ctx) ->
-    eval_args_by_params(Params, ArgNodes, [], Ctx).
+eval_args_for_params(FuncName, Params, ArgNodes, Ctx) ->
+    eval_args_by_params(FuncName, 1, Params, ArgNodes, [], Ctx).
 
-eval_args_by_params(_, [], Acc, Ctx) ->
+eval_args_by_params(_FuncName, _Idx, _, [], Acc, Ctx) ->
     {lists:reverse(Acc), Ctx};
 eval_args_by_params(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.Param', by_ref := true} | PRest],
-    [
-        #{
-            '__struct__' := 'Elixir.PinchPi.AST.Arg',
-            name := AName,
-            value := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VName}
-        }
-        | ARest
-    ],
+    FuncName,
+    Idx,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.Param', by_ref := true, name := PName} | PRest],
+    [#{'__struct__' := 'Elixir.PinchPi.AST.Arg', name := AName, value := ArgExpr} | ARest],
     Acc,
     Ctx
 ) ->
-    {Ref, Ctx1} = pinchpi_context:ensure_var_ref(Ctx, VName),
-    eval_args_by_params(PRest, ARest, [{AName, {pinchpi_by_ref, Ref}} | Acc], Ctx1);
-eval_args_by_params(Params, [Arg | ARest], Acc, Ctx) ->
+    case pinchpi_eval:eval_pass_by_ref_arg(ArgExpr, FuncName, Idx, PName, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {[{undefined, Sig}], Ctx1};
+        {ok, Ref, Ctx1} ->
+            eval_args_by_params(
+                FuncName, Idx + 1, PRest, ARest, [{AName, {pinchpi_by_ref, Ref}} | Acc], Ctx1
+            );
+        {val, Val, Ctx1} ->
+            eval_args_by_params(FuncName, Idx + 1, PRest, ARest, [{AName, Val} | Acc], Ctx1)
+    end;
+eval_args_by_params(FuncName, Idx, Params, [Arg | ARest], Acc, Ctx) ->
     PRest =
         case Params of
             [_ | T] -> T;
@@ -296,8 +308,24 @@ eval_args_by_params(Params, [Arg | ARest], Acc, Ctx) ->
         {[{undefined, {throw, _}} = Sig], Ctx1} ->
             {[Sig], Ctx1};
         {Acc1, Ctx1} ->
-            eval_args_by_params(PRest, ARest, Acc1, Ctx1)
+            eval_args_by_params(FuncName, Idx + 1, PRest, ARest, Acc1, Ctx1)
     end.
+
+warn_if_non_var_arg(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Arg', value := #{'__struct__' := S}}, Ctx
+) when
+    S =:= 'Elixir.PinchPi.AST.Variable' orelse
+        S =:= 'Elixir.PinchPi.AST.ArrayAccess' orelse
+        S =:= 'Elixir.PinchPi.AST.PropAccess'
+->
+    Ctx;
+warn_if_non_var_arg(_, Ctx) ->
+    pinchpi_eval:emit_php_error(
+        8,
+        <<"Only variables should be passed by reference">>,
+        pinchpi_eval:current_line(),
+        Ctx
+    ).
 
 -spec eval_arg_list(
     [pinchpi_struct:struct_map()],
@@ -499,9 +527,14 @@ throw_func_error(Cls, Msg, Ctx) ->
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
     {{throw, ErrObj}, Ctx1}.
 
-call_user_func_def(Name, DefLine, Params, Body, EvalArgs, Ctx) ->
+call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx) ->
     with_call_stack(Name, DefLine, fun() ->
-        invoke_body(Params, #{}, Body, EvalArgs, Ctx)
+        PrevInRef = erlang:put(pinchpi_in_ref_func, ByRef),
+        try
+            invoke_body(Params, #{}, Body, EvalArgs, Ctx)
+        after
+            erlang:put(pinchpi_in_ref_func, PrevInRef)
+        end
     end).
 
 call_builtin(Name, EvalArgs, Ctx) ->

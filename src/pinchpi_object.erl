@@ -392,25 +392,33 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
                 params := Params,
                 body := Body,
                 visibility := Vis
-            },
+            } = MethodDef,
             OwnerClass} ->
+            ByRef = maps:get(by_ref, MethodDef, false),
             PrevClass = pinchpi_context:get_current_class(Ctx),
             case check_visibility(Vis, OwnerClass, PrevClass, Ctx) of
                 ok ->
-                    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-                    PrevCalled = erlang:put(pinchpi_called_class, ClassName),
-                    PrevMethod = erlang:put(
-                        pinchpi_current_method, <<OwnerClass/binary, "::", MethodName/binary>>
+                    CallName = <<ClassName/binary, "::", MethodName/binary>>,
+                    {EvalArgs, Ctx1} = pinchpi_func:eval_args_for_params(
+                        CallName, Params, ArgNodes, Ctx
                     ),
-                    Ctx2 = pinchpi_context:set_current_class(Ctx1, OwnerClass),
-                    {Res, Ctx3} =
-                        try
-                            pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx2)
-                        after
-                            erlang:put(pinchpi_called_class, PrevCalled),
-                            erlang:put(pinchpi_current_method, PrevMethod)
-                        end,
-                    {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
+                    case pinchpi_func:first_throw(EvalArgs) of
+                        {ok, Sig} ->
+                            {Sig, Ctx1};
+                        error ->
+                            run_checked_method(
+                                ClassName,
+                                OwnerClass,
+                                MethodName,
+                                Params,
+                                Env,
+                                Body,
+                                ByRef,
+                                EvalArgs,
+                                PrevClass,
+                                Ctx1
+                            )
+                    end;
                 {error, VisStr} ->
                     Msg =
                         <<"Call to ", VisStr/binary, " method ", OwnerClass/binary, "::",
@@ -425,6 +433,25 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
                     throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
             end
     end.
+
+run_checked_method(
+    ClassName, OwnerClass, MethodName, Params, Env, Body, ByRef, EvalArgs, PrevClass, Ctx
+) ->
+    PrevCalled = erlang:put(pinchpi_called_class, ClassName),
+    PrevMethod = erlang:put(
+        pinchpi_current_method, <<OwnerClass/binary, "::", MethodName/binary>>
+    ),
+    PrevInRef = erlang:put(pinchpi_in_ref_func, ByRef),
+    Ctx1 = pinchpi_context:set_current_class(Ctx, OwnerClass),
+    {Res, Ctx2} =
+        try
+            pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx1)
+        after
+            erlang:put(pinchpi_called_class, PrevCalled),
+            erlang:put(pinchpi_current_method, PrevMethod),
+            erlang:put(pinchpi_in_ref_func, PrevInRef)
+        end,
+    {Res, pinchpi_context:set_current_class(Ctx2, PrevClass)}.
 
 -spec throw_obj_error(binary(), pinchpi_context:ctx()) ->
     {{throw, term()}, pinchpi_context:ctx()}.
@@ -1171,18 +1198,25 @@ run_destructors(Ctx) ->
 run_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
     case find_method(ClassName, <<"__construct">>, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
-            {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-            Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
-            PrevMethod = erlang:get(pinchpi_current_method),
-            erlang:put(pinchpi_current_method, <<ClassName/binary, "::__construct">>),
-            try
-                {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
-                {Obj, Ctx3}
-            after
-                case PrevMethod of
-                    undefined -> erlang:erase(pinchpi_current_method);
-                    _ -> erlang:put(pinchpi_current_method, PrevMethod)
-                end
+            {EvalArgs, Ctx1} = pinchpi_func:eval_args_for_params(
+                <<ClassName/binary, "::__construct">>, Params, ArgNodes, Ctx
+            ),
+            case pinchpi_func:first_throw(EvalArgs) of
+                {ok, Sig} ->
+                    {Sig, Ctx1};
+                error ->
+                    Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
+                    PrevMethod = erlang:get(pinchpi_current_method),
+                    erlang:put(pinchpi_current_method, <<ClassName/binary, "::__construct">>),
+                    try
+                        {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
+                        {Obj, Ctx3}
+                    after
+                        case PrevMethod of
+                            undefined -> erlang:erase(pinchpi_current_method);
+                            _ -> erlang:put(pinchpi_current_method, PrevMethod)
+                        end
+                    end
             end;
         error ->
             {Obj, Ctx}

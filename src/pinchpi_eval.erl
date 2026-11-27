@@ -9,7 +9,8 @@
     to_php_string/1,
     emit_php_error/4,
     emit_php_error_or_throw/4,
-    current_line/0
+    current_line/0,
+    eval_pass_by_ref_arg/5
 ]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
@@ -115,10 +116,15 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Block', stmts := Stmts}, Ctx) ->
     eval_stmts(Stmts, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := undefined}, Ctx) ->
     {{return, undefined}, Ctx};
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr}, Ctx) ->
-    case eval_node(Expr, Ctx) of
-        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {Val, Ctx1} -> {{return, Val}, Ctx1}
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr} = Node, Ctx) ->
+    case erlang:get(pinchpi_in_ref_func) of
+        true ->
+            eval_return_by_ref(Expr, maps:get(line, Node, current_line()), Ctx);
+        _ ->
+            case eval_node(Expr, Ctx) of
+                {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+                {Val, Ctx1} -> {{return, Val}, Ctx1}
+            end
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
@@ -181,9 +187,20 @@ eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target, expr := Expr, line := Line},
     Ctx
 ) ->
-    {Val, Ctx1} = eval_node(Expr, Ctx),
-    Ctx2 = maybe_warn_assign_ref(Expr, Line, Ctx1),
-    assign_target(Target, Val, Ctx2);
+    case eval_assign_ref_expr(Expr, Line, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ok, Ref, Ctx1} ->
+            case Target of
+                #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := TargetName} ->
+                    Ctx2 = pinchpi_context:set_var(Ctx1, TargetName, {pinchpi_bind_ref, Ref}),
+                    {deref_val(Ref, Ctx2), Ctx2};
+                _ ->
+                    assign_target(Target, deref_val(Ref, Ctx1), Ctx1)
+            end;
+        {val, Val, Ctx1} ->
+            assign_target(Target, Val, Ctx1)
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ForStmt',
@@ -277,8 +294,8 @@ eval_node(
     Ctx
 ) ->
     {make_fcc(fun(Args) -> pinchpi_struct:ast(call, #{name => Name, args => Args}) end, #{}), Ctx};
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args}, Ctx) ->
-    pinchpi_func:call(Name, Args, Ctx);
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Call'} = Node, Ctx) ->
+    unwrap_ref_return(eval_call_raw(Node, Ctx));
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
@@ -395,22 +412,10 @@ eval_node(
     ),
     {Closure, Ctx1};
 eval_node(
-    #{
-        '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
-        target := Target,
-        method := Method,
-        args := Args,
-        nullsafe := NS
-    },
+    #{'__struct__' := 'Elixir.PinchPi.AST.MethodCall'} = Node,
     Ctx
 ) ->
-    case eval_node(Target, Ctx) of
-        {{throw, _} = Sig, Ctx1} ->
-            {Sig, Ctx1};
-        {Obj, Ctx1} ->
-            {MethodName, Ctx2} = resolve_member_name(Method, Ctx1),
-            pinchpi_object:call_method(Obj, MethodName, Args, NS, Ctx2)
-    end;
+    unwrap_ref_return(eval_call_raw(Node, Ctx));
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
 ) when is_map(Member) ->
@@ -452,15 +457,10 @@ eval_node(
     ),
     {Closure, Ctx};
 eval_node(
-    #{
-        '__struct__' := 'Elixir.PinchPi.AST.StaticCall',
-        class := Class,
-        method := Method,
-        args := Args
-    },
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticCall'} = Node,
     Ctx
 ) ->
-    pinchpi_object:call_static(Class, Method, Args, Ctx);
+    unwrap_ref_return(eval_call_raw(Node, Ctx));
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.GlobalStmt',
@@ -1673,8 +1673,13 @@ eval_or_empty_array(
     {Arr, Ctx1} = eval_or_empty_array(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
     case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Array') of
-        true -> {pinchpi_array:get(Arr, Key), Ctx2};
-        false -> {pinchpi_array:new(), Ctx2}
+        true ->
+            case deref_val(pinchpi_array:get(Arr, Key), Ctx2) of
+                undefined -> {pinchpi_array:new(), Ctx2};
+                Val -> {Val, Ctx2}
+            end;
+        false ->
+            {pinchpi_array:new(), Ctx2}
     end;
 eval_or_empty_array(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess'} = Node, Ctx
@@ -2707,25 +2712,214 @@ hoist_functions(AST, Ctx) ->
         AST
     ).
 
--spec maybe_warn_assign_ref(pinchpi_struct:struct_map(), pos_integer(), pinchpi_context:ctx()) ->
-    pinchpi_context:ctx().
-maybe_warn_assign_ref(
-    #{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name}, Line, Ctx
-) when is_binary(Name) ->
-    case pinchpi_context:get_func(Ctx, Name) of
-        {ok, #{by_ref := true}} ->
-            Ctx;
-        _ ->
-            emit_php_error(8, <<"Only variables should be assigned by reference">>, Line, Ctx)
+eval_call_raw(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Call', name := Name, args := Args} = Node, Ctx
+) ->
+    set_node_line(Node),
+    pinchpi_func:call(Name, Args, Ctx);
+eval_call_raw(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
+        target := Target,
+        method := Method,
+        args := Args,
+        nullsafe := NS
+    } = Node,
+    Ctx
+) ->
+    set_node_line(Node),
+    case eval_node(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Obj, Ctx1} ->
+            {MethodName, Ctx2} = resolve_member_name(Method, Ctx1),
+            pinchpi_object:call_method(Obj, MethodName, Args, NS, Ctx2)
     end;
-maybe_warn_assign_ref(#{'__struct__' := Struct}, Line, Ctx) when
+eval_call_raw(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.StaticCall',
+        class := Class,
+        method := Method,
+        args := Args
+    } = Node,
+    Ctx
+) ->
+    set_node_line(Node),
+    pinchpi_object:call_static(Class, Method, Args, Ctx).
+
+set_node_line(Node) ->
+    case maps:get(line, Node, undefined) of
+        L when is_integer(L), L > 0 -> erlang:put(pinchpi_current_line, L);
+        _ -> ok
+    end.
+
+unwrap_ref_return({{pinchpi_ref_return, Ref}, Ctx}) ->
+    {deref_val(Ref, Ctx), Ctx};
+unwrap_ref_return({{pinchpi_ref_fallback, Val}, Ctx}) ->
+    {Val, Ctx};
+unwrap_ref_return({Res, Ctx}) ->
+    {Res, Ctx}.
+
+eval_return_by_ref(Expr, Line, Ctx) ->
+    case eval_ref_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ref, Ref, Ctx1} ->
+            {{return, {pinchpi_ref_return, Ref}}, Ctx1};
+        {ref_fallback, Val, Ctx1} ->
+            {{return, {pinchpi_ref_fallback, Val}}, Ctx1};
+        {_, Val, Ctx1} ->
+            Ctx2 = emit_php_error(
+                8, <<"Only variable references should be returned by reference">>, Line, Ctx1
+            ),
+            {{return, {pinchpi_ref_fallback, Val}}, Ctx2}
+    end.
+
+eval_assign_ref_expr(Expr, Line, Ctx) ->
+    case eval_ref_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ref, Ref, Ctx1} ->
+            {ok, Ref, Ctx1};
+        {ref_fallback, Val, Ctx1} ->
+            {val, Val, Ctx1};
+        {val_call, Val, Ctx1} ->
+            Ctx2 = emit_php_error(
+                8, <<"Only variables should be assigned by reference">>, Line, Ctx1
+            ),
+            {val, Val, Ctx2};
+        {val_other, Val, Ctx1} ->
+            {val, Val, Ctx1}
+    end.
+
+eval_pass_by_ref_arg(Expr, FuncName, Idx, ParamName, Ctx) ->
+    set_node_line(Expr),
+    case eval_ref_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ref, Ref, Ctx1} ->
+            {ok, Ref, Ctx1};
+        {ref_fallback, Val, Ctx1} ->
+            {val, Val, Ctx1};
+        {val_call, Val, Ctx1} ->
+            Ctx2 = emit_php_error(
+                8, <<"Only variables should be passed by reference">>, current_line(), Ctx1
+            ),
+            {val, Val, Ctx2};
+        {val_other, _Val, Ctx1} ->
+            IdxBin = integer_to_binary(Idx),
+            Msg =
+                <<FuncName/binary, "(): Argument #", IdxBin/binary, " ($", ParamName/binary,
+                    ") could not be passed by reference">>,
+            throw_php_error(<<"Error">>, Msg, Ctx1)
+    end.
+
+eval_ref_expr(#{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target} = Node, Ctx) ->
+    case eval_node(Node, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Val, Ctx1} ->
+            case Target of
+                #{'__struct__' := 'Elixir.PinchPi.AST.Variable'} ->
+                    eval_ref_expr(Target, Ctx1);
+                _ ->
+                    {val_other, Val, Ctx1}
+            end
+    end;
+eval_ref_expr(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
+    {Ref, Ctx1} = pinchpi_context:ensure_var_ref(Ctx, Name),
+    {ref, Ref, Ctx1};
+eval_ref_expr(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+        target := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"GLOBALS">>},
+        index := IdxExpr
+    },
+    Ctx
+) when IdxExpr =/= undefined ->
+    {Key, Ctx1} = eval_node(IdxExpr, Ctx),
+    KeyBin = to_php_string(Key),
+    case pinchpi_context:find_var(Ctx1, {global, KeyBin}) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+            {ref, Ref, Ctx1};
+        Found ->
+            InitVal = found_val_or_undef(Found),
+            Ref = pinchpi_context:alloc_heap(Ctx1, InitVal),
+            {ref, Ref, pinchpi_context:set_var(Ctx1, {global, KeyBin}, {pinchpi_bind_ref, Ref})}
+    end;
+eval_ref_expr(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr}, Ctx
+) when IdxExpr =/= undefined ->
+    {Arr0, Ctx1} = eval_or_empty_array(Target, Ctx),
+    {Key, Ctx2} = eval_node(IdxExpr, Ctx1),
+    ensure_arr_ref(Target, Arr0, Key, Ctx2);
+eval_ref_expr(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}, Ctx
+) ->
+    {Obj, Ctx1} = eval_node(Target, Ctx),
+    {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
+    ensure_obj_prop_ref(Obj, PropName, Ctx2);
+eval_ref_expr(#{'__struct__' := Struct} = Node, Ctx) when
     Struct =:= 'Elixir.PinchPi.AST.Call' orelse
         Struct =:= 'Elixir.PinchPi.AST.MethodCall' orelse
         Struct =:= 'Elixir.PinchPi.AST.StaticCall'
 ->
-    emit_php_error(8, <<"Only variables should be assigned by reference">>, Line, Ctx);
-maybe_warn_assign_ref(_, _, Ctx) ->
-    Ctx.
+    case eval_call_raw(Node, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{pinchpi_ref_return, Ref}, Ctx1} -> {ref, Ref, Ctx1};
+        {{pinchpi_ref_fallback, Val}, Ctx1} -> {ref_fallback, Val, Ctx1};
+        {Val, Ctx1} -> {val_call, Val, Ctx1}
+    end;
+eval_ref_expr(Expr, Ctx) ->
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} -> {val_other, Val, Ctx1}
+    end.
+
+ensure_arr_ref(Target, Arr0, Key, Ctx) ->
+    case pinchpi_struct:is_struct(Arr0, 'Elixir.PinchPi.Runtime.Array') of
+        true ->
+            case pinchpi_array:find(Arr0, Key) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+                    {ref, Ref, Ctx};
+                Found ->
+                    Ref = pinchpi_context:alloc_heap(Ctx, found_val_or_undef(Found)),
+                    {_, Ctx1} = assign_target(Target, pinchpi_array:put(Arr0, Key, Ref), Ctx),
+                    {ref, Ref, Ctx1}
+            end;
+        false ->
+            {val_other, undefined, Ctx}
+    end.
+
+ensure_obj_prop_ref(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Props}, PropName, Ctx
+) ->
+    case pinchpi_struct:is_struct(Props, 'Elixir.PinchPi.Runtime.MemRef') of
+        true -> ensure_prop_map_ref(Props, PropName, Ctx);
+        false -> {val_other, undefined, Ctx}
+    end;
+ensure_obj_prop_ref(_, _PropName, Ctx) ->
+    {val_other, undefined, Ctx}.
+
+ensure_prop_map_ref(Props, PropName, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Props) of
+        {ok, Map} when is_map(Map) ->
+            CurCls = pinchpi_context:get_current_class(Ctx),
+            ActualKey = resolve_obj_write_key(Map, PropName, CurCls),
+            case maps:find(ActualKey, Map) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+                    {ref, Ref, Ctx};
+                Found ->
+                    Ref = pinchpi_context:alloc_heap(Ctx, found_val_or_undef(Found)),
+                    ok = pinchpi_context:write_heap(Ctx, Props, Map#{ActualKey => Ref}),
+                    {ref, Ref, Ctx}
+            end;
+        _ ->
+            {val_other, undefined, Ctx}
+    end.
+
+found_val_or_undef({ok, V}) -> V;
+found_val_or_undef(error) -> undefined.
 
 -spec assign_non_object_index(
     pinchpi_struct:struct_map(),
