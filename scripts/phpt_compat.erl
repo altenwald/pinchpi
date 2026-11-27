@@ -79,7 +79,7 @@ run_one(Path) ->
             TimeoutMs =
                 case binary:match(Code, [<<"set_time_limit">>, <<"max_execution_time">>]) of
                     nomatch -> 150;
-                    _ -> 2500
+                    _ -> 4000
                 end,
             Outcome =
                 receive

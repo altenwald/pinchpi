@@ -904,6 +904,10 @@ format_php_float_full(F) when F =< -1.7976931348623157e308 ->
 format_php_float_full(F) ->
     ieee754_format(F, get_serialize_precision(), serialize).
 
+ieee754_format(F, _Prec, _Mode) when F >= 1.7976931348623157e308 ->
+    <<"INF">>;
+ieee754_format(F, _Prec, _Mode) when F =< -1.7976931348623157e308 ->
+    <<"-INF">>;
 ieee754_format(F, -1, Mode) ->
     Short = float_to_binary(F, [short]),
     case Mode of
