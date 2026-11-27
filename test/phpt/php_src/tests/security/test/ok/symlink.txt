@@ -1,0 +1,1 @@
+/Users/manuel/Projects/Altenwald/pinchpi/test/phpt/php_src/tests/security/test/bad/bad.txt

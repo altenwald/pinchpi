@@ -14,7 +14,8 @@
     method_exists/3,
     find_method/3,
     try_autoload/2,
-    run_destructors/1
+    run_destructors/1,
+    validate_class_inheritance/3
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -26,6 +27,11 @@ new_instance(RawClassName, ArgNodes, Ctx0) ->
     ClassName = resolve_class_ref(RawClassName, Ctx0),
     {_, Ctx} = try_autoload(ClassName, Ctx0),
     case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{
+            '__struct__' := 'Elixir.PinchPi.AST.InterfaceDef',
+            name := CanonName
+        }} ->
+            throw_obj_error(<<"Cannot instantiate interface ", CanonName/binary>>, Ctx);
         {ok, #{
             '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
             name := CanonName,
@@ -44,7 +50,7 @@ new_instance(RawClassName, ArgNodes, Ctx0) ->
                     instantiate_class_def(CanonName, ClassDef, ArgNodes, Ctx)
             end;
         error ->
-            erlang:error({undefined_class, ClassName})
+            throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
     end.
 
 instantiate_class_def(CanonName, ClassDef, ArgNodes, Ctx) ->
@@ -190,7 +196,8 @@ call_method(
     _Nullsafe,
     Ctx
 ) ->
-    invoke_in_class(ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
+    TargetCls = resolve_private_dispatch_class(ClassName, MethodName, Ctx),
+    invoke_in_class(TargetCls, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
 call_method(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure', params := P, env := Env, body := Body} =
         Closure,
@@ -438,6 +445,24 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
         {ok,
             #{
                 '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                body := undefined,
+                visibility := Vis
+            },
+            OwnerClass} ->
+            PrevClass = pinchpi_context:get_current_class(Ctx),
+            case check_visibility(Vis, OwnerClass, PrevClass, Ctx) of
+                ok ->
+                    throw_obj_error(
+                        <<"Cannot call abstract method ", OwnerClass/binary, "::",
+                            MethodName/binary, "()">>,
+                        Ctx
+                    );
+                {error, VisStr} ->
+                    throw_method_vis_err(VisStr, OwnerClass, MethodName, PrevClass, Ctx)
+            end;
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
                 params := Params,
                 body := Body,
                 visibility := Vis
@@ -469,10 +494,7 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
                             )
                     end;
                 {error, VisStr} ->
-                    Msg =
-                        <<"Call to ", VisStr/binary, " method ", OwnerClass/binary, "::",
-                            MethodName/binary, "()">>,
-                    throw_obj_error(Msg, Ctx)
+                    throw_method_vis_err(VisStr, OwnerClass, MethodName, PrevClass, Ctx)
             end;
         error ->
             case pinchpi_context:get_class(Ctx, ClassName) of
@@ -494,7 +516,12 @@ run_checked_method(
     Ctx1 = pinchpi_context:set_current_class(Ctx, OwnerClass),
     {Res, Ctx2} =
         try
-            FullMethod = <<OwnerClass/binary, "::", MethodName/binary>>,
+            Sep =
+                case maps:is_key(<<"this">>, Env) of
+                    true -> <<"->">>;
+                    false -> <<"::">>
+                end,
+            FullMethod = <<OwnerClass/binary, Sep/binary, MethodName/binary>>,
             PlainArgs = [V || {_, V} <- EvalArgs],
             pinchpi_func:with_call_stack(
                 FullMethod, pinchpi_eval:current_line(), PlainArgs, fun() ->
@@ -511,11 +538,17 @@ run_checked_method(
 -spec throw_obj_error(binary(), pinchpi_context:ctx()) ->
     {{throw, term()}, pinchpi_context:ctx()}.
 throw_obj_error(Msg, Ctx) ->
-    Arg = pinchpi_struct:ast(arg, #{
-        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
-    }),
-    {ErrObj, Ctx1} = new_instance(<<"Error">>, [Arg], Ctx),
-    {{throw, ErrObj}, Ctx1}.
+    pinchpi_eval:throw_php_error(<<"Error">>, Msg, Ctx).
+
+scope_suffix(undefined) -> <<" from global scope">>;
+scope_suffix(Cls) when is_binary(Cls) -> <<" from scope ", Cls/binary>>.
+
+throw_method_vis_err(VisStr, OwnerClass, MethodName, PrevClass, Ctx) ->
+    ScopeSuffix = scope_suffix(PrevClass),
+    Msg =
+        <<"Call to ", VisStr/binary, " method ", OwnerClass/binary, "::", MethodName/binary, "()",
+            ScopeSuffix/binary>>,
+    throw_obj_error(Msg, Ctx).
 
 -spec check_visibility(
     public | protected | private, binary(), binary() | undefined, pinchpi_context:ctx()
@@ -591,13 +624,22 @@ invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx) when
                     ),
                     {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
                 error ->
-                    erlang:error({undefined_method, ClassName, MethodName})
+                    throw_obj_error(
+                        <<"Call to undefined method ", ClassName/binary, "::", MethodName/binary,
+                            "()">>,
+                        Ctx
+                    )
             end;
         _ ->
-            erlang:error({undefined_method, ClassName, MethodName})
+            throw_obj_error(
+                <<"Call to undefined method ", ClassName/binary, "::", MethodName/binary, "()">>,
+                Ctx
+            )
     end;
-invoke_magic_call(ClassName, MethodName, _Env, _ArgNodes, _Ctx) ->
-    erlang:error({undefined_method, ClassName, MethodName}).
+invoke_magic_call(ClassName, MethodName, _Env, _ArgNodes, Ctx) ->
+    throw_obj_error(
+        <<"Call to undefined method ", ClassName/binary, "::", MethodName/binary, "()">>, Ctx
+    ).
 
 -spec to_string(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -1168,15 +1210,19 @@ static_access(ClassExpr, Member, Ctx) when is_map(ClassExpr) ->
 static_access(RawClassName, <<"$", PropName/binary>>, Ctx0) when is_binary(RawClassName) ->
     ClassName = resolve_class_ref(RawClassName, Ctx0),
     {_, Ctx} = try_autoload(ClassName, Ctx0),
-    case pinchpi_context:get_class(Ctx, ClassName) of
-        {ok, #{members := Members}} ->
-            case erlang:get({pinchpi_static_prop, string:lowercase(ClassName), PropName}) of
-                {ok, StoredVal} ->
-                    {StoredVal, Ctx};
-                undefined ->
-                    read_static_default(Members, PropName, Ctx)
+    case find_static_prop_owner(ClassName, PropName, Ctx) of
+        {ok, OwnerCls, DefaultExpr} ->
+            case erlang:get({pinchpi_static_prop, string:lowercase(OwnerCls), PropName}) of
+                {ok, StoredVal} -> {StoredVal, Ctx};
+                undefined -> eval_opt_expr(DefaultExpr, Ctx)
             end;
-        error ->
+        not_found ->
+            throw_obj_error(
+                <<"Access to undeclared static property ", ClassName/binary, "::$",
+                    PropName/binary>>,
+                Ctx
+            );
+        no_class ->
             throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
     end;
 static_access(RawEnumName, CaseName, Ctx0) ->
@@ -1205,60 +1251,120 @@ static_access(RawEnumName, CaseName, Ctx0) ->
                             {ErrSig, Ctx}
                     end;
                 [] ->
-                    Parents =
-                        case maps:get(extends, Def, undefined) of
-                            P when is_binary(P) -> [P];
-                            L when is_list(L) -> L;
-                            _ -> []
-                        end ++ maps:get(implements, Def, []),
-                    find_const_in_parents(Parents, CaseName, EnumName, Ctx)
+                    Parents = def_parents(Def),
+                    try
+                        find_const_in_parents(Parents, CaseName, EnumName, Ctx)
+                    catch
+                        error:{undefined_class_constant, OrigCls, CName} ->
+                            throw_obj_error(
+                                <<"Undefined constant ", OrigCls/binary, "::", CName/binary>>, Ctx
+                            )
+                    end
             end;
         _ ->
             throw_obj_error(<<"Class \"", EnumName/binary, "\" not found">>, Ctx)
     end.
 
--spec read_static_default([pinchpi_struct:struct_map()], binary(), pinchpi_context:ctx()) ->
-    {term(), pinchpi_context:ctx()}.
-read_static_default(Members, PropName, Ctx) ->
-    case
-        [
-            D
-         || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N, default := D} <-
-                Members,
-            N =:= PropName
-        ]
-    of
-        [undefined | _] -> {undefined, Ctx};
-        [DefaultExpr | _] -> pinchpi_eval:eval_expr(DefaultExpr, Ctx);
-        [] -> {undefined, Ctx}
-    end.
-
--spec set_static(
-    binary() | pinchpi_struct:struct_map(), binary(), term(), pinchpi_context:ctx()
-) -> {term(), pinchpi_context:ctx()}.
 set_static(ClassExpr, Member, Val, Ctx) when is_map(ClassExpr) ->
     {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
     set_static(extract_class_name(Target), Member, Val, Ctx1);
 set_static(RawClassName, <<"$", PropName/binary>>, Val, Ctx) when is_binary(RawClassName) ->
     ClassName = resolve_class_ref(RawClassName, Ctx),
-    case pinchpi_context:get_class(Ctx, ClassName) of
-        {ok, _} ->
-            erlang:put({pinchpi_static_prop, string:lowercase(ClassName), PropName}, {ok, Val}),
+    case find_static_prop_owner(ClassName, PropName, Ctx) of
+        {ok, OwnerCls, _DefaultExpr} ->
+            erlang:put({pinchpi_static_prop, string:lowercase(OwnerCls), PropName}, {ok, Val}),
             {Val, Ctx};
-        error ->
+        not_found ->
+            throw_obj_error(
+                <<"Access to undeclared static property ", ClassName/binary, "::$",
+                    PropName/binary>>,
+                Ctx
+            );
+        no_class ->
             throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
     end;
 set_static(_RawClassName, _Member, Val, Ctx) ->
     {Val, Ctx}.
 
+find_static_prop_owner(ClassName, PropName, Ctx) ->
+    case pinchpi_context:get_class(Ctx, ClassName) of
+        {ok, #{name := Canon, members := Members} = Def} ->
+            StaticDefs = [
+                maps:get(default, M, undefined)
+             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N, static := true} = M <-
+                    Members,
+                N =:= PropName
+            ],
+            case StaticDefs of
+                [Default | _] -> {ok, Canon, Default};
+                [] -> find_static_prop_parent(maps:get(extends, Def, undefined), PropName, Ctx)
+            end;
+        error ->
+            no_class
+    end.
+
+find_static_prop_parent(P, PropName, Ctx) when is_binary(P) ->
+    case find_static_prop_owner(P, PropName, Ctx) of
+        {ok, _, _} = Hit -> Hit;
+        _ -> not_found
+    end;
+find_static_prop_parent(_, _PropName, _Ctx) ->
+    not_found.
+
+def_parents(Def) ->
+    Ext =
+        case maps:get(extends, Def, undefined) of
+            P when is_binary(P) -> [P];
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    Ext ++ maps:get(implements, Def, []).
+
 find_const_in_parents([], CaseName, OrigCls, _Ctx) ->
     erlang:error({undefined_class_constant, OrigCls, CaseName});
 find_const_in_parents([P | Rest], CaseName, OrigCls, Ctx) ->
-    try
-        static_access(P, CaseName, Ctx)
-    catch
-        error:{undefined_class_constant, _, _} ->
+    case find_non_priv_const(P, CaseName, Ctx) of
+        {ok, ConstDef, OwnerCls} ->
+            case check_const_vis(ConstDef, OwnerCls, CaseName, Ctx) of
+                ok ->
+                    PrevCls = pinchpi_context:get_current_class(Ctx),
+                    Ctx1 = pinchpi_context:set_current_class(Ctx, OwnerCls),
+                    {Val, Ctx2} = pinchpi_eval:eval_expr(maps:get(value, ConstDef), Ctx1),
+                    {Val, pinchpi_context:set_current_class(Ctx2, PrevCls)};
+                {throw, _} = ErrSig ->
+                    {ErrSig, Ctx}
+            end;
+        error ->
             find_const_in_parents(Rest, CaseName, OrigCls, Ctx)
+    end.
+
+find_non_priv_const(Cls, CaseName, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{name := Canon, members := Members} = Def} ->
+            case
+                [
+                    C
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N} = C <- Members,
+                    N =:= CaseName
+                ]
+            of
+                [#{visibility := private} | _] ->
+                    error;
+                [C | _] ->
+                    {ok, C, Canon};
+                [] ->
+                    find_non_priv_const_list(def_parents(Def), CaseName, Ctx)
+            end;
+        error ->
+            error
+    end.
+
+find_non_priv_const_list([], _CaseName, _Ctx) ->
+    error;
+find_non_priv_const_list([P | Rest], CaseName, Ctx) ->
+    case find_non_priv_const(P, CaseName, Ctx) of
+        {ok, _, _} = Hit -> Hit;
+        error -> find_non_priv_const_list(Rest, CaseName, Ctx)
     end.
 
 check_const_vis(ConstDef, OwnerCls, ConstName, Ctx) ->
@@ -1663,10 +1769,10 @@ first_arg_val([]) -> undefined.
 find_in_members([], _Target, _Ctx) ->
     error;
 find_in_members(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name, body := Body} = M | Rest],
+    [#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = M | Rest],
     Target,
     Ctx
-) when Body =/= undefined ->
+) ->
     case string:lowercase(Name) =:= Target of
         true -> {ok, M};
         false -> find_in_members(Rest, Target, Ctx)
@@ -1724,10 +1830,14 @@ is_subclass_or_impl(ClassName, Target, Ctx) ->
             true;
         false ->
             case pinchpi_context:get_class(Ctx, ClassName) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', extends := Exts}} when
+                    is_list(Exts)
+                ->
+                    lists:any(fun(E) -> is_subclass_or_impl(E, Target, Ctx) end, Exts);
                 {ok, #{extends := Parent, implements := Impls}} ->
-                    lists:any(fun(I) -> string:lowercase(I) =:= LowerTarget end, Impls) orelse
+                    lists:any(fun(I) -> is_subclass_or_impl(I, Target, Ctx) end, Impls) orelse
                         (Parent =/= undefined andalso is_subclass_or_impl(Parent, Target, Ctx));
-                error ->
+                _ ->
                     false
             end
     end.
@@ -1926,3 +2036,484 @@ with_current_method(FullName, Fun) ->
             _ -> erlang:put(pinchpi_current_method, Prev)
         end
     end.
+
+-spec validate_class_inheritance(binary(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    ok | {fatal, binary(), pos_integer()}.
+validate_class_inheritance(ClassName, ClassDef, Ctx) ->
+    Members = maps:get(members, ClassDef, []),
+    ClsLine = maps:get(line, ClassDef, 1),
+    Parent = maps:get(extends, ClassDef, undefined),
+    Ifaces = maps:get(implements, ClassDef, []),
+    IsAbs = maps:get(is_abstract, ClassDef, false),
+    Checks = [
+        fun() -> check_dup_consts(ClassName, Members, #{}) end,
+        fun() -> check_prop_overrides(ClassName, ClsLine, Members, Parent, Ctx) end,
+        fun() -> check_method_overrides(ClassName, Members, Parent, Ctx) end,
+        fun() -> check_const_overrides(ClassName, ClsLine, Members, Parent, Ctx) end,
+        fun() -> check_iface_method_vis(ClassName, Members, Ifaces, Ctx) end,
+        fun() -> check_unimplemented_abstracts(IsAbs, ClassName, ClsLine, ClassDef, Ctx) end
+    ],
+    run_checks(Checks).
+
+run_checks([]) ->
+    ok;
+run_checks([F | Rest]) ->
+    case F() of
+        ok -> run_checks(Rest);
+        Err -> Err
+    end.
+
+resolve_private_dispatch_class(ClassName, MethodName, Ctx) ->
+    case pinchpi_context:get_current_class(Ctx) of
+        CurCls when is_binary(CurCls) ->
+            case pinchpi_context:get_class(Ctx, CurCls) of
+                {ok, #{members := Members}} ->
+                    Low = string:lowercase(MethodName),
+                    HasPriv = lists:any(
+                        fun
+                            (
+                                #{
+                                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                                    name := N,
+                                    visibility := private
+                                }
+                            ) ->
+                                string:lowercase(N) =:= Low;
+                            (_) ->
+                                false
+                        end,
+                        Members
+                    ),
+                    case HasPriv of
+                        true -> CurCls;
+                        false -> ClassName
+                    end;
+                _ ->
+                    ClassName
+            end;
+        _ ->
+            ClassName
+    end.
+
+check_dup_consts(_Cls, [], _Seen) ->
+    ok;
+check_dup_consts(
+    Cls,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N, line := L} | Rest],
+    Seen
+) ->
+    case maps:is_key(N, Seen) of
+        true ->
+            {fatal, <<"Cannot redefine class constant ", Cls/binary, "::", N/binary>>, L};
+        false ->
+            check_dup_consts(Cls, Rest, Seen#{N => true})
+    end;
+check_dup_consts(Cls, [_ | Rest], Seen) ->
+    check_dup_consts(Cls, Rest, Seen).
+
+check_const_overrides(_Cls, _ClsLine, _Members, undefined, _Ctx) ->
+    ok;
+check_const_overrides(Cls, ClsLine, Members, Parent, Ctx) ->
+    Consts = [M || #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef'} = M <- Members],
+    check_each_const_override(Cls, ClsLine, Consts, Parent, Ctx).
+
+check_each_const_override(_Cls, _ClsLine, [], _Parent, _Ctx) ->
+    ok;
+check_each_const_override(Cls, ClsLine, [C | Rest], Parent, Ctx) ->
+    CName = maps:get(name, C),
+    case find_non_priv_const(Parent, CName, Ctx) of
+        {ok, AncC, AncCls} ->
+            Vis = maps:get(visibility, C, public),
+            AncVis = maps:get(visibility, AncC, public),
+            case check_const_vis_rule(Cls, CName, ClsLine, Vis, AncCls, AncVis) of
+                ok -> check_each_const_override(Cls, ClsLine, Rest, Parent, Ctx);
+                Err -> Err
+            end;
+        error ->
+            check_each_const_override(Cls, ClsLine, Rest, Parent, Ctx)
+    end.
+
+check_const_vis_rule(Cls, CName, Line, Vis, AncCls, public) when Vis =/= public ->
+    {fatal,
+        <<"Access level to ", Cls/binary, "::", CName/binary, " must be public (as in class ",
+            AncCls/binary, ")">>,
+        Line};
+check_const_vis_rule(Cls, CName, Line, private, AncCls, protected) ->
+    {fatal,
+        <<"Access level to ", Cls/binary, "::", CName/binary, " must be protected (as in class ",
+            AncCls/binary, ") or weaker">>,
+        Line};
+check_const_vis_rule(_Cls, _CName, _Line, _Vis, _AncCls, _AncVis) ->
+    ok.
+
+check_unimplemented_abstracts(true, _Cls, _ClsLine, _Def, _Ctx) ->
+    ok;
+check_unimplemented_abstracts(false, Cls, ClsLine, Def, Ctx) ->
+    Concrete = collect_concrete_methods(Def, Ctx, #{}),
+    Req = collect_required_methods(Def, Ctx, []),
+    Missing = [
+        {Owner, MName}
+     || {Owner, MName} <- Req,
+        not maps:is_key(string:lowercase(MName), Concrete)
+    ],
+    case Missing of
+        [] ->
+            ok;
+        [{FirstOwner, FirstM} | _] ->
+            Count = length(Missing),
+            S =
+                case Count of
+                    1 -> <<>>;
+                    _ -> <<"s">>
+                end,
+            CountBin = integer_to_binary(Count),
+            Msg =
+                <<"Class ", Cls/binary, " contains ", CountBin/binary, " abstract method", S/binary,
+                    " and must therefore be declared abstract or implement the remaining method (",
+                    FirstOwner/binary, "::", FirstM/binary, ")">>,
+            {fatal, Msg, ClsLine}
+    end.
+
+collect_concrete_methods(Def, Ctx, Acc) ->
+    Ms = maps:get(members, Def, []),
+    Acc1 = lists:foldl(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := N, body := B}, M) when
+                B =/= undefined
+            ->
+                M#{string:lowercase(N) => true};
+            (_, M) ->
+                M
+        end,
+        Acc,
+        Ms
+    ),
+    case maps:get(extends, Def, undefined) of
+        P when is_binary(P) ->
+            case pinchpi_context:get_class(Ctx, P) of
+                {ok, PDef} -> collect_concrete_methods(PDef, Ctx, Acc1);
+                error -> Acc1
+            end;
+        _ ->
+            Acc1
+    end.
+
+collect_required_methods(Def, Ctx, Acc) ->
+    Ifaces = maps:get(implements, Def, []),
+    Acc1 = lists:foldl(
+        fun(Iface, A) -> collect_iface_methods(Iface, Ctx, A) end,
+        Acc,
+        Ifaces
+    ),
+    case maps:get(extends, Def, undefined) of
+        P when is_binary(P) ->
+            case pinchpi_context:get_class(Ctx, P) of
+                {ok,
+                    #{
+                        '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
+                        name := PName,
+                        members := PMs
+                    } = PDef} ->
+                    Abs = [
+                        {PName, N}
+                     || #{
+                            '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                            name := N,
+                            body := undefined
+                        } <-
+                            PMs
+                    ],
+                    collect_required_methods(PDef, Ctx, Acc1 ++ Abs);
+                _ ->
+                    Acc1
+            end;
+        _ ->
+            Acc1
+    end.
+
+collect_iface_methods(Iface, Ctx, Acc) ->
+    case pinchpi_context:get_class(Ctx, Iface) of
+        {ok,
+            #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', name := Canon, members := Ms} =
+                IDef} ->
+            Own = [
+                {Canon, N}
+             || #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := N} <- Ms
+            ],
+            Ext =
+                case maps:get(extends, IDef, []) of
+                    L when is_list(L) -> L;
+                    P when is_binary(P) -> [P];
+                    _ -> []
+                end,
+            lists:foldl(fun(E, A) -> collect_iface_methods(E, Ctx, A) end, Acc ++ Own, Ext);
+        _ ->
+            Acc
+    end.
+
+check_prop_overrides(_Cls, _ClsLine, _Members, undefined, _Ctx) ->
+    ok;
+check_prop_overrides(Cls, ClsLine, Members, Parent, Ctx) ->
+    Props = [M || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef'} = M <- Members],
+    check_each_prop_override(Cls, ClsLine, Props, Parent, Ctx).
+
+check_each_prop_override(_Cls, _ClsLine, [], _Parent, _Ctx) ->
+    ok;
+check_each_prop_override(Cls, ClsLine, [Prop | Rest], Parent, Ctx) ->
+    case find_ancestor_prop(maps:get(name, Prop), Parent, Ctx) of
+        {ok, AncCls, AncProp} ->
+            case check_single_prop_override(Cls, ClsLine, Prop, AncCls, AncProp) of
+                ok -> check_each_prop_override(Cls, ClsLine, Rest, Parent, Ctx);
+                Err -> Err
+            end;
+        error ->
+            check_each_prop_override(Cls, ClsLine, Rest, Parent, Ctx)
+    end.
+
+find_ancestor_prop(_Name, undefined, _Ctx) ->
+    error;
+find_ancestor_prop(Name, Cls, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Canon, members := Ms
+            } = Def} ->
+            case
+                [
+                    M
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Ms, N =:= Name
+                ]
+            of
+                [Prop | _] -> {ok, Canon, Prop};
+                [] -> find_ancestor_prop(Name, maps:get(extends, Def, undefined), Ctx)
+            end;
+        _ ->
+            error
+    end.
+
+check_single_prop_override(Cls, ClsLine, Prop, AncCls, AncProp) ->
+    PName = maps:get(name, Prop),
+    Vis = maps:get(visibility, Prop, public),
+    IsStat = maps:get(static, Prop, false),
+    AncVis = maps:get(visibility, AncProp, public),
+    AncStat = maps:get(static, AncProp, false),
+    check_prop_rules(Cls, PName, ClsLine, Vis, IsStat, AncCls, AncVis, AncStat).
+
+check_prop_rules(_Cls, _PName, _Line, _Vis, _IsStat, _AncCls, private, _AncStat) ->
+    ok;
+check_prop_rules(Cls, PName, Line, _Vis, false, AncCls, _AncVis, true) ->
+    {fatal,
+        <<"Cannot redeclare static ", AncCls/binary, "::$", PName/binary, " as non static ",
+            Cls/binary, "::$", PName/binary>>,
+        Line};
+check_prop_rules(Cls, PName, Line, _Vis, true, AncCls, _AncVis, false) ->
+    {fatal,
+        <<"Cannot redeclare non static ", AncCls/binary, "::$", PName/binary, " as static ",
+            Cls/binary, "::$", PName/binary>>,
+        Line};
+check_prop_rules(Cls, PName, Line, Vis, _IsStat, AncCls, public, _AncStat) when
+    Vis =/= public
+->
+    {fatal,
+        <<"Access level to ", Cls/binary, "::$", PName/binary, " must be public (as in class ",
+            AncCls/binary, ")">>,
+        Line};
+check_prop_rules(Cls, PName, Line, private, _IsStat, AncCls, protected, _AncStat) ->
+    {fatal,
+        <<"Access level to ", Cls/binary, "::$", PName/binary, " must be protected (as in class ",
+            AncCls/binary, ") or weaker">>,
+        Line};
+check_prop_rules(_Cls, _PName, _Line, _Vis, _IsStat, _AncCls, _AncVis, _AncStat) ->
+    ok.
+
+check_method_overrides(_Cls, _Members, undefined, _Ctx) ->
+    ok;
+check_method_overrides(Cls, Members, Parent, Ctx) ->
+    Methods = [M || #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = M <- Members],
+    check_each_method_override(Cls, Methods, Parent, Ctx).
+
+check_each_method_override(_Cls, [], _Parent, _Ctx) ->
+    ok;
+check_each_method_override(Cls, [M | Rest], Parent, Ctx) ->
+    case find_ancestor_method(maps:get(name, M), Parent, Ctx) of
+        {ok, AncCls, AncM} ->
+            case check_single_method_override(Cls, M, AncCls, AncM) of
+                ok -> check_each_method_override(Cls, Rest, Parent, Ctx);
+                Err -> Err
+            end;
+        error ->
+            check_each_method_override(Cls, Rest, Parent, Ctx)
+    end.
+
+find_ancestor_method(_Name, undefined, _Ctx) ->
+    error;
+find_ancestor_method(Name, Cls, Ctx) ->
+    Low = string:lowercase(Name),
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Canon, members := Ms
+            } = Def} ->
+            case
+                [
+                    M
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := N} = M <- Ms,
+                    string:lowercase(N) =:= Low
+                ]
+            of
+                [M | _] -> {ok, Canon, M};
+                [] -> find_ancestor_method(Name, maps:get(extends, Def, undefined), Ctx)
+            end;
+        _ ->
+            error
+    end.
+
+check_single_method_override(Cls, M, AncCls, AncM) ->
+    MName = maps:get(name, M),
+    Line = maps:get(line, M, 1),
+    Vis = maps:get(visibility, M, public),
+    Stat = maps:get(static, M, false),
+    AncName = maps:get(name, AncM),
+    AncVis = maps:get(visibility, AncM, public),
+    AncStat = maps:get(static, AncM, false),
+    AncFinal = maps:get(is_final, AncM, false),
+    IsCtor = string:lowercase(MName) =:= <<"__construct">>,
+    case check_method_static_rule(Cls, MName, Line, Stat, AncCls, AncName, AncStat, AncVis) of
+        ok ->
+            case
+                check_method_rules(Cls, MName, Line, Vis, AncCls, AncName, AncVis, AncFinal, IsCtor)
+            of
+                ok when not IsCtor andalso AncVis =/= private ->
+                    check_sig_compat(Cls, M, AncCls, AncM, Line);
+                ok ->
+                    ok;
+                Err ->
+                    Err
+            end;
+        Err ->
+            Err
+    end.
+
+check_method_static_rule(_Cls, _MName, _Line, _Stat, _AncCls, _AncName, _AncStat, private) ->
+    ok;
+check_method_static_rule(Cls, _MName, Line, false, AncCls, AncName, true, _AncVis) ->
+    {fatal,
+        <<"Cannot make static method ", AncCls/binary, "::", AncName/binary,
+            "() non static in class ", Cls/binary>>,
+        Line};
+check_method_static_rule(Cls, _MName, Line, true, AncCls, AncName, false, _AncVis) ->
+    {fatal,
+        <<"Cannot make non static method ", AncCls/binary, "::", AncName/binary,
+            "() static in class ", Cls/binary>>,
+        Line};
+check_method_static_rule(_Cls, _MName, _Line, _Stat, _AncCls, _AncName, _AncStat, _AncVis) ->
+    ok.
+
+check_sig_compat(Cls, M, AncCls, AncM, Line) ->
+    Params = maps:get(params, M, []),
+    AncParams = maps:get(params, AncM, []),
+    {Req, Tot} = param_counts(Params),
+    {AncReq, AncTot} = param_counts(AncParams),
+    case Req =< AncReq andalso Tot >= AncTot of
+        true ->
+            ok;
+        false ->
+            MName = maps:get(name, M),
+            AncName = maps:get(name, AncM),
+            {fatal,
+                <<"Declaration of ", Cls/binary, "::", MName/binary, "() must be compatible with ",
+                    AncCls/binary, "::", AncName/binary, "()">>,
+                Line}
+    end.
+
+param_counts(Params) ->
+    lists:foldl(
+        fun(P, {Req, Tot}) ->
+            HasDef = maps:get(default, P, undefined) =/= undefined,
+            IsVar = maps:get(variadic, P, false),
+            Tot1 =
+                case IsVar of
+                    true -> 1000000;
+                    false -> Tot + 1
+                end,
+            Req1 =
+                case HasDef orelse IsVar of
+                    true -> Req;
+                    false -> Req + 1
+                end,
+            {Req1, Tot1}
+        end,
+        {0, 0},
+        Params
+    ).
+
+check_method_rules(_Cls, _MName, Line, _Vis, AncCls, AncName, AncVis, true, IsCtor) when
+    AncVis =/= private orelse IsCtor
+->
+    {fatal, <<"Cannot override final method ", AncCls/binary, "::", AncName/binary, "()">>, Line};
+check_method_rules(_Cls, _MName, _Line, _Vis, _AncCls, _AncName, private, _AncFinal, _IsCtor) ->
+    ok;
+check_method_rules(Cls, MName, Line, Vis, AncCls, _AncName, public, _AncFinal, _IsCtor) when
+    Vis =/= public
+->
+    {fatal,
+        <<"Access level to ", Cls/binary, "::", MName/binary, "() must be public (as in class ",
+            AncCls/binary, ")">>,
+        Line};
+check_method_rules(Cls, MName, Line, private, AncCls, _AncName, protected, _AncFinal, _IsCtor) ->
+    {fatal,
+        <<"Access level to ", Cls/binary, "::", MName/binary, "() must be protected (as in class ",
+            AncCls/binary, ") or weaker">>,
+        Line};
+check_method_rules(_Cls, _MName, _Line, _Vis, _AncCls, _AncName, _AncVis, _AncFinal, _IsCtor) ->
+    ok.
+
+check_iface_method_vis(_Cls, _Members, [], _Ctx) ->
+    ok;
+check_iface_method_vis(Cls, Members, [Iface | Rest], Ctx) ->
+    case check_one_iface_vis(Cls, Members, Iface, Ctx) of
+        ok -> check_iface_method_vis(Cls, Members, Rest, Ctx);
+        Err -> Err
+    end.
+
+check_one_iface_vis(Cls, Members, Iface, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Iface) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', name := Canon, members := IMs}} ->
+            IMap =
+                #{
+                    string:lowercase(maps:get(name, M)) => M
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = M <- IMs
+                },
+            check_iface_member_list(Cls, Members, Canon, IMap);
+        _ ->
+            ok
+    end.
+
+check_iface_member_list(_Cls, [], _Canon, _IMap) ->
+    ok;
+check_iface_member_list(
+    Cls,
+    [
+        #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := N, visibility := V, line := L} =
+            M
+        | Rest
+    ],
+    Canon,
+    IMap
+) ->
+    case maps:find(string:lowercase(N), IMap) of
+        {ok, _IM} when V =/= public ->
+            {fatal,
+                <<"Access level to ", Cls/binary, "::", N/binary,
+                    "() must be public (as in interface ", Canon/binary, ")">>,
+                L};
+        {ok, IM} ->
+            case check_sig_compat(Cls, M, Canon, IM, L) of
+                ok -> check_iface_member_list(Cls, Rest, Canon, IMap);
+                Err -> Err
+            end;
+        error ->
+            check_iface_member_list(Cls, Rest, Canon, IMap)
+    end;
+check_iface_member_list(Cls, [_ | Rest], Canon, IMap) ->
+    check_iface_member_list(Cls, Rest, Canon, IMap).

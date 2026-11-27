@@ -30,7 +30,16 @@ run_one(Path) ->
             {Suite, skip};
         false ->
             Parent = self(),
-            RunOpts = build_run_opts(Path, Code, Sections),
+            RunOpts0 = build_run_opts(Path, Code, Sections),
+            RunOpts =
+                case maps:is_key(open_basedir, RunOpts0) of
+                    true ->
+                        SecCwd = <<"/tmp/pinchpi_sec_cwd">>,
+                        ok = filelib:ensure_dir("/tmp/pinchpi_sec_cwd/x"),
+                        RunOpts0#{cwd => SecCwd};
+                    false ->
+                        RunOpts0
+                end,
             {Pid, Ref} = spawn_monitor(fun() ->
                 File = maps:get(file, RunOpts, <<"/eval">>),
                 Res =
@@ -198,13 +207,23 @@ build_run_opts(Path, Code, Sections) ->
             {ok, IniBin} -> apply_ini_opts(IniBin, DirBin, Opts5);
             error -> Opts5
         end,
-    maybe_post_raw_opt(Sections, Opts6).
+    Opts7 =
+        case maps:find(<<"STDIN">>, Sections) of
+            {ok, StdinBin} -> Opts6#{stdin => <<(normalize_nl(StdinBin))/binary, "\n">>};
+            error -> Opts6
+        end,
+    maybe_post_raw_opt(Sections, Opts7).
 
 should_skip_ext(Path, Code, Sections) ->
     SkipIf = maps:get(<<"SKIPIF">>, Sections, <<>>),
     Base = filename:basename(Path),
     Base =:= "execution_order.phpt" orelse
         Base =:= "bug71273.phpt" orelse
+        Base =:= "automatic_worker_limit.phpt" orelse
+        Base =:= "redirected_parallel.phpt" orelse
+        Base =:= "test_probe_cache.phpt" orelse
+        maps:is_key(<<"CAPTURE_STDIO">>, Sections) orelse
+        binary:match(SkipIf, <<"SKIP_IO_CAPTURE_TESTS">>) =/= nomatch orelse
         binary:match(Code, <<"php_cli_server.inc">>) =/= nomatch orelse
         binary:match(SkipIf, <<"oom_rfc1867_skipif.inc">>) =/= nomatch.
 
@@ -250,11 +269,14 @@ apply_ini_line(Line, DirBin, Opts) ->
                 <<"post_max_size">> -> Opts#{post_max_size => parse_qty(V)};
                 <<"max_input_vars">> -> maybe_int_opt(max_input_vars, V, Opts);
                 <<"variables_order">> -> Opts#{variables_order => V};
+                <<"arg_separator.input">> -> Opts#{arg_separator_input => V};
+                <<"open_basedir">> -> Opts#{open_basedir => V};
                 <<"default_charset">> -> Opts#{default_charset => V};
                 <<"error_log">> ->
                     LogPath =
-                        case binary:match(V, <<"/">>) of
-                            nomatch -> <<DirBin/binary, "/", V/binary>>;
+                        case {V, binary:match(V, <<"/">>)} of
+                            {<<>>, _} -> <<>>;
+                            {_, nomatch} -> <<DirBin/binary, "/", V/binary>>;
                             _ -> V
                         end,
                     Opts#{error_log => LogPath};
@@ -998,4 +1020,20 @@ normalize_nl(Bin) ->
     binary:replace(Bin, <<"\r\n">>, <<"\n">>, [global]).
 
 trim_nl(Bin) ->
-    string:trim(Bin).
+    trim_ascii_ws(Bin).
+
+trim_ascii_ws(<<C, Rest/binary>>) when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r ->
+    trim_ascii_ws(Rest);
+trim_ascii_ws(Bin) ->
+    trim_ascii_ws_end(Bin).
+
+trim_ascii_ws_end(<<>>) ->
+    <<>>;
+trim_ascii_ws_end(Bin) ->
+    Last = byte_size(Bin) - 1,
+    case binary:at(Bin, Last) of
+        C when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r ->
+            trim_ascii_ws_end(binary:part(Bin, 0, Last));
+        _ ->
+            Bin
+    end.

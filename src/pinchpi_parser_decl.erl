@@ -248,7 +248,12 @@ parse_function_def(Tokens, Line, Opts) ->
                     {ok, IsStatic} -> Fields1#{static => IsStatic};
                     error -> Fields1
                 end,
-            {ast(function_def, Fields2), Rest4};
+            Fields3 =
+                case maps:find(is_final, Opts) of
+                    {ok, IsFinal} -> Fields2#{is_final => IsFinal};
+                    error -> Fields2
+                end,
+            {ast(function_def, Fields3), Rest4};
         _ ->
             pinchpi_parser_rd:syntax_error(Rest0)
     end.
@@ -387,7 +392,8 @@ parse_member_after_mods([{t_function, Line} | Rest], Mods) ->
     end,
     Vis = maps:get(visibility, Mods, public),
     IsStatic = maps:get(static, Mods, false),
-    parse_function_def(Rest, Line, #{visibility => Vis, static => IsStatic});
+    IsFinal = maps:get(final, Mods, false),
+    parse_function_def(Rest, Line, #{visibility => Vis, static => IsStatic, is_final => IsFinal});
 parse_member_after_mods([{t_const, _} | Rest], Mods) ->
     %% PHP 8.3 typed class constants: `const int FOO = 1;` vs `const FOO = 1;`
     Rest1 =

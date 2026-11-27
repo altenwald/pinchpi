@@ -162,6 +162,35 @@ run_ob_cb(Caller, Cb, Buf, Flags, Ctx) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(Name, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj | Rest], Ctx) when
+    Name =:= <<"trim">> orelse Name =:= <<"ltrim">> orelse Name =:= <<"rtrim">>
+->
+    case pinchpi_object:to_string(Obj, Ctx) of
+        {ok, {throw, _} = Sig, Ctx1} ->
+            {ok, Sig, Ctx1};
+        {ok, Str, Ctx1} when is_binary(Str) ->
+            {ok, Res} = pinchpi_lib_string:dispatch(Name, [Str | Rest]),
+            {ok, Res, Ctx1};
+        {ok, Other, Ctx1} ->
+            {ok,
+                throw_lib_error(
+                    <<"TypeError">>,
+                    <<Name/binary, "(): Argument #1 ($string) must be of type string, ",
+                        (pinchpi_eval:to_php_string(Other))/binary, " given">>,
+                    Ctx1
+                ),
+                Ctx1};
+        error ->
+            Cls = maps:get(class, Obj, <<"Object">>),
+            {ok,
+                throw_lib_error(
+                    <<"TypeError">>,
+                    <<Name/binary, "(): Argument #1 ($string) must be of type string, ", Cls/binary,
+                        " given">>,
+                    Ctx
+                ),
+                Ctx}
+    end;
 dispatch_ctx(<<"str_rot13">>, [S], Ctx) when is_binary(S) ->
     {ok, Res} = pinchpi_lib_string:dispatch(<<"str_rot13">>, [S]),
     {ok, Res, Ctx};
@@ -466,8 +495,24 @@ dispatch_ctx(<<"get_parent_class">>, [Arg], Ctx) ->
     {ok, parent_class_of(Arg, Ctx), Ctx};
 dispatch_ctx(<<"method_exists">>, [ObjOrCls, Method], Ctx) when is_binary(Method) ->
     {ok, pinchpi_object:method_exists(ObjOrCls, Method, Ctx), Ctx};
-dispatch_ctx(<<"is_a">>, [Obj, Cls | _], Ctx) when is_binary(Cls) ->
-    {ok, pinchpi_object:instance_of(Obj, Cls, Ctx), Ctx};
+dispatch_ctx(<<"is_a">>, [Obj, Cls | Rest], Ctx) when is_binary(Cls) ->
+    AllowStr =
+        case Rest of
+            [Flag | _] -> pinchpi_eval:to_php_bool(Flag);
+            [] -> false
+        end,
+    Res =
+        case {Obj, AllowStr} of
+            {C, true} when is_binary(C) ->
+                pinchpi_object:instance_of(
+                    pinchpi_struct:runtime(object, #{class => C, properties => #{}, id => 0}),
+                    Cls,
+                    Ctx
+                );
+            _ ->
+                pinchpi_object:instance_of(Obj, Cls, Ctx)
+        end,
+    {ok, Res, Ctx};
 dispatch_ctx(<<"is_subclass_of">>, [ObjOrCls, Cls | _], Ctx) when is_binary(Cls) ->
     Ok =
         case ObjOrCls of

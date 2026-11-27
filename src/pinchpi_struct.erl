@@ -277,6 +277,7 @@ schemas() ->
             body => undefined,
             by_ref => false,
             static => false,
+            is_final => false,
             visibility => public,
             line => 1
         },

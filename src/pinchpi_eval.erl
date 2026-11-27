@@ -9,6 +9,7 @@
     to_php_string/1,
     emit_php_error/4,
     emit_php_error_or_throw/4,
+    throw_php_error/3,
     current_line/0,
     current_file/0,
     write_error_log/1,
@@ -625,8 +626,10 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx
             ) ->
                 isset_array_access(Target, Idx, AccCtx);
             (E, {true, AccCtx}) ->
-                {V, NextCtx} = eval_quiet(E, AccCtx),
-                {V =/= undefined, NextCtx}
+                case eval_quiet(E, AccCtx) of
+                    {{throw, _}, NextCtx} -> {false, NextCtx};
+                    {V, NextCtx} -> {V =/= undefined, NextCtx}
+                end
         end,
         {true, Ctx},
         Exprs
@@ -873,30 +876,85 @@ collect_trait_members(ClassName, [T | Rest], Acc, Ctx) ->
     end.
 
 register_checked_class(Name, Parent, ClassDef, Ctx0) when is_binary(Parent) ->
-    Ctx1 = autoload_implements(maps:get(implements, ClassDef, []), Ctx0),
-    {_, Ctx2} = pinchpi_object:try_autoload(Parent, Ctx1),
-    case pinchpi_context:get_class(Ctx2, Parent) of
-        {ok, #{is_final := true}} ->
-            Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
-            {{fatal, Msg, current_line()}, Ctx2};
-        _ ->
-            {undefined, pinchpi_context:register_class(Ctx2, Name, ClassDef)}
+    case autoload_implements(Name, maps:get(implements, ClassDef, []), Ctx0) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, CtxErr};
+        {fatal, _, _} = Fatal ->
+            {Fatal, Ctx0};
+        {ok, Ctx1} ->
+            {_, Ctx2} = pinchpi_object:try_autoload(Parent, Ctx1),
+            case pinchpi_context:get_class(Ctx2, Parent) of
+                error ->
+                    throw_php_error(
+                        <<"Error">>, <<"Class \"", Parent/binary, "\" not found">>, Ctx2
+                    );
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'}} ->
+                    Msg = <<"Class ", Name/binary, " cannot extend interface ", Parent/binary>>,
+                    {{fatal, Msg, current_line()}, Ctx2};
+                {ok, #{is_final := true}} ->
+                    Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
+                    {{fatal, Msg, current_line()}, Ctx2};
+                {ok, _} ->
+                    finish_class_reg(Name, ClassDef, Ctx2)
+            end
     end;
 register_checked_class(Name, _Ext, ClassDef, Ctx0) ->
-    Ctx1 = autoload_implements(maps:get(implements, ClassDef, []), Ctx0),
-    {undefined, pinchpi_context:register_class(Ctx1, Name, ClassDef)}.
+    case autoload_implements(Name, maps:get(implements, ClassDef, []), Ctx0) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, CtxErr};
+        {fatal, _, _} = Fatal ->
+            {Fatal, Ctx0};
+        {ok, Ctx1} ->
+            finish_class_reg(Name, ClassDef, Ctx1)
+    end.
 
-autoload_implements(Ifaces, Ctx) when is_list(Ifaces) ->
-    lists:foldl(
-        fun(Iface, Acc) ->
-            {_, Next} = pinchpi_object:try_autoload(Iface, Acc),
-            Next
-        end,
-        Ctx,
-        Ifaces
-    );
-autoload_implements(_, Ctx) ->
-    Ctx.
+finish_class_reg(Name, ClassDef, Ctx) ->
+    case pinchpi_object:validate_class_inheritance(Name, ClassDef, Ctx) of
+        ok ->
+            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)};
+        {fatal, _, _} = Fatal ->
+            {Fatal, Ctx}
+    end.
+
+autoload_implements(Name, [Iface | Rest], Ctx) ->
+    {_, Next} = pinchpi_object:try_autoload(Iface, Ctx),
+    case pinchpi_context:get_class(Next, Iface) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'}} ->
+            autoload_implements(Name, Rest, Next);
+        {ok, _} ->
+            Msg = <<Name/binary, " cannot implement ", Iface/binary, " - it is not an interface">>,
+            {fatal, Msg, current_line()};
+        error ->
+            case is_builtin_interface(string:lowercase(Iface)) of
+                true ->
+                    autoload_implements(Name, Rest, Next);
+                false ->
+                    throw_php_error(
+                        <<"Error">>, <<"Interface \"", Iface/binary, "\" not found">>, Next
+                    )
+            end
+    end;
+autoload_implements(_Name, _, Ctx) ->
+    {ok, Ctx}.
+
+is_builtin_interface(<<"arrayaccess">>) -> true;
+is_builtin_interface(<<"iterator">>) -> true;
+is_builtin_interface(<<"iteratoraggregate">>) -> true;
+is_builtin_interface(<<"traversable">>) -> true;
+is_builtin_interface(<<"countable">>) -> true;
+is_builtin_interface(<<"serializable">>) -> true;
+is_builtin_interface(<<"stringable">>) -> true;
+is_builtin_interface(<<"throwable">>) -> true;
+is_builtin_interface(<<"jsonserializable">>) -> true;
+is_builtin_interface(<<"reflector">>) -> true;
+is_builtin_interface(<<"seekableiterator">>) -> true;
+is_builtin_interface(<<"outeriterator">>) -> true;
+is_builtin_interface(<<"recursiveiterator">>) -> true;
+is_builtin_interface(<<"splobserver">>) -> true;
+is_builtin_interface(<<"splsubject">>) -> true;
+is_builtin_interface(<<"backedenum">>) -> true;
+is_builtin_interface(<<"unitenum">>) -> true;
+is_builtin_interface(_) -> false.
 
 unset_prop_access(Target, Prop, Ctx) ->
     {Obj, Ctx1} = eval_quiet(Target, Ctx),
@@ -3096,6 +3154,8 @@ current_line() ->
 -spec throw_php_error(binary(), binary(), pinchpi_context:ctx()) ->
     {{throw, term()}, pinchpi_context:ctx()}.
 throw_php_error(Cls, Msg, Ctx) ->
+    erlang:put(pinchpi_last_trace, pinchpi_func:get_call_stack()),
+    erlang:put(pinchpi_last_trace_args, pinchpi_func:get_call_args()),
     Arg = pinchpi_struct:ast(arg, #{
         value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
     }),

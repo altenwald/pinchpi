@@ -828,14 +828,42 @@ print_r_io(
     Ctx
 ) ->
     PropMap = read_print_r_props(Props, Ctx),
-    Entries = lists:sort([
-        {K, V}
+    VisMap =
+        case Ctx of
+            undefined -> #{};
+            _ -> class_prop_vis(Cls, Ctx)
+        end,
+    Order =
+        case Ctx of
+            undefined -> [];
+            _ -> class_prop_order(Cls, Ctx)
+        end,
+    OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
+    RawEntries = [
+        {maps:get(K, OrderMap, 1000000), K, V}
      || {K, V} <- maps:to_list(PropMap),
-        binary:part(K, 0, min(2, byte_size(K))) =/= <<"__">>
-    ]),
+        is_visible_dump_key(K)
+    ],
+    Sorted = lists:sort(fun({O1, K1, _}, {O2, K2, _}) -> {O1, K1} =< {O2, K2} end, RawEntries),
+    Entries = [{print_r_prop_key(K, VisMap), V} || {_, K, V} <- Sorted],
     print_r_entries(<<Cls/binary, " Object\n">>, Entries, Indent, Ctx);
 print_r_io(_, _Indent, _Ctx) ->
     <<>>.
+
+is_visible_dump_key(<<"__priv:", _/binary>>) -> true;
+is_visible_dump_key(<<"__", _/binary>>) -> false;
+is_visible_dump_key(_) -> true.
+
+print_r_prop_key(<<"__priv:", Rest/binary>>, _VisMap) ->
+    case binary:split(Rest, <<":">>) of
+        [Owner, Name] -> <<Name/binary, ":", Owner/binary, ":private">>;
+        _ -> Rest
+    end;
+print_r_prop_key(K, VisMap) ->
+    case maps:get(K, VisMap, public) of
+        protected -> <<K/binary, ":protected">>;
+        _ -> K
+    end.
 
 print_r_entries(Header, Entries, Indent, Ctx) ->
     Pad = indent_pad(Indent),

@@ -107,6 +107,12 @@ validate_node(
             validate_list(Members, read)
     end;
 validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', name := Name, members := Members},
+    _Mode
+) ->
+    validate_interface_members(Name, Members),
+    validate_list(Members, read);
+validate_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := Name, members := Members, line := L},
     _Mode
 ) ->
@@ -224,6 +230,52 @@ is_abstract_method(_) ->
 
 is_prop_def(#{'__struct__' := 'Elixir.PinchPi.AST.PropDef'}) -> true;
 is_prop_def(_) -> false.
+
+validate_interface_members(_Iface, []) ->
+    ok;
+validate_interface_members(
+    Iface,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', hooks := Hooks, line := L} | Rest]
+) ->
+    case Hooks of
+        [] -> fail(L, <<"Interfaces may only include hooked properties">>);
+        _ -> validate_interface_members(Iface, Rest)
+    end;
+validate_interface_members(
+    Iface,
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+            name := MName,
+            visibility := Vis,
+            body := Body,
+            line := L
+        }
+        | Rest
+    ]
+) ->
+    case Vis of
+        public ->
+            ok;
+        _ ->
+            fail(
+                L,
+                <<"Access type for interface method ", Iface/binary, "::", MName/binary,
+                    "() must be public">>
+            )
+    end,
+    case Body of
+        undefined ->
+            validate_interface_members(Iface, Rest);
+        _ ->
+            fail(
+                L,
+                <<"Interface function ", Iface/binary, "::", MName/binary,
+                    "() cannot contain body">>
+            )
+    end;
+validate_interface_members(Iface, [_ | Rest]) ->
+    validate_interface_members(Iface, Rest).
 
 fail(Line, Msg) ->
     erlang:error({pinchpi_compile, Line, Msg}).
