@@ -494,7 +494,7 @@ sandboxed_include_require_test() ->
         ReqCode =
             <<
                 "<?php "
-                "try { require '",
+                "try { @require '",
                 AllowedFile/binary,
                 "'; echo 'NO'; } "
                 "catch (Error $e) { echo 'DENIED'; }"

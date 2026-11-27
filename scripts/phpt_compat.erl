@@ -170,13 +170,54 @@ build_run_opts(Path, Code, Sections) ->
     Opts3 = maybe_query_opt(cookie, <<"COOKIE">>, Sections, Opts2),
     Opts4 = maybe_env_opt(Sections, Opts3),
     case maps:find(<<"INI">>, Sections) of
-        {ok, IniBin} ->
-            case re:run(IniBin, <<"short_open_tag\\s*=\\s*(on|1|true)">>, [caseless]) of
-                {match, _} -> Opts4#{short_open_tag => true};
-                nomatch -> Opts4
+        {ok, IniBin} -> apply_ini_opts(IniBin, Opts4);
+        error -> Opts4
+    end.
+
+apply_ini_opts(IniBin, Opts0) ->
+    Lines = binary:split(normalize_nl(IniBin), <<"\n">>, [global]),
+    lists:foldl(fun apply_ini_line/2, Opts0, Lines).
+
+apply_ini_line(Line, Opts) ->
+    case binary:split(Line, <<"=">>) of
+        [K0, V0] ->
+            K = string:lowercase(string:trim(K0)),
+            V = trim_quotes(string:trim(V0)),
+            case K of
+                <<"short_open_tag">> -> Opts#{short_open_tag => is_ini_true(V)};
+                <<"html_errors">> -> Opts#{html_errors => is_ini_true(V)};
+                <<"docref_root">> -> Opts#{docref_root => V};
+                <<"error_reporting">> -> maybe_int_opt(error_reporting, V, Opts);
+                <<"precision">> -> maybe_int_opt(precision, V, Opts);
+                <<"serialize_precision">> -> maybe_int_opt(serialize_precision, V, Opts);
+                _ -> Opts
             end;
-        error ->
-            Opts4
+        _ ->
+            Opts
+    end.
+
+is_ini_true(V) ->
+    L = string:lowercase(V),
+    L =:= <<"on">> orelse L =:= <<"1">> orelse L =:= <<"true">>.
+
+trim_quotes(<<$", Rest/binary>>) ->
+    case byte_size(Rest) of
+        N when N > 0 ->
+            case binary:at(Rest, N - 1) of
+                $" -> binary:part(Rest, 0, N - 1);
+                _ -> Rest
+            end;
+        _ ->
+            <<>>
+    end;
+trim_quotes(V) ->
+    V.
+
+maybe_int_opt(Key, V, Opts) ->
+    try binary_to_integer(V) of
+        I -> Opts#{Key => I}
+    catch
+        _:_ -> Opts
     end.
 
 should_skip(Sections) ->

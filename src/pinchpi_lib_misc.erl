@@ -668,8 +668,7 @@ format_php_float(F) ->
     Abs = abs(F),
     case Abs >= 1.0e14 orelse (Abs > 0.0 andalso Abs < 1.0e-5) of
         true ->
-            Raw = iolist_to_binary(io_lib:format("~.14g", [F])),
-            format_sci_upper(Raw);
+            format_with_prec(F, get_precision());
         false ->
             format_float_decimal(F, 12)
     end.
@@ -686,7 +685,7 @@ format_float_decimal(F, Decimals) ->
             try
                 float_to_binary(F, [compact, {decimals, Decimals}])
             catch
-                error:badarg -> format_sci_upper(iolist_to_binary(io_lib:format("~.14g", [F])))
+                error:badarg -> format_with_prec(F, get_precision())
             end
     end.
 
@@ -695,7 +694,32 @@ format_php_float_full(F) when F >= 1.7976931348623157e308 ->
 format_php_float_full(F) when F =< -1.7976931348623157e308 ->
     <<"-INF">>;
 format_php_float_full(F) ->
+    format_with_prec(F, get_serialize_precision()).
+
+format_with_prec(F, Prec) when is_integer(Prec), Prec > 0 ->
+    Fmt = "~." ++ integer_to_list(Prec) ++ "g",
+    Raw = iolist_to_binary(io_lib:format(Fmt, [F])),
+    trim_sci_zeros(format_sci_upper(Raw));
+format_with_prec(F, _) ->
     format_sci_upper(float_to_binary(F, [short])).
+
+trim_sci_zeros(Bin) ->
+    case binary:split(Bin, <<"E">>) of
+        [Mant, Exp] -> <<(trim_mantissa_zeros(Mant, false))/binary, "E", Exp/binary>>;
+        [Mant] -> trim_mantissa_zeros(Mant, false)
+    end.
+
+get_precision() ->
+    case erlang:get(pinchpi_precision) of
+        P when is_integer(P), P > 0 -> P;
+        _ -> 14
+    end.
+
+get_serialize_precision() ->
+    case erlang:get(pinchpi_serialize_precision) of
+        P when is_integer(P) -> P;
+        _ -> -1
+    end.
 
 format_sci_upper(Bin) ->
     case binary:split(Bin, <<"e">>) of
@@ -712,8 +736,13 @@ php_var_export(true) ->
     <<"true">>;
 php_var_export(false) ->
     <<"false">>;
-php_var_export(N) when is_number(N) ->
-    to_str_val(N);
+php_var_export(F) when is_float(F) ->
+    case F == 0.0 of
+        true -> <<"0.0">>;
+        false -> format_php_float_full(F)
+    end;
+php_var_export(N) when is_integer(N) ->
+    integer_to_binary(N);
 php_var_export(B) when is_binary(B) ->
     Esc = binary:replace(B, <<"'">>, <<"\\'">>, [global]),
     <<"'", Esc/binary, "'">>;

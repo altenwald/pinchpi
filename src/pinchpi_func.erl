@@ -513,12 +513,10 @@ bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx) ->
                 case {get_call_stack(), IsInternal} of
                     {[{Fn, _DefL} | _], true} ->
                         {<<Fn/binary, "(): ">>, <<>>};
-                    {[{Fn, DefL} | _], false} ->
+                    {[{Fn, _DefL} | _], false} ->
                         {
                             <<Fn/binary, "(): ">>,
-                            <<", called in ", File/binary, " on line ", CallLine/binary,
-                                " and defined in ", File/binary, ":",
-                                (integer_to_binary(DefL))/binary>>
+                            <<", called in ", File/binary, " on line ", CallLine/binary>>
                         };
                     {[], _} ->
                         {<<>>, <<", called in ", File/binary, " on line ", CallLine/binary>>}

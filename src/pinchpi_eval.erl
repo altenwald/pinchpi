@@ -43,6 +43,7 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
 
 run_validated(AST, Opts) ->
     erlang:put(pinchpi_current_file, maps:get(file, Opts, <<"/eval">>)),
+    init_ini_opts(Opts),
     Ctx00 = hoist_functions(AST, pinchpi_context:new(Opts)),
     Ctx0 = emit_parser_warnings(Ctx00),
     try
@@ -72,6 +73,10 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_last_trace_args),
         erlang:erase(pinchpi_next_call_internal),
         erlang:erase(pinchpi_error_reporting),
+        erlang:erase(pinchpi_html_errors),
+        erlang:erase(pinchpi_docref_root),
+        erlang:erase(pinchpi_precision),
+        erlang:erase(pinchpi_serialize_precision),
         erlang:erase(pinchpi_memory_limit),
         erlang:erase(pinchpi_memory_limit_str),
         pinchpi_lib:handler_op(clear, exception),
@@ -2304,13 +2309,30 @@ format_uncaught(
                 _ ->
                     TraceBin = format_trace(erlang:get(pinchpi_last_trace)),
                     LocSuffix =
-                        case binary:match(Msg, <<" and defined in ">>) of
-                            nomatch -> <<" in ", File/binary, ":", LineBin/binary>>;
-                            _ -> <<>>
+                        case
+                            {
+                                binary:match(Msg, <<" and defined in ">>),
+                                binary:match(Msg, <<", called in ">>)
+                            }
+                        of
+                            {nomatch, nomatch} ->
+                                <<" in ", File/binary, ":", LineBin/binary>>;
+                            {nomatch, _} ->
+                                <<" and defined in ", File/binary, ":", LineBin/binary>>;
+                            _ ->
+                                <<>>
                         end,
-                    <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
-                        LocSuffix/binary, "\nStack trace:\n", TraceBin/binary, "  thrown in ",
-                        File/binary, " on line ", LineBin/binary, "\n">>
+                    case erlang:get(pinchpi_html_errors) of
+                        true ->
+                            <<Out/binary, "<br />\n<b>Fatal error</b>:  Uncaught ", Cls/binary,
+                                Sep/binary, LocSuffix/binary, "\nStack trace:\n", TraceBin/binary,
+                                "  thrown in <b>", File/binary, "</b> on line <b>", LineBin/binary,
+                                "</b><br />\n">>;
+                        _ ->
+                            <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
+                                LocSuffix/binary, "\nStack trace:\n", TraceBin/binary,
+                                "  thrown in ", File/binary, " on line ", LineBin/binary, "\n">>
+                    end
             end
     end;
 format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
@@ -2500,9 +2522,17 @@ emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
                 _ when (CurMask band Level) =/= 0 ->
                     Prefix = error_level_prefix(Level),
                     LineBin = integer_to_binary(Line),
+                    File = current_file(),
                     Formatted =
-                        <<"\n", Prefix/binary, ": ", Msg/binary, " in ", (current_file())/binary,
-                            " on line ", LineBin/binary, "\n">>,
+                        case erlang:get(pinchpi_html_errors) of
+                            true ->
+                                <<"<br />\n<b>", Prefix/binary, "</b>:  ", Msg/binary, " in <b>",
+                                    File/binary, "</b> on line <b>", LineBin/binary,
+                                    "</b><br />\n">>;
+                            _ ->
+                                <<"\n", Prefix/binary, ": ", Msg/binary, " in ", File/binary,
+                                    " on line ", LineBin/binary, "\n">>
+                        end,
                     {ok, pinchpi_context:write_output(Ctx2, Formatted)};
                 _ ->
                     {ok, Ctx2}
@@ -2530,13 +2560,47 @@ eval_include(Kind, RawPath, Ctx) ->
                 {error, _} -> {false, Ctx1}
             end;
         error when Kind =:= require orelse Kind =:= require_once ->
-            Msg = <<"Failed opening required '", RawPath/binary, "'">>,
-            throw_php_error(<<"Error">>, Msg, Ctx);
+            Line = current_line(),
+            FnTag = atom_to_binary(Kind),
+            WarnPrefix = format_docref_prefix(FnTag),
+            WarnMsg = <<WarnPrefix/binary, ": Failed to open stream: No such file or directory">>,
+            case emit_php_error_or_throw(2, WarnMsg, Line, Ctx) of
+                {{throw, _} = Sig, Ctx1} ->
+                    {Sig, Ctx1};
+                {ok, Ctx1} ->
+                    Msg =
+                        <<"Failed opening required '", RawPath/binary, "' (include_path='.')">>,
+                    throw_php_error(<<"Error">>, Msg, Ctx1)
+            end;
         error ->
             Line = current_line(),
             pinchpi_func:with_call_stack(<<"include">>, Line, [], fun() ->
                 emit_include_warnings(RawPath, Line, Ctx)
             end)
+    end.
+
+init_ini_opts(Opts) ->
+    maybe_put_ini(pinchpi_html_errors, html_errors, Opts),
+    maybe_put_ini(pinchpi_docref_root, docref_root, Opts),
+    maybe_put_ini(pinchpi_error_reporting, error_reporting, Opts),
+    maybe_put_ini(pinchpi_precision, precision, Opts),
+    maybe_put_ini(pinchpi_serialize_precision, serialize_precision, Opts).
+
+maybe_put_ini(ProcKey, OptKey, Opts) ->
+    case maps:find(OptKey, Opts) of
+        {ok, Val} -> erlang:put(ProcKey, Val);
+        error -> ok
+    end.
+
+format_docref_prefix(FnTag) ->
+    case {erlang:get(pinchpi_html_errors), erlang:get(pinchpi_docref_root)} of
+        {true, Root} when is_binary(Root), Root =/= <<>> ->
+            Slug = binary:replace(FnTag, <<"_">>, <<"-">>, [global]),
+            Href = <<Root/binary, "function.", Slug/binary, ".html">>,
+            <<FnTag/binary, "() [<a href='", Href/binary, "'>function.", Slug/binary,
+                ".html</a>]">>;
+        _ ->
+            <<FnTag/binary, "()">>
     end.
 
 emit_include_warnings(RawPath, Line, Ctx) ->
