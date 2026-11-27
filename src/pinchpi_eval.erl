@@ -572,10 +572,14 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GlobalStmt', vars := Vars}, Ctx)
     ),
     {undefined, Ctx1};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) ->
-    Ctx1 = lists:foldl(
+    Res = lists:foldl(
         fun
+            (_, {{throw, _}, _} = Err) ->
+                Err;
             (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, Acc) when is_binary(N) ->
-                pinchpi_context:unset_var(Acc, N);
+                Old = pinchpi_context:get_var(Acc, N),
+                Acc1 = pinchpi_context:unset_var(Acc, N),
+                pinchpi_object:maybe_destruct(Old, Acc1);
             (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NExpr}, Acc) ->
                 {NVal, Acc1} = eval_node(NExpr, Acc),
                 pinchpi_context:unset_var(Acc1, to_php_string(NVal));
@@ -595,7 +599,10 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) 
         Ctx,
         Vars
     ),
-    {undefined, Ctx1};
+    case Res of
+        {{throw, _} = Sig, CtxErr} -> {Sig, CtxErr};
+        Ctx1 -> {undefined, Ctx1}
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ConstDef',
@@ -625,6 +632,13 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx
                 {true, AccCtx}
             ) ->
                 isset_array_access(Target, Idx, AccCtx);
+            (
+                #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop},
+                {true, AccCtx}
+            ) ->
+                {Obj, Acc1} = eval_quiet(Target, AccCtx),
+                {PropName, Acc2} = resolve_member_name(Prop, Acc1),
+                pinchpi_object:isset_prop(Obj, PropName, Acc2);
             (E, {true, AccCtx}) ->
                 case eval_quiet(E, AccCtx) of
                     {{throw, _}, NextCtx} -> {false, NextCtx};
@@ -751,7 +765,20 @@ eval_node(
     Ctx
 ) ->
     {Val, Ctx1} = eval_node(L, Ctx),
-    {pinchpi_object:instance_of(Val, Class, Ctx1), Ctx1};
+    {ClsName, Ctx2} =
+        case is_map(Class) of
+            true ->
+                {CVal, NextC} = eval_node(Class, Ctx1),
+                case CVal of
+                    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := CN} ->
+                        {CN, NextC};
+                    _ ->
+                        {to_php_string(CVal), NextC}
+                end;
+            false ->
+                {Class, Ctx1}
+        end,
+    {pinchpi_object:instance_of(Val, ClsName, Ctx2), Ctx2};
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := yield_kv, left := KExpr, right := VExpr},
     Ctx
@@ -1809,7 +1836,12 @@ assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NameExpr}
     {NameVal, Ctx1} = eval_node(NameExpr, Ctx),
     {Val, pinchpi_context:set_var(Ctx1, to_php_string(NameVal), Val)};
 assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Val, Ctx) ->
-    {Val, pinchpi_context:set_var(Ctx, Name, Val)};
+    Old = pinchpi_context:get_var(Ctx, Name),
+    Ctx1 = pinchpi_context:set_var(Ctx, Name, Val),
+    case pinchpi_object:maybe_destruct(Old, Ctx1) of
+        {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+        Ctx2 -> {Val, Ctx2}
+    end;
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', nullsafe := true, line := L}, _Val, Ctx
 ) ->
@@ -2766,7 +2798,7 @@ with_quiet(Fun) ->
         end
     end.
 
--spec emit_php_error(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
+-spec emit_php_error(integer(), binary(), non_neg_integer(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
 emit_php_error(Level, Msg, Line, Ctx) ->
     case erlang:get(pinchpi_quiet) of
@@ -2777,7 +2809,7 @@ emit_php_error(Level, Msg, Line, Ctx) ->
             Ctx1
     end.
 
--spec emit_php_error_or_throw(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
+-spec emit_php_error_or_throw(integer(), binary(), non_neg_integer(), pinchpi_context:ctx()) ->
     {ok | {throw, term()}, pinchpi_context:ctx()}.
 emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
     Handled =

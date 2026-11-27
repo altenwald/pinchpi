@@ -15,6 +15,8 @@
     find_method/3,
     try_autoload/2,
     run_destructors/1,
+    maybe_destruct/2,
+    isset_prop/3,
     validate_class_inheritance/3
 ]).
 
@@ -1097,11 +1099,28 @@ run_prop_hook(ClassName, Obj, Params, Body, Args, Ctx) ->
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
 invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
-    case find_method(ClassName, Method, Ctx) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
-            run_prop_hook(ClassName, Obj, P, B, Args, Ctx);
-        error ->
-            {Fallback, Ctx}
+    ObjId = maps:get(id, Obj, 0),
+    PropKey =
+        case Args of
+            [{_, PropArg} | _] -> PropArg;
+            _ -> <<>>
+        end,
+    GuardKey = {pinchpi_magic_guard, ObjId, Method, PropKey},
+    case erlang:get(GuardKey) of
+        true ->
+            {Fallback, Ctx};
+        _ ->
+            case find_method(ClassName, Method, Ctx) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+                    erlang:put(GuardKey, true),
+                    try
+                        run_prop_hook(ClassName, Obj, P, B, Args, Ctx)
+                    after
+                        erlang:erase(GuardKey)
+                    end;
+                error ->
+                    {Fallback, Ctx}
+            end
     end.
 
 -spec set_normal_prop(
@@ -1115,12 +1134,21 @@ invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
 ) -> {term(), pinchpi_context:ctx()}.
 set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
     Key = resolve_write_prop_key(Prop, PropMap, Ctx),
-    case not maps:is_key(Key, PropMap) andalso find_method(ClassName, <<"__set">>, Ctx) of
+    GuardKey = {pinchpi_magic_guard, maps:get(id, Obj, 0), <<"__set">>, Prop},
+    UseMagic =
+        (not maps:is_key(Key, PropMap)) andalso
+            erlang:get(GuardKey) =:= undefined,
+    case UseMagic andalso find_method(ClassName, <<"__set">>, Ctx) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
-            {_, Ctx1} = run_prop_hook(
-                ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
-            ),
-            {Val, Ctx1};
+            erlang:put(GuardKey, true),
+            try
+                {_, Ctx1} = run_prop_hook(
+                    ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
+                ),
+                {Val, Ctx1}
+            after
+                erlang:erase(GuardKey)
+            end;
         _ ->
             Ctx1 =
                 case
@@ -1213,8 +1241,13 @@ static_access(RawClassName, <<"$", PropName/binary>>, Ctx0) when is_binary(RawCl
     case find_static_prop_owner(ClassName, PropName, Ctx) of
         {ok, OwnerCls, DefaultExpr} ->
             case erlang:get({pinchpi_static_prop, string:lowercase(OwnerCls), PropName}) of
-                {ok, StoredVal} -> {StoredVal, Ctx};
-                undefined -> eval_opt_expr(DefaultExpr, Ctx)
+                {ok, StoredVal} ->
+                    {StoredVal, Ctx};
+                undefined ->
+                    PrevCls = pinchpi_context:get_current_class(Ctx),
+                    Ctx1 = pinchpi_context:set_current_class(Ctx, OwnerCls),
+                    {Val, Ctx2} = eval_opt_expr(DefaultExpr, Ctx1),
+                    {Val, pinchpi_context:set_current_class(Ctx2, PrevCls)}
             end;
         not_found ->
             throw_obj_error(
@@ -1272,8 +1305,15 @@ set_static(RawClassName, <<"$", PropName/binary>>, Val, Ctx) when is_binary(RawC
     ClassName = resolve_class_ref(RawClassName, Ctx),
     case find_static_prop_owner(ClassName, PropName, Ctx) of
         {ok, OwnerCls, _DefaultExpr} ->
-            erlang:put({pinchpi_static_prop, string:lowercase(OwnerCls), PropName}, {ok, Val}),
-            {Val, Ctx};
+            Key = {pinchpi_static_prop, string:lowercase(OwnerCls), PropName},
+            Prev = erlang:get(Key),
+            erlang:put(Key, {ok, Val}),
+            Ctx1 =
+                case Prev of
+                    {ok, OldObj} -> maybe_destruct(OldObj, Ctx);
+                    _ -> Ctx
+                end,
+            {Val, Ctx1};
         not_found ->
             throw_obj_error(
                 <<"Access to undeclared static property ", ClassName/binary, "::$",
@@ -1416,8 +1456,12 @@ run_destructors(Ctx) ->
         Objs when is_list(Objs) ->
             lists:foldl(
                 fun(Obj, AccCtx) ->
-                    {_, NextCtx} = call_method(Obj, <<"__destruct">>, [], false, AccCtx),
-                    NextCtx
+                    case call_method(Obj, <<"__destruct">>, [], false, AccCtx) of
+                        {{throw, _}, NextCtx} ->
+                            emit_shutdown_dtor_warn(Obj, NextCtx);
+                        {_, NextCtx} ->
+                            NextCtx
+                    end
                 end,
                 Ctx,
                 Objs
@@ -1425,6 +1469,123 @@ run_destructors(Ctx) ->
         _ ->
             Ctx
     end.
+
+emit_shutdown_dtor_warn(#{class := Cls}, Ctx) ->
+    case find_method_owner(Cls, <<"__destruct">>, Ctx) of
+        {ok, #{visibility := Vis}, Owner} when Vis =/= public ->
+            VisBin = atom_to_binary(Vis, utf8),
+            Msg =
+                <<"Call to ", VisBin/binary, " ", Owner/binary,
+                    "::__destruct() from global scope during shutdown ignored">>,
+            PrevFile = erlang:put(pinchpi_current_file, <<"Unknown">>),
+            try
+                pinchpi_eval:emit_php_error(2, Msg, 0, Ctx)
+            after
+                case PrevFile of
+                    undefined -> erlang:erase(pinchpi_current_file);
+                    _ -> erlang:put(pinchpi_current_file, PrevFile)
+                end
+            end;
+        _ ->
+            Ctx
+    end;
+emit_shutdown_dtor_warn(_, Ctx) ->
+    Ctx.
+
+-spec isset_prop(term(), binary(), pinchpi_context:ctx()) -> {boolean(), pinchpi_context:ctx()}.
+isset_prop(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Props} = Obj,
+    PropName,
+    Ctx
+) ->
+    PropMap = read_props(Props, Ctx),
+    Visible = is_prop_visible(Cls, PropName, Ctx),
+    case Visible andalso find_prop_value(PropName, PropMap, Ctx) of
+        {ok, Val} ->
+            {deref_prop_val(Val, Ctx) =/= undefined, Ctx};
+        _ ->
+            {Res, Ctx1} = invoke_magic_prop(
+                Cls, <<"__isset">>, Obj, [{undefined, PropName}], false, Ctx
+            ),
+            {pinchpi_eval:to_php_bool(Res), Ctx1}
+    end;
+isset_prop(_, _PropName, Ctx) ->
+    {false, Ctx}.
+
+is_prop_visible(Cls, PropName, Ctx) ->
+    case find_prop_def_owner(Cls, PropName, Ctx) of
+        {ok, Owner, #{visibility := Vis}} ->
+            CurCls = pinchpi_context:get_current_class(Ctx),
+            check_visibility(Vis, Owner, CurCls, Ctx) =:= ok;
+        error ->
+            true
+    end.
+
+find_prop_def_owner(Cls, PropName, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{name := Canon, members := Ms} = Def} ->
+            case
+                [
+                    M
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Ms,
+                    N =:= PropName
+                ]
+            of
+                [P | _] ->
+                    {ok, Canon, P};
+                [] ->
+                    case maps:get(extends, Def, undefined) of
+                        Parent when is_binary(Parent) -> find_prop_def_owner(Parent, PropName, Ctx);
+                        _ -> error
+                    end
+            end;
+        error ->
+            error
+    end.
+
+-spec maybe_destruct(term(), pinchpi_context:ctx()) ->
+    pinchpi_context:ctx() | {{throw, term()}, pinchpi_context:ctx()}.
+maybe_destruct(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId} = Obj, Ctx
+) when is_integer(ObjId), ObjId > 0 ->
+    case erlang:get(pinchpi_destructors) of
+        Objs when is_list(Objs) ->
+            HasDtor = lists:any(fun(#{id := Id}) -> Id =:= ObjId end, Objs),
+            case HasDtor andalso (not obj_is_referenced(ObjId, Ctx)) of
+                true ->
+                    Rest = [O || #{id := Id} = O <- Objs, Id =/= ObjId],
+                    erlang:put(pinchpi_destructors, Rest),
+                    case call_method(Obj, <<"__destruct">>, [], false, Ctx) of
+                        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+                        {_, Ctx1} -> Ctx1
+                    end;
+                false ->
+                    Ctx
+            end;
+        _ ->
+            Ctx
+    end;
+maybe_destruct(_, Ctx) ->
+    Ctx.
+
+obj_is_referenced(ObjId, Ctx) ->
+    StaticVals = [V || {{pinchpi_static_prop, _, _}, {ok, V}} <- erlang:get()],
+    has_obj_id(ObjId, Ctx) orelse has_obj_id(ObjId, StaticVals).
+
+has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}) ->
+    true;
+has_obj_id(ObjId, Map) when is_map(Map) ->
+    maps:fold(
+        fun(_K, V, Acc) -> Acc orelse has_obj_id(ObjId, V) end,
+        false,
+        Map
+    );
+has_obj_id(ObjId, List) when is_list(List) ->
+    lists:any(fun(E) -> has_obj_id(ObjId, E) end, List);
+has_obj_id(ObjId, Tuple) when is_tuple(Tuple) ->
+    has_obj_id(ObjId, tuple_to_list(Tuple));
+has_obj_id(_, _) ->
+    false.
 
 -spec run_constructor(
     pinchpi_struct:struct_map(),
@@ -1872,6 +2033,13 @@ init_hierarchy_props(#{name := CanonName, members := Members} = ClassDef, Ctx) -
 init_prop_defaults([], _OwnerCls, Acc, Ctx) ->
     {Acc, Ctx};
 init_prop_defaults(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', static := true} | Rest],
+    OwnerCls,
+    Acc,
+    Ctx
+) ->
+    init_prop_defaults(Rest, OwnerCls, Acc, Ctx);
+init_prop_defaults(
     [
         #{
             '__struct__' := 'Elixir.PinchPi.AST.PropDef',
@@ -1885,13 +2053,16 @@ init_prop_defaults(
     Acc,
     Ctx
 ) ->
-    {Val, Ctx1} = eval_opt_expr(Def, Ctx),
+    PrevCls = pinchpi_context:get_current_class(Ctx),
+    Ctx0 = pinchpi_context:set_current_class(Ctx, OwnerCls),
+    {Val, Ctx1} = eval_opt_expr(Def, Ctx0),
+    Ctx2 = pinchpi_context:set_current_class(Ctx1, PrevCls),
     Key =
         case Vis of
             private -> priv_prop_key(OwnerCls, Name);
             _ -> Name
         end,
-    init_prop_defaults(Rest, OwnerCls, Acc#{Key => Val}, Ctx1);
+    init_prop_defaults(Rest, OwnerCls, Acc#{Key => Val}, Ctx2);
 init_prop_defaults([_ | Rest], OwnerCls, Acc, Ctx) ->
     init_prop_defaults(Rest, OwnerCls, Acc, Ctx).
 
@@ -2043,7 +2214,7 @@ validate_class_inheritance(ClassName, ClassDef, Ctx) ->
     Members = maps:get(members, ClassDef, []),
     ClsLine = maps:get(line, ClassDef, 1),
     Parent = maps:get(extends, ClassDef, undefined),
-    Ifaces = maps:get(implements, ClassDef, []),
+    Ifaces = collect_all_ifaces(ClassDef, Ctx),
     IsAbs = maps:get(is_abstract, ClassDef, false),
     Checks = [
         fun() -> check_dup_consts(ClassName, Members, #{}) end,
@@ -2051,6 +2222,7 @@ validate_class_inheritance(ClassName, ClassDef, Ctx) ->
         fun() -> check_method_overrides(ClassName, Members, Parent, Ctx) end,
         fun() -> check_const_overrides(ClassName, ClsLine, Members, Parent, Ctx) end,
         fun() -> check_iface_method_vis(ClassName, Members, Ifaces, Ctx) end,
+        fun() -> check_traversable(ClassName, ClsLine, ClassDef, Ctx) end,
         fun() -> check_unimplemented_abstracts(IsAbs, ClassName, ClsLine, ClassDef, Ctx) end
     ],
     run_checks(Checks).
@@ -2145,6 +2317,24 @@ check_const_vis_rule(Cls, CName, Line, private, AncCls, protected) ->
         Line};
 check_const_vis_rule(_Cls, _CName, _Line, _Vis, _AncCls, _AncVis) ->
     ok.
+
+check_traversable(Cls, ClsLine, Def, Ctx) ->
+    Ifaces = [string:lowercase(I) || I <- maps:get(implements, Def, [])],
+    HasTrav = lists:member(<<"traversable">>, Ifaces),
+    HasIter =
+        is_subclass_or_impl(Cls, <<"Iterator">>, Ctx) orelse
+            is_subclass_or_impl(Cls, <<"IteratorAggregate">>, Ctx) orelse
+            lists:member(<<"iterator">>, Ifaces) orelse
+            lists:member(<<"iteratoraggregate">>, Ifaces),
+    case HasTrav andalso (not HasIter) of
+        true ->
+            {fatal,
+                <<"Class ", Cls/binary, " must implement interface Traversable as part of either ",
+                    "Iterator or IteratorAggregate">>,
+                ClsLine};
+        false ->
+            ok
+    end.
 
 check_unimplemented_abstracts(true, _Cls, _ClsLine, _Def, _Ctx) ->
     ok;
@@ -2420,11 +2610,42 @@ check_sig_compat(Cls, M, AncCls, AncM, Line) ->
         false ->
             MName = maps:get(name, M),
             AncName = maps:get(name, AncM),
+            PStr = format_params_sig(Params),
+            AncPStr = format_params_sig(AncParams),
             {fatal,
-                <<"Declaration of ", Cls/binary, "::", MName/binary, "() must be compatible with ",
-                    AncCls/binary, "::", AncName/binary, "()">>,
+                <<"Declaration of ", Cls/binary, "::", MName/binary, "(", PStr/binary,
+                    ") must be compatible with ", AncCls/binary, "::", AncName/binary, "(",
+                    AncPStr/binary, ")">>,
                 Line}
     end.
+
+format_params_sig(Params) ->
+    iolist_to_binary(lists:join(<<", ">>, [format_one_param(P) || P <- Params])).
+
+format_one_param(P) ->
+    Name = maps:get(name, P, <<>>),
+    Prefix =
+        case maps:get(by_ref, P, false) of
+            true -> <<"&$">>;
+            false -> <<"$">>
+        end,
+    Base = <<Prefix/binary, Name/binary>>,
+    case maps:get(default, P, undefined) of
+        undefined ->
+            Base;
+        #{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := V} ->
+            VBin = format_param_lit(V),
+            <<Base/binary, " = ", VBin/binary>>;
+        _ ->
+            <<Base/binary, " = ...">>
+    end.
+
+format_param_lit(undefined) -> <<"null">>;
+format_param_lit(true) -> <<"true">>;
+format_param_lit(false) -> <<"false">>;
+format_param_lit(V) when is_integer(V) -> integer_to_binary(V);
+format_param_lit(V) when is_binary(V) -> <<"'", V/binary, "'">>;
+format_param_lit(_) -> <<"...">>.
 
 param_counts(Params) ->
     lists:foldl(
@@ -2474,6 +2695,32 @@ check_iface_method_vis(Cls, Members, [Iface | Rest], Ctx) ->
     case check_one_iface_vis(Cls, Members, Iface, Ctx) of
         ok -> check_iface_method_vis(Cls, Members, Rest, Ctx);
         Err -> Err
+    end.
+
+collect_all_ifaces(Def, Ctx) ->
+    Own = maps:get(implements, Def, []),
+    ParentIfaces =
+        case maps:get(extends, Def, undefined) of
+            P when is_binary(P) ->
+                case pinchpi_context:get_class(Ctx, P) of
+                    {ok, PDef} -> collect_all_ifaces(PDef, Ctx);
+                    error -> []
+                end;
+            _ ->
+                []
+        end,
+    expand_iface_parents(Own ++ ParentIfaces, Ctx, []).
+
+expand_iface_parents([], _Ctx, Acc) ->
+    lists:reverse(Acc);
+expand_iface_parents([Iface | Rest], Ctx, Acc) ->
+    case pinchpi_context:get_class(Ctx, Iface) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef', extends := Exts}} when
+            is_list(Exts)
+        ->
+            expand_iface_parents(Exts ++ Rest, Ctx, [Iface | Acc]);
+        _ ->
+            expand_iface_parents(Rest, Ctx, [Iface | Acc])
     end.
 
 check_one_iface_vis(Cls, Members, Iface, Ctx) ->

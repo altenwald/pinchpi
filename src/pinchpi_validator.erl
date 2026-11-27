@@ -274,6 +274,20 @@ validate_interface_members(
                     "() cannot contain body">>
             )
     end;
+validate_interface_members(
+    Iface,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := CName, line := L} = C | Rest]
+) ->
+    case maps:get(visibility, C, public) of
+        public ->
+            validate_interface_members(Iface, Rest);
+        _ ->
+            fail(
+                L,
+                <<"Access type for interface constant ", Iface/binary, "::", CName/binary,
+                    " must be public">>
+            )
+    end;
 validate_interface_members(Iface, [_ | Rest]) ->
     validate_interface_members(Iface, Rest).
 
