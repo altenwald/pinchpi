@@ -96,6 +96,7 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_display_errors),
         erlang:erase(pinchpi_xmlrpc_errors),
         erlang:erase(pinchpi_umask),
+        erlang:erase(pinchpi_strtok_state),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -313,6 +314,8 @@ eval_node(
                         value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
                     }),
                     pinchpi_object:call_method(Arr, <<"offsetGet">>, [Arg], false, Ctx2);
+                false when is_binary(Arr) andalso is_binary(Key) ->
+                    eval_string_offset(Arr, Key, Line, Ctx2);
                 false ->
                     Ctx3 = warn_invalid_index(Arr, Key, Line, Ctx2),
                     {eval_index_get(Arr, Key), Ctx3}
@@ -761,6 +764,12 @@ eval_node(
         true -> unsupported_binop_error('%', LVal, RVal, Ctx2);
         false -> eval_mod_op(LVal, RVal, Line, Ctx2)
     end;
+eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx
+) when
+    Op =:= '&&' orelse Op =:= 'and' orelse Op =:= '||' orelse Op =:= 'or'
+->
+    eval_short_circuit(Op, L, R, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
@@ -891,6 +900,8 @@ isset_array_access(Target, Idx, Ctx) ->
                         {ok, V} -> {V =/= undefined, Ctx3};
                         error -> {false, Ctx3}
                     end;
+                false when is_binary(Container) ->
+                    {isset_string_offset(Container, Key), Ctx2};
                 false ->
                     {false, Ctx2}
             end
@@ -2050,6 +2061,62 @@ apply_inc_dec(post_dec, Old) when is_number(Old) ->
     {normalize_php_num(Old - 1), Old};
 apply_inc_dec(Op, Old) ->
     apply_inc_dec(Op, to_php_arith_num(Old)).
+
+eval_string_offset(Arr, Key, Line, Ctx) ->
+    case parse_php_num_strict(Key) of
+        {ok, N} ->
+            {eval_index_get(Arr, trunc(N)), Ctx};
+        error ->
+            case parse_php_leading_num(Key) of
+                {ok, N} ->
+                    Ctx1 = warn_invalid_index(Arr, Key, Line, Ctx),
+                    {eval_index_get(Arr, trunc(N)), Ctx1};
+                error ->
+                    throw_php_error(
+                        <<"TypeError">>,
+                        <<"Cannot access offset of type string on string">>,
+                        Ctx
+                    )
+            end
+    end.
+
+isset_string_offset(Container, I) when is_integer(I) ->
+    I >= 0 andalso I < byte_size(Container);
+isset_string_offset(Container, B) when is_binary(B) ->
+    case parse_php_num_strict(B) of
+        {ok, N} ->
+            I = trunc(N),
+            I >= 0 andalso I < byte_size(Container);
+        error ->
+            false
+    end;
+isset_string_offset(_Container, _Key) ->
+    false.
+
+eval_short_circuit(Op, L, R, Ctx) ->
+    IsAnd = (Op =:= '&&') orelse (Op =:= 'and'),
+    case eval_node(L, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {LVal, Ctx1} ->
+            eval_short_circuit_rhs(IsAnd, to_php_bool(LVal), R, Ctx1)
+    end.
+
+eval_short_circuit_rhs(true, false, _R, Ctx) ->
+    {false, Ctx};
+eval_short_circuit_rhs(false, true, _R, Ctx) ->
+    {true, Ctx};
+eval_short_circuit_rhs(_IsAnd, _LBool, R, Ctx) ->
+    case eval_node(R, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {RVal, Ctx1} -> {to_php_bool(RVal), Ctx1}
+    end.
 
 -spec eval_binop(atom(), term(), term()) -> term().
 eval_binop(

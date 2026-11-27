@@ -4,14 +4,19 @@
     dispatch/2,
     explode/2,
     implode/2,
-    sprintf/2
+    sprintf/2,
+    highlight_php/1
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"urldecode">>, [S]) when is_binary(S) ->
-    {ok, php_urldecode(S)};
+    {ok, php_urldecode(S, true)};
 dispatch(<<"urlencode">>, [S]) when is_binary(S) ->
-    {ok, php_urlencode(S)};
+    {ok, php_urlencode(S, urlencode)};
+dispatch(<<"rawurldecode">>, [S]) when is_binary(S) ->
+    {ok, php_urldecode(S, false)};
+dispatch(<<"rawurlencode">>, [S]) when is_binary(S) ->
+    {ok, php_urlencode(S, raw)};
 dispatch(<<"strlen">>, [S]) when is_binary(S) ->
     {ok, byte_size(S)};
 dispatch(<<"strlen">>, [V]) when is_number(V) orelse is_boolean(V) orelse V =:= undefined ->
@@ -104,7 +109,46 @@ dispatch(<<"strcmp">>, [A, B]) when is_binary(A) andalso is_binary(B) ->
 dispatch(<<"strcasecmp">>, [A, B]) when is_binary(A) andalso is_binary(B) ->
     {ok, cmp_bin(string:lowercase(A), string:lowercase(B))};
 dispatch(<<"strncmp">>, [A, B, N]) when is_binary(A) andalso is_binary(B) andalso is_integer(N) ->
-    {ok, cmp_bin(binary:part(A, 0, min(N, byte_size(A))), binary:part(B, 0, min(N, byte_size(B))))};
+    {ok, cmp_prefix(A, B, N, false)};
+dispatch(<<"strncasecmp">>, [A, B, N]) when
+    is_binary(A) andalso is_binary(B) andalso is_integer(N)
+->
+    {ok, cmp_prefix(A, B, N, true)};
+dispatch(<<"strtok">>, [Str, Tok]) when is_binary(Str) andalso is_binary(Tok) ->
+    {ok, php_strtok(Str, Tok)};
+dispatch(<<"strtok">>, [Tok]) when is_binary(Tok) ->
+    case erlang:get(pinchpi_strtok_state) of
+        Bin when is_binary(Bin) -> {ok, php_strtok(Bin, Tok)};
+        _ -> {ok, false}
+    end;
+dispatch(<<"strrchr">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+    case Needle of
+        <<C, _/binary>> -> {ok, php_strrchr(Hay, C)};
+        <<>> -> {ok, false}
+    end;
+dispatch(<<"strrchr">>, [Hay, Needle]) when is_binary(Hay) andalso is_integer(Needle) ->
+    {ok, php_strrchr(Hay, Needle band 255)};
+dispatch(<<"quotemeta">>, [S]) when is_binary(S) ->
+    {ok, php_quotemeta(S)};
+dispatch(<<"strtr">>, [S, From, To]) when
+    is_binary(S) andalso is_binary(From) andalso is_binary(To)
+->
+    {ok, php_strtr3(S, From, To)};
+dispatch(<<"strtr">>, [S, Pairs]) when is_binary(S) ->
+    {ok, php_strtr2(S, Pairs)};
+dispatch(<<"addslashes">>, [S]) when is_binary(S) ->
+    {ok, php_addslashes(S)};
+dispatch(<<"stripslashes">>, [S]) when is_binary(S) ->
+    {ok, php_stripslashes(S)};
+dispatch(<<"uniqid">>, []) ->
+    {ok, php_uniqid(<<>>, false)};
+dispatch(<<"uniqid">>, [Prefix]) when is_binary(Prefix) ->
+    {ok, php_uniqid(Prefix, false)};
+dispatch(<<"uniqid">>, [Prefix, MoreEntropy]) when is_binary(Prefix) ->
+    {ok, php_uniqid(Prefix, MoreEntropy)};
+dispatch(<<"usleep">>, [Micros]) when is_integer(Micros) andalso Micros >= 0 ->
+    timer:sleep(Micros div 1000),
+    {ok, undefined};
 dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->
     {ok, sprintf(Fmt, Args)};
 dispatch(<<"chr">>, [Code]) when is_integer(Code) ->
@@ -216,6 +260,162 @@ do_html_dec(<<"&nbsp;", Rest/binary>>, Flags, false, Acc) ->
 do_html_dec(<<C, Rest/binary>>, Flags, SB, Acc) ->
     do_html_dec(Rest, Flags, SB, <<Acc/binary, C>>).
 
+-spec highlight_php(binary()) -> binary().
+highlight_php(Code) ->
+    Tokens = hl_html(Code, []),
+    Merged = hl_merge(Tokens, []),
+    Body = iolist_to_binary([hl_render(Kind, Txt) || {Kind, Txt} <- Merged]),
+    <<"<pre><code style=\"color: #000000\">", Body/binary, "</code></pre>">>.
+
+hl_html(<<>>, Acc) ->
+    lists:reverse(Acc);
+hl_html(<<"<?php", Rest/binary>>, Acc) ->
+    {Ws, Rest1} = hl_take_ws(Rest, <<>>),
+    hl_php(Rest1, [{default, <<"<?php", Ws/binary>>} | Acc]);
+hl_html(Bin, Acc) ->
+    case binary:split(Bin, <<"<?php">>) of
+        [Html, Rest] ->
+            {Ws, Rest1} = hl_take_ws(Rest, <<>>),
+            hl_php(Rest1, [{default, <<"<?php", Ws/binary>>}, {html, Html} | Acc]);
+        [Html] ->
+            lists:reverse([{html, Html} | Acc])
+    end.
+
+hl_php(<<>>, Acc) ->
+    lists:reverse(Acc);
+hl_php(<<"?>", Rest/binary>>, Acc) ->
+    hl_html(Rest, [{default, <<"?>">>} | Acc]);
+hl_php(<<"//", Rest/binary>>, Acc) ->
+    {Com, Rem} = hl_take_until_nl(Rest, <<"//">>),
+    hl_php(Rem, [{comment, Com} | Acc]);
+hl_php(<<"#", Rest/binary>>, Acc) ->
+    {Com, Rem} = hl_take_until_nl(Rest, <<"#">>),
+    hl_php(Rem, [{comment, Com} | Acc]);
+hl_php(<<"/*", Rest/binary>>, Acc) ->
+    case binary:split(Rest, <<"*/">>) of
+        [Body, Rem] -> hl_php(Rem, [{comment, <<"/*", Body/binary, "*/">>} | Acc]);
+        [Body] -> lists:reverse([{comment, <<"/*", Body/binary>>} | Acc])
+    end;
+hl_php(<<"'", Rest/binary>>, Acc) ->
+    {Str, Rem} = hl_take_sq(Rest, <<"'">>),
+    hl_php(Rem, [{string, Str} | Acc]);
+hl_php(<<"\"", Rest/binary>>, Acc) ->
+    {Tokens, Rem} = hl_take_dq(Rest, <<"\"">>, []),
+    hl_php(Rem, Tokens ++ Acc);
+hl_php(<<"$", C, Rest/binary>>, Acc) when
+    (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse C =:= $_
+->
+    {Ident, Rem} = hl_take_ident(Rest, <<$$, C>>),
+    {Ws, Rem1} = hl_take_ws(Rem, <<>>),
+    hl_php(Rem1, [{default, <<Ident/binary, Ws/binary>>} | Acc]);
+hl_php(<<C, Rest/binary>>, Acc) when
+    (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse C =:= $_
+->
+    {Ident, Rem} = hl_take_ident(Rest, <<C>>),
+    {Ws, Rem1} = hl_take_ws(Rem, <<>>),
+    Kind =
+        case hl_is_keyword(string:lowercase(Ident)) of
+            true -> keyword;
+            false -> default
+        end,
+    hl_php(Rem1, [{Kind, <<Ident/binary, Ws/binary>>} | Acc]);
+hl_php(<<C, Rest/binary>>, Acc) when C =:= $\s orelse C =:= $\t orelse C =:= $\r orelse C =:= $\n ->
+    {Ws, Rem} = hl_take_ws(Rest, <<C>>),
+    hl_php(Rem, [{default, Ws} | Acc]);
+hl_php(<<C, Rest/binary>>, Acc) ->
+    {Ws, Rem} = hl_take_ws(Rest, <<>>),
+    hl_php(Rem, [{keyword, <<C, Ws/binary>>} | Acc]).
+
+hl_take_ws(<<C, Rest/binary>>, Acc) when
+    C =:= $\s orelse C =:= $\t orelse C =:= $\r orelse C =:= $\n
+->
+    hl_take_ws(Rest, <<Acc/binary, C>>);
+hl_take_ws(Rest, Acc) ->
+    {Acc, Rest}.
+
+hl_take_until_nl(<<$\n, _/binary>> = Rest, Acc) -> {Acc, Rest};
+hl_take_until_nl(<<C, Rest/binary>>, Acc) -> hl_take_until_nl(Rest, <<Acc/binary, C>>);
+hl_take_until_nl(<<>>, Acc) -> {Acc, <<>>}.
+
+hl_take_sq(<<"\\'", Rest/binary>>, Acc) -> hl_take_sq(Rest, <<Acc/binary, "\\'">>);
+hl_take_sq(<<"\\\\", Rest/binary>>, Acc) -> hl_take_sq(Rest, <<Acc/binary, "\\\\">>);
+hl_take_sq(<<"'", Rest/binary>>, Acc) -> {<<Acc/binary, "'">>, Rest};
+hl_take_sq(<<C, Rest/binary>>, Acc) -> hl_take_sq(Rest, <<Acc/binary, C>>);
+hl_take_sq(<<>>, Acc) -> {Acc, <<>>}.
+
+hl_take_dq(<<"\\\"", Rest/binary>>, Buf, Acc) ->
+    hl_take_dq(Rest, <<Buf/binary, "\\\"">>, Acc);
+hl_take_dq(<<"\\\\", Rest/binary>>, Buf, Acc) ->
+    hl_take_dq(Rest, <<Buf/binary, "\\\\">>, Acc);
+hl_take_dq(<<"\"", Rest/binary>>, Buf, Acc) ->
+    {[{string, <<Buf/binary, "\"">>} | Acc], Rest};
+hl_take_dq(<<"$", C, Rest/binary>>, Buf, Acc) when
+    (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse C =:= $_
+->
+    {Ident, Rem} = hl_take_ident(Rest, <<$$, C>>),
+    Acc1 =
+        case Buf of
+            <<>> -> [{default, Ident} | Acc];
+            _ -> [{default, Ident}, {string, Buf} | Acc]
+        end,
+    hl_take_dq(Rem, <<>>, Acc1);
+hl_take_dq(<<C, Rest/binary>>, Buf, Acc) ->
+    hl_take_dq(Rest, <<Buf/binary, C>>, Acc);
+hl_take_dq(<<>>, Buf, Acc) ->
+    {[{string, Buf} | Acc], <<>>}.
+
+hl_take_ident(<<C, Rest/binary>>, Acc) when
+    (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse
+        (C >= $0 andalso C =< $9) orelse C =:= $_
+->
+    hl_take_ident(Rest, <<Acc/binary, C>>);
+hl_take_ident(Rest, Acc) ->
+    {Acc, Rest}.
+
+hl_is_keyword(K) ->
+    lists:member(K, [
+        <<"echo">>,
+        <<"print">>,
+        <<"if">>,
+        <<"else">>,
+        <<"elseif">>,
+        <<"while">>,
+        <<"for">>,
+        <<"foreach">>,
+        <<"function">>,
+        <<"return">>,
+        <<"class">>,
+        <<"new">>,
+        <<"const">>,
+        <<"var">>,
+        <<"public">>,
+        <<"private">>,
+        <<"protected">>,
+        <<"static">>,
+        <<"true">>,
+        <<"false">>,
+        <<"null">>
+    ]).
+
+hl_merge([], Acc) ->
+    lists:reverse(Acc);
+hl_merge([{K, T1}, {K, T2} | Rest], Acc) ->
+    hl_merge([{K, <<T1/binary, T2/binary>>} | Rest], Acc);
+hl_merge([H | Rest], Acc) ->
+    hl_merge(Rest, [H | Acc]).
+
+hl_render(html, Txt) ->
+    do_htmlentities(Txt, 0, <<"UTF-8">>);
+hl_render(Kind, Txt) ->
+    Color = hl_color(Kind),
+    Esc = do_htmlentities(Txt, 0, <<"UTF-8">>),
+    <<"<span style=\"color: ", Color/binary, "\">", Esc/binary, "</span>">>.
+
+hl_color(default) -> <<"#0000BB">>;
+hl_color(keyword) -> <<"#007700">>;
+hl_color(string) -> <<"#DD0000">>;
+hl_color(comment) -> <<"#FF9900">>.
+
 -spec explode(binary(), binary()) -> pinchpi_array:php_array().
 explode(Sep, S) ->
     Parts = binary:split(S, Sep, [global]),
@@ -228,45 +428,152 @@ implode(Sep, Arr) ->
 
 -spec sprintf(binary(), [term()]) -> binary().
 sprintf(Fmt, Args) ->
-    sprintf_loop(Fmt, Args, <<>>).
+    sprintf_loop(Fmt, Args, 1, <<>>).
 
--spec sprintf_loop(binary(), [term()], binary()) -> binary().
-sprintf_loop(<<>>, _Args, Acc) ->
+-spec sprintf_loop(binary(), [term()], pos_integer(), binary()) -> binary().
+sprintf_loop(<<>>, _AllArgs, _NextIdx, Acc) ->
     Acc;
-sprintf_loop(<<$%, $%, Rest/binary>>, Args, Acc) ->
-    sprintf_loop(Rest, Args, <<Acc/binary, $%>>);
-sprintf_loop(<<$%, Rest/binary>>, [Arg | Args], Acc) ->
-    {Formatted, Rest1} = format_spec(Rest, Arg),
-    sprintf_loop(Rest1, Args, <<Acc/binary, Formatted/binary>>);
-sprintf_loop(<<C, Rest/binary>>, Args, Acc) ->
-    sprintf_loop(Rest, Args, <<Acc/binary, C>>).
+sprintf_loop(<<$%, $%, Rest/binary>>, AllArgs, NextIdx, Acc) ->
+    sprintf_loop(Rest, AllArgs, NextIdx, <<Acc/binary, $%>>);
+sprintf_loop(<<$%, Rest/binary>>, AllArgs, NextIdx, Acc) ->
+    {PosOpt, Rest1} = parse_spec_pos(Rest),
+    {ArgIdx, NextIdx1} =
+        case PosOpt of
+            0 ->
+                Msg =
+                    <<"Argument number specifier must be greater than zero ",
+                        "and less than 2147483647">>,
+                erlang:error({value_error, Msg});
+            P when is_integer(P) -> {P, NextIdx};
+            none ->
+                {NextIdx, NextIdx + 1}
+        end,
+    Arg =
+        case ArgIdx =< length(AllArgs) of
+            true -> lists:nth(ArgIdx, AllArgs);
+            false -> undefined
+        end,
+    {Flags, Rest2} = parse_spec_flags(Rest1, #{}),
+    {Width, Rest3} = parse_spec_int(Rest2),
+    {Prec, Rest4} = parse_spec_prec(Rest3),
+    {Formatted, Rest5} = format_spec_full(Rest4, Arg, Flags, Width, Prec),
+    sprintf_loop(Rest5, AllArgs, NextIdx1, <<Acc/binary, Formatted/binary>>);
+sprintf_loop(<<C, Rest/binary>>, AllArgs, NextIdx, Acc) ->
+    sprintf_loop(Rest, AllArgs, NextIdx, <<Acc/binary, C>>).
 
--spec format_spec(binary(), term()) -> {binary(), binary()}.
-format_spec(<<$s, Rest/binary>>, Arg) ->
-    {to_bin(Arg), Rest};
-format_spec(<<$d, Rest/binary>>, Arg) ->
-    {integer_to_binary(to_int(Arg)), Rest};
-format_spec(<<$i, Rest/binary>>, Arg) ->
-    {integer_to_binary(to_int(Arg)), Rest};
-format_spec(<<$f, Rest/binary>>, Arg) ->
-    {iolist_to_binary(io_lib:format("~.6f", [to_float_val(Arg)])), Rest};
-format_spec(<<$., D, $f, Rest/binary>>, Arg) when D >= $0 andalso D =< $9 ->
-    Prec = D - $0,
-    {float_to_binary(to_float_val(Arg), [{decimals, Prec}]), Rest};
-format_spec(<<$x, Rest/binary>>, Arg) ->
-    {string:lowercase(integer_to_binary(to_int(Arg), 16)), Rest};
-format_spec(<<$X, Rest/binary>>, Arg) ->
-    {integer_to_binary(to_int(Arg), 16), Rest};
-format_spec(<<$o, Rest/binary>>, Arg) ->
-    {integer_to_binary(to_int(Arg), 8), Rest};
-format_spec(<<$b, Rest/binary>>, Arg) ->
-    {integer_to_binary(to_int(Arg), 2), Rest};
-format_spec(<<$c, Rest/binary>>, Arg) ->
+parse_spec_pos(Bin) ->
+    case parse_spec_int(Bin) of
+        {N, <<$$, Rest/binary>>} when is_integer(N) -> {N, Rest};
+        _ -> {none, Bin}
+    end.
+
+parse_spec_flags(<<$-, Rest/binary>>, F) -> parse_spec_flags(Rest, F#{left => true});
+parse_spec_flags(<<$0, Rest/binary>>, F) -> parse_spec_flags(Rest, F#{zero => true});
+parse_spec_flags(<<$+, Rest/binary>>, F) -> parse_spec_flags(Rest, F#{plus => true});
+parse_spec_flags(<<$\s, Rest/binary>>, F) -> parse_spec_flags(Rest, F#{space => true});
+parse_spec_flags(Bin, F) -> {F, Bin}.
+
+parse_spec_int(Bin) ->
+    take_spec_digits(Bin, <<>>).
+
+take_spec_digits(<<C, Rest/binary>>, Acc) when C >= $0 andalso C =< $9 ->
+    take_spec_digits(Rest, <<Acc/binary, C>>);
+take_spec_digits(Rest, <<>>) ->
+    {none, Rest};
+take_spec_digits(Rest, Acc) ->
+    {binary_to_integer(Acc), Rest}.
+
+parse_spec_prec(<<$., Rest/binary>>) ->
+    case parse_spec_int(Rest) of
+        {none, Rem} -> {0, Rem};
+        {N, Rem} -> {N, Rem}
+    end;
+parse_spec_prec(Bin) ->
+    {none, Bin}.
+
+format_spec_full(<<$s, Rest/binary>>, Arg, Flags, Width, Prec) ->
+    S0 = to_bin(Arg),
+    S1 =
+        case Prec of
+            N when is_integer(N) andalso N >= 0 andalso byte_size(S0) > N ->
+                binary:part(S0, 0, N);
+            _ ->
+                S0
+        end,
+    {pad_spec(S1, Flags, Width, $\s), Rest};
+format_spec_full(<<Spec, Rest/binary>>, Arg, Flags, Width, _Prec) when
+    Spec =:= $d orelse Spec =:= $i
+->
+    I = to_int(Arg),
+    {pad_signed_num(integer_to_binary(abs(I)), I < 0, Flags, Width), Rest};
+format_spec_full(<<$f, Rest/binary>>, Arg, Flags, Width, Prec) ->
+    F = to_float_val(Arg),
+    P =
+        case Prec of
+            N when is_integer(N) -> N;
+            none -> 6
+        end,
+    Fmt = "~." ++ integer_to_list(P) ++ "f",
+    Raw = iolist_to_binary(io_lib:format(Fmt, [abs(F)])),
+    {pad_signed_num(Raw, F < 0, Flags, Width), Rest};
+format_spec_full(<<Spec, Rest/binary>>, Arg, Flags, Width, _Prec) when
+    Spec =:= $g orelse Spec =:= $G
+->
+    F = to_float_val(Arg),
+    Raw =
+        case F of
+            _ when F >= 1.7976931348623157e308 -> <<"INF">>;
+            _ when F =< -1.7976931348623157e308 -> <<"-INF">>;
+            _ -> pinchpi_lib_misc:format_php_float(F)
+        end,
+    {pad_spec(Raw, Flags, Width, $\s), Rest};
+format_spec_full(<<$x, Rest/binary>>, Arg, Flags, Width, _Prec) ->
+    S = string:lowercase(integer_to_binary(to_int(Arg), 16)),
+    {pad_spec(S, Flags, Width, pad_char(Flags)), Rest};
+format_spec_full(<<$X, Rest/binary>>, Arg, Flags, Width, _Prec) ->
+    S = integer_to_binary(to_int(Arg), 16),
+    {pad_spec(S, Flags, Width, pad_char(Flags)), Rest};
+format_spec_full(<<$o, Rest/binary>>, Arg, Flags, Width, _Prec) ->
+    S = integer_to_binary(to_int(Arg), 8),
+    {pad_spec(S, Flags, Width, pad_char(Flags)), Rest};
+format_spec_full(<<$b, Rest/binary>>, Arg, Flags, Width, _Prec) ->
+    S = integer_to_binary(to_int(Arg), 2),
+    {pad_spec(S, Flags, Width, pad_char(Flags)), Rest};
+format_spec_full(<<$c, Rest/binary>>, Arg, _Flags, _Width, _Prec) ->
     {<<(to_int(Arg) band 255)>>, Rest};
-format_spec(<<C, Rest/binary>>, Arg) ->
+format_spec_full(<<C, Rest/binary>>, Arg, _Flags, _Width, _Prec) ->
     {<<(to_bin(Arg))/binary, C>>, Rest};
-format_spec(<<>>, _Arg) ->
+format_spec_full(<<>>, _Arg, _Flags, _Width, _Prec) ->
     {<<>>, <<>>}.
+
+pad_char(#{left := true}) -> $\s;
+pad_char(#{zero := true}) -> $0;
+pad_char(_) -> $\s.
+
+pad_signed_num(AbsBin, IsNeg, Flags, Width) ->
+    Sign =
+        case IsNeg of
+            true -> <<"-">>;
+            false -> <<>>
+        end,
+    case {maps:get(left, Flags, false), maps:get(zero, Flags, false), Width} of
+        {false, true, W} when is_integer(W), W > byte_size(AbsBin) + byte_size(Sign) ->
+            Pad = binary:copy(<<"0">>, W - byte_size(AbsBin) - byte_size(Sign)),
+            <<Sign/binary, Pad/binary, AbsBin/binary>>;
+        {true, true, _W} ->
+            pad_spec(<<Sign/binary, AbsBin/binary>>, Flags, Width, $0);
+        _ ->
+            pad_spec(<<Sign/binary, AbsBin/binary>>, Flags, Width, $\s)
+    end.
+
+pad_spec(Bin, Flags, Width, PadCh) when is_integer(Width), Width > byte_size(Bin) ->
+    Pad = binary:copy(<<PadCh>>, Width - byte_size(Bin)),
+    case maps:get(left, Flags, false) of
+        true -> <<Bin/binary, Pad/binary>>;
+        false -> <<Pad/binary, Bin/binary>>
+    end;
+pad_spec(Bin, _Flags, _Width, _PadCh) ->
+    Bin.
 
 -spec to_int(term()) -> integer().
 to_int(I) when is_integer(I) -> I;
@@ -396,12 +703,14 @@ compute_len(Avail, Len) when Len >= 0 ->
 compute_len(Avail, Len) ->
     max(0, Avail + Len).
 
-php_urlencode(Bin) ->
-    iolist_to_binary([urlencode_byte(B) || <<B>> <= Bin]).
+php_urlencode(Bin, Mode) ->
+    iolist_to_binary([urlencode_byte(Mode, B) || <<B>> <= Bin]).
 
-urlencode_byte($\s) ->
+urlencode_byte(urlencode, $\s) ->
     $+;
-urlencode_byte(B) when
+urlencode_byte(raw, $~) ->
+    $~;
+urlencode_byte(_Mode, B) when
     (B >= $0 andalso B =< $9) orelse
         (B >= $a andalso B =< $z) orelse
         (B >= $A andalso B =< $Z) orelse
@@ -410,21 +719,147 @@ urlencode_byte(B) when
         B =:= $.
 ->
     B;
-urlencode_byte(B) ->
+urlencode_byte(_Mode, B) ->
     io_lib:format("%~2.16.0B", [B]).
 
-php_urldecode(<<>>) ->
+php_urldecode(<<>>, _PlusAsSpace) ->
     <<>>;
-php_urldecode(<<$+, Rest/binary>>) ->
-    <<" ", (php_urldecode(Rest))/binary>>;
-php_urldecode(<<$%, H1, H2, Rest/binary>>) ->
+php_urldecode(<<$+, Rest/binary>>, true) ->
+    <<" ", (php_urldecode(Rest, true))/binary>>;
+php_urldecode(<<$%, H1, H2, Rest/binary>>, PlusAsSpace) ->
     try list_to_integer([H1, H2], 16) of
-        Byte -> <<Byte, (php_urldecode(Rest))/binary>>
+        Byte -> <<Byte, (php_urldecode(Rest, PlusAsSpace))/binary>>
     catch
-        error:badarg -> <<$%, (php_urldecode(<<H1, H2, Rest/binary>>))/binary>>
+        error:badarg -> <<$%, (php_urldecode(<<H1, H2, Rest/binary>>, PlusAsSpace))/binary>>
     end;
-php_urldecode(<<C, Rest/binary>>) ->
-    <<C, (php_urldecode(Rest))/binary>>.
+php_urldecode(<<C, Rest/binary>>, PlusAsSpace) ->
+    <<C, (php_urldecode(Rest, PlusAsSpace))/binary>>.
+
+php_strtok(Bin, Tok) ->
+    Set = maps:from_keys(binary_to_list(Tok), true),
+    Bin1 = skip_delims(Bin, Set),
+    case Bin1 of
+        <<>> ->
+            erlang:put(pinchpi_strtok_state, <<>>),
+            false;
+        _ ->
+            {Token, Rest} = take_until_delim(Bin1, Set, <<>>),
+            erlang:put(pinchpi_strtok_state, Rest),
+            Token
+    end.
+
+skip_delims(<<C, Rest/binary>>, Set) when is_map_key(C, Set) ->
+    skip_delims(Rest, Set);
+skip_delims(Bin, _Set) ->
+    Bin.
+
+take_until_delim(<<C, Rest/binary>>, Set, Acc) when not is_map_key(C, Set) ->
+    take_until_delim(Rest, Set, <<Acc/binary, C>>);
+take_until_delim(<<_Delim, Rest/binary>>, _Set, Acc) ->
+    {Acc, Rest};
+take_until_delim(<<>>, _Set, Acc) ->
+    {Acc, <<>>}.
+
+php_strrchr(Hay, Byte) ->
+    php_strrchr(Hay, Byte, 0, undefined).
+
+php_strrchr(<<>>, _Byte, _Idx, undefined) ->
+    false;
+php_strrchr(<<>>, _Byte, _Idx, LastBin) ->
+    LastBin;
+php_strrchr(<<Byte, Rest/binary>> = Bin, Byte, Idx, _Last) ->
+    php_strrchr(Rest, Byte, Idx + 1, Bin);
+php_strrchr(<<_, Rest/binary>>, Byte, Idx, Last) ->
+    php_strrchr(Rest, Byte, Idx + 1, Last).
+
+php_quotemeta(Bin) ->
+    iolist_to_binary([quotemeta_byte(B) || <<B>> <= Bin]).
+
+quotemeta_byte(B) when
+    B =:= $. orelse B =:= $\\ orelse B =:= $+ orelse B =:= $* orelse B =:= $? orelse
+        B =:= $[ orelse B =:= $^ orelse B =:= $] orelse B =:= $( orelse B =:= $$ orelse
+        B =:= $)
+->
+    [$\\, B];
+quotemeta_byte(B) ->
+    B.
+
+php_strtr3(Str, From, To) ->
+    N = min(byte_size(From), byte_size(To)),
+    Map = build_char_map(binary:part(From, 0, N), binary:part(To, 0, N), #{}),
+    iolist_to_binary([maps:get(B, Map, B) || <<B>> <= Str]).
+
+build_char_map(<<>>, <<>>, Acc) ->
+    Acc;
+build_char_map(<<F, Fs/binary>>, <<T, Ts/binary>>, Acc) ->
+    build_char_map(Fs, Ts, Acc#{F => T}).
+
+php_strtr2(Str, Pairs) ->
+    KVs = [{to_bin(K), to_bin(V)} || {K, V} <- pinchpi_array:to_list(Pairs), to_bin(K) =/= <<>>],
+    Sorted = lists:sort(fun({A, _}, {B, _}) -> byte_size(A) >= byte_size(B) end, KVs),
+    strtr2_loop(Str, Sorted, <<>>).
+
+strtr2_loop(<<>>, _Pairs, Acc) ->
+    Acc;
+strtr2_loop(Bin, Pairs, Acc) ->
+    case find_prefix_pair(Bin, Pairs) of
+        {ok, Val, Rest} ->
+            strtr2_loop(Rest, Pairs, <<Acc/binary, Val/binary>>);
+        nomatch ->
+            <<C, Rest/binary>> = Bin,
+            strtr2_loop(Rest, Pairs, <<Acc/binary, C>>)
+    end.
+
+find_prefix_pair(_Bin, []) ->
+    nomatch;
+find_prefix_pair(Bin, [{K, V} | Rest]) ->
+    KLen = byte_size(K),
+    case Bin of
+        <<K:KLen/binary, Rem/binary>> -> {ok, V, Rem};
+        _ -> find_prefix_pair(Bin, Rest)
+    end.
+
+php_addslashes(Bin) ->
+    iolist_to_binary([addslash_byte(B) || <<B>> <= Bin]).
+
+addslash_byte($') -> "\\'";
+addslash_byte($") -> "\\\"";
+addslash_byte($\\) -> "\\\\";
+addslash_byte(0) -> "\\0";
+addslash_byte(B) -> B.
+
+php_stripslashes(<<>>) ->
+    <<>>;
+php_stripslashes(<<$\\, $0, Rest/binary>>) ->
+    <<0, (php_stripslashes(Rest))/binary>>;
+php_stripslashes(<<$\\, C, Rest/binary>>) ->
+    <<C, (php_stripslashes(Rest))/binary>>;
+php_stripslashes(<<C, Rest/binary>>) ->
+    <<C, (php_stripslashes(Rest))/binary>>.
+
+php_uniqid(Prefix, MoreEntropy) ->
+    Seq = erlang:unique_integer([positive, monotonic]),
+    T = os:system_time(microsecond) + Seq,
+    Hex = string:lowercase(iolist_to_binary(io_lib:format("~13.16.0b", [T band 16#fffffffffffff]))),
+    case MoreEntropy of
+        true ->
+            Lead = Seq rem 10,
+            Ent = (Seq * 1103515245 + 12345) rem 100000000,
+            Extra = iolist_to_binary(io_lib:format("~B.~8.10.0B", [Lead, Ent])),
+            <<Prefix/binary, Hex/binary, Extra/binary>>;
+        _ ->
+            <<Prefix/binary, Hex/binary>>
+    end.
+
+cmp_prefix(A, B, N, CaseInsensitive) ->
+    LenA = min(max(0, N), byte_size(A)),
+    LenB = min(max(0, N), byte_size(B)),
+    PA0 = binary:part(A, 0, LenA),
+    PB0 = binary:part(B, 0, LenB),
+    case CaseInsensitive of
+        true -> cmp_bin(string:lowercase(PA0), string:lowercase(PB0));
+        false -> cmp_bin(PA0, PB0)
+    end.
 
 -spec to_bin(term()) -> binary().
 to_bin(B) when is_binary(B) -> B;

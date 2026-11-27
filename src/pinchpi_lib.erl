@@ -199,11 +199,7 @@ dispatch_ctx(<<"print_r">>, [Val], Ctx) ->
     Out = pinchpi_lib_misc:format_print_r(Val, 0, Ctx),
     {ok, true, pinchpi_context:write_output(Ctx, Out)};
 dispatch_ctx(<<"print_r">>, [Val, Ret], Ctx) ->
-    Out = pinchpi_lib_misc:format_print_r(Val, 0, Ctx),
-    case to_bool(Ret) of
-        true -> {ok, Out, Ctx};
-        false -> {ok, true, pinchpi_context:write_output(Ctx, Out)}
-    end;
+    return_or_output(pinchpi_lib_misc:format_print_r(Val, 0, Ctx), Ret, Ctx);
 dispatch_ctx(<<"var_export">>, [Val], Ctx) ->
     Out = pinchpi_lib_misc:php_var_export(Val),
     {ok, undefined, pinchpi_context:write_output(Ctx, Out)};
@@ -225,8 +221,18 @@ dispatch_ctx(<<"is_callable">>, [Fn | _], Ctx) ->
         end,
     {ok, Ok, Ctx};
 dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
-    Bin = pinchpi_lib_string:sprintf(Fmt, Args),
-    {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
+    do_printf(Fmt, Args, Ctx);
+dispatch_ctx(<<"vprintf">>, [Fmt, Args], Ctx) when is_binary(Fmt) ->
+    do_printf(Fmt, pinchpi_array:values(Args), Ctx);
+dispatch_ctx(<<"fprintf">>, [Fp, Fmt | Args], Ctx) when is_binary(Fmt) ->
+    case do_sprintf(Fmt, Args, Ctx) of
+        {ok, Bin} -> pinchpi_lib_stream:dispatch(<<"fwrite">>, [Fp, Bin], Ctx);
+        {throw, _} = Err -> {ok, Err, Ctx}
+    end;
+dispatch_ctx(<<"sprintf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
+    do_sprintf_ctx(Fmt, Args, Ctx);
+dispatch_ctx(<<"vsprintf">>, [Fmt, Args], Ctx) when is_binary(Fmt) ->
+    do_sprintf_ctx(Fmt, pinchpi_array:values(Args), Ctx);
 dispatch_ctx(<<"class_exists">>, [Name | _], Ctx) when is_binary(Name) ->
     {ok, pinchpi_context:get_class(Ctx, Name) =/= error, Ctx};
 dispatch_ctx(<<"get_declared_classes">>, [], Ctx) ->
@@ -389,6 +395,11 @@ dispatch_ctx(<<"get_defined_functions">>, Args, Ctx) ->
         <<"internal">> => Internal, <<"user">> => pinchpi_array:new()
     }),
     {ok, Res, Ctx1};
+dispatch_ctx(<<"highlight_string">>, [Code], Ctx) when is_binary(Code) ->
+    Out = pinchpi_lib_string:highlight_php(Code),
+    {ok, true, pinchpi_context:write_output(Ctx, Out)};
+dispatch_ctx(<<"highlight_string">>, [Code, Return], Ctx) when is_binary(Code) ->
+    return_or_output(pinchpi_lib_string:highlight_php(Code), Return, Ctx);
 dispatch_ctx(<<"header_register_callback">>, [Cb], Ctx) ->
     HeadersSent =
         case {pinchpi_context:get_output(Ctx), erlang:get(pinchpi_ob_stack)} of
@@ -605,7 +616,10 @@ builtin_names() ->
         <<"var_export">>,
         <<"print_r">>,
         <<"printf">>,
+        <<"vprintf">>,
+        <<"fprintf">>,
         <<"sprintf">>,
+        <<"vsprintf">>,
         <<"class_exists">>,
         <<"get_declared_classes">>,
         <<"class_alias">>,
@@ -660,6 +674,17 @@ builtin_names() ->
         <<"strcmp">>,
         <<"strcasecmp">>,
         <<"strncmp">>,
+        <<"strncasecmp">>,
+        <<"strtok">>,
+        <<"strrchr">>,
+        <<"rawurlencode">>,
+        <<"rawurldecode">>,
+        <<"quotemeta">>,
+        <<"strtr">>,
+        <<"addslashes">>,
+        <<"stripslashes">>,
+        <<"uniqid">>,
+        <<"usleep">>,
         <<"chr">>,
         <<"ord">>,
         <<"substr_count">>,
@@ -689,6 +714,7 @@ builtin_names() ->
         <<"ob_start">>,
         <<"htmlentities">>,
         <<"html_entity_decode">>,
+        <<"highlight_string">>,
         <<"memory_get_usage">>,
         <<"ob_get_clean">>,
         <<"ob_get_contents">>,
@@ -1108,4 +1134,29 @@ handler_op(get, Kind) ->
     case erlang:get({pinchpi_handler, Kind}) of
         [H | _] when H =/= undefined -> {ok, H};
         _ -> error
+    end.
+
+do_printf(Fmt, Args, Ctx) ->
+    case do_sprintf(Fmt, Args, Ctx) of
+        {ok, Bin} -> {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
+        {throw, _} = Err -> {ok, Err, Ctx}
+    end.
+
+do_sprintf_ctx(Fmt, Args, Ctx) ->
+    case do_sprintf(Fmt, Args, Ctx) of
+        {ok, Bin} -> {ok, Bin, Ctx};
+        {throw, _} = Err -> {ok, Err, Ctx}
+    end.
+
+return_or_output(Out, Ret, Ctx) ->
+    case to_bool(Ret) of
+        true -> {ok, Out, Ctx};
+        false -> {ok, true, pinchpi_context:write_output(Ctx, Out)}
+    end.
+
+do_sprintf(Fmt, Args, Ctx) ->
+    try
+        {ok, pinchpi_lib_string:sprintf(Fmt, Args)}
+    catch
+        error:{value_error, Msg} -> throw_lib_error(<<"ValueError">>, Msg, Ctx)
     end.
