@@ -856,7 +856,12 @@ with_open_basedir(FnName, Path, Ctx, OnOk) ->
                 false -> obd_restricted(FnName, Path, Obd, Ctx)
             end;
         _ ->
-            OnOk(normalize_fs_path(resolve_cwd_path(Path)), Ctx)
+            Resolved =
+                case is_local_test_file(Path) of
+                    true -> resolve_disk_path(Path);
+                    false -> normalize_fs_path(resolve_cwd_path(Path))
+                end,
+            OnOk(Resolved, Ctx)
     end.
 
 obd_restricted(FnName, Path, Obd, Ctx) ->
