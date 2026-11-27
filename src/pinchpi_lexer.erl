@@ -9,7 +9,8 @@
     {unterminated_comment, pos_integer()}
     | {unterminated_string, pos_integer()}
     | {unterminated_heredoc, binary(), pos_integer()}
-    | {unexpected_char, byte(), pos_integer()}.
+    | {unexpected_char, byte(), pos_integer()}
+    | {syntax_error, pos_integer(), binary()}.
 
 -type mode() ::
     initial
@@ -94,21 +95,28 @@ find_php_open(Bin, Pos) ->
                 (P2 =:= $p orelse P2 =:= $P) andalso
                 (C =:= $\s orelse C =:= $\t orelse C =:= $\r orelse C =:= $\n)
         ->
-            Left =
-                case C of
-                    $\n -> <<$\n, Rest/binary>>;
-                    _ -> Rest
-                end,
-            {open_php, Html, Left};
+            {open_php, Html, preserve_nl(C, Rest)};
         <<Html:Pos/binary, "<?", P, H, P2>> when
             (P =:= $p orelse P =:= $P) andalso
                 (H =:= $h orelse H =:= $H) andalso
                 (P2 =:= $p orelse P2 =:= $P)
         ->
             {open_php, Html, <<>>};
+        <<Html:Pos/binary, "<?", C, Rest/binary>> when
+            C =:= $\s orelse C =:= $\t orelse C =:= $\r orelse C =:= $\n
+        ->
+            case erlang:get(pinchpi_short_open_tag) of
+                true ->
+                    {open_php, Html, preserve_nl(C, Rest)};
+                _ ->
+                    find_php_open(Bin, Pos + 1)
+            end;
         _ ->
             find_php_open(Bin, Pos + 1)
     end.
+
+preserve_nl($\n, Rest) -> <<$\n, Rest/binary>>;
+preserve_nl(_, Rest) -> Rest.
 
 -spec emit_html(binary(), pos_integer(), lex()) -> lex().
 emit_html(<<>>, _Line, Lex) ->
@@ -165,8 +173,10 @@ scan_scripting(<<"(", Rest/binary>>, #lex{line = Line} = Lex) ->
 scan_scripting(<<C, D, _/binary>> = Bin, #lex{line = Line} = Lex) when
     (C >= $0 andalso C =< $9) orelse (C =:= $. andalso D >= $0 andalso D =< $9)
 ->
-    {{Tag, Val}, Rem} = pinchpi_lexer_tokens:parse_number(Bin),
-    scan(Rem, emit({Tag, Line, Val}, Lex));
+    case pinchpi_lexer_tokens:parse_number(Bin) of
+        {{lex_error, Msg}, _Rem} -> {error, {syntax_error, Line, Msg}};
+        {{Tag, Val}, Rem} -> scan(Rem, emit({Tag, Line, Val}, Lex))
+    end;
 scan_scripting(<<C, _/binary>> = Bin, #lex{line = Line} = Lex) ->
     case pinchpi_lexer_tokens:is_ident_start(C) of
         true ->
@@ -365,14 +375,21 @@ scan_interp_body(_Kind, <<"{$", Rest/binary>>, Line, Lex) ->
 scan_interp_body(Kind, <<"$", C, Rest/binary>>, Line, Lex) ->
     case try_scan_var(C, Rest, Line, Lex) of
         {ok, Rem, Lex1} ->
-            {Rem1, Lex2} = maybe_scan_interp_prop(Rem, Line, Lex1),
-            scan(Rem1, Lex2);
+            case maybe_scan_interp_prop(Rem, Line, Lex1) of
+                {error, _} = Err -> Err;
+                {Rem1, Lex2} -> scan(Rem1, Lex2)
+            end;
         error ->
             scan_interp_seg(Kind, Rest, <<$$, C>>, Line, Lex)
     end;
 scan_interp_body(Kind, Bin, Line, Lex) ->
     scan_interp_seg(Kind, Bin, <<>>, Line, Lex).
 
+maybe_scan_interp_prop(<<"[", Q, _/binary>>, Line, _Lex) when Q =:= $'; Q =:= $" ->
+    Msg =
+        <<"syntax error, unexpected string content, ",
+            "expecting \"-\" or identifier or variable or number">>,
+    {error, {syntax_error, Line, Msg}};
 maybe_scan_interp_prop(<<"->", NextC, Rest/binary>>, Line, Lex) ->
     case pinchpi_lexer_tokens:is_ident_start(NextC) of
         true ->

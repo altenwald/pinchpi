@@ -4,8 +4,14 @@
 -mode(compile).
 
 main(Args) ->
+    {ShowFails, RestArgs} =
+        case lists:member("--fails", Args) of
+            true -> {true, lists:delete("--fails", Args)};
+            false -> {false, Args}
+        end,
+    erlang:put(phpt_list_fails, ShowFails),
     Root =
-        case Args of
+        case RestArgs of
             [Dir | _] -> Dir;
             [] -> "test/phpt/php_src"
         end,
@@ -26,24 +32,29 @@ run_one(Path) ->
             Parent = self(),
             RunOpts = build_run_opts(Path, Code, Sections),
             {Pid, Ref} = spawn_monitor(fun() ->
+                File = maps:get(file, RunOpts, <<"/eval">>),
                 Res =
                     try pinchpi_eval:run(Code, RunOpts) of
                         {ok, Out, _} ->
                             check_expect(Out, Sections);
                         {error, {compile_error, Line, Msg}} ->
                             ErrOut = iolist_to_binary(
-                                io_lib:format("Fatal error: ~s in /eval on line ~p~n", [Msg, Line])
+                                io_lib:format("Fatal error: ~s in ~s on line ~p~n", [
+                                    Msg, File, Line
+                                ])
                             ),
                             check_expect(ErrOut, Sections);
                         {error, {syntax_error, Line, Msg}} ->
                             ErrOut = iolist_to_binary(
-                                io_lib:format("Parse error: ~s in /eval on line ~p~n", [Msg, Line])
+                                io_lib:format("Parse error: ~s in ~s on line ~p~n", [
+                                    Msg, File, Line
+                                ])
                             ),
                             check_expect(ErrOut, Sections);
                         {error, {LexErr, Line}} when is_integer(Line) ->
                             ErrOut = iolist_to_binary(
-                                io_lib:format("Parse error: ~p in /eval on line ~p~n", [
-                                    LexErr, Line
+                                io_lib:format("Parse error: ~p in ~s on line ~p~n", [
+                                    LexErr, File, Line
                                 ])
                             ),
                             check_expect(ErrOut, Sections);
@@ -70,6 +81,11 @@ run_one(Path) ->
                     end,
                     timeout
                 end,
+            case {Outcome, erlang:get(phpt_list_fails)} of
+                {fail, true} -> io:format("FAIL: ~s~n", [filename:basename(Path)]);
+                {timeout, true} -> io:format("TIMEOUT: ~s~n", [filename:basename(Path)]);
+                _ -> ok
+            end,
             {Suite, Outcome}
     end.
 
@@ -117,10 +133,11 @@ check_expect(Out, Sections) ->
     end.
 
 build_run_opts(Path, Code, Sections) ->
+    PhpFile = list_to_binary(filename:rootname(Path) ++ ".php"),
     Opts0 =
         case binary:match(Code, [<<"include">>, <<"require">>]) of
             nomatch ->
-                #{};
+                #{file => PhpFile};
             _ ->
                 Dir = filename:dirname(Path),
                 IncFiles = filelib:wildcard(filename:join(Dir, "*.inc")),
@@ -137,12 +154,21 @@ build_run_opts(Path, Code, Sections) ->
                     #{},
                     IncFiles
                 ),
-                #{fs_opts => #{files => FilesMap}}
+                #{file => PhpFile, fs_opts => #{files => FilesMap}}
         end,
     Opts1 = maybe_query_opt(get, <<"GET">>, Sections, Opts0),
     Opts2 = maybe_query_opt(post, <<"POST">>, Sections, Opts1),
     Opts3 = maybe_query_opt(cookie, <<"COOKIE">>, Sections, Opts2),
-    maybe_env_opt(Sections, Opts3).
+    Opts4 = maybe_env_opt(Sections, Opts3),
+    case maps:find(<<"INI">>, Sections) of
+        {ok, IniBin} ->
+            case re:run(IniBin, <<"short_open_tag\\s*=\\s*(on|1|true)">>, [caseless]) of
+                {match, _} -> Opts4#{short_open_tag => true};
+                nomatch -> Opts4
+            end;
+        error ->
+            Opts4
+    end.
 
 should_skip(Sections) ->
     case maps:find(<<"SKIPIF">>, Sections) of
@@ -312,15 +338,23 @@ parse_sections([], undefined, _Buf, Acc) ->
 parse_sections([], CurKey, Buf, Acc) ->
     Acc#{CurKey => iolist_to_binary(lists:join(<<"\n">>, lists:reverse(Buf)))};
 parse_sections([<<"--", Rest/binary>> | T], CurKey, Buf, Acc) ->
-    case binary:split(Rest, <<"--">>) of
-        [Key, <<>>] when byte_size(Key) > 0 ->
+    IsHeader =
+        case binary:split(Rest, <<"--">>) of
+            [K0, <<>>] when byte_size(K0) > 0 ->
+                re:run(K0, <<"^[A-Z0-9_]+$">>) =/= nomatch;
+            _ ->
+                false
+        end,
+    case IsHeader of
+        true ->
+            [Key, <<>>] = binary:split(Rest, <<"--">>),
             Acc1 =
                 case CurKey of
                     undefined -> Acc;
                     _ -> Acc#{CurKey => iolist_to_binary(lists:join(<<"\n">>, lists:reverse(Buf)))}
                 end,
             parse_sections(T, Key, [], Acc1);
-        _ ->
+        false ->
             parse_sections(T, CurKey, [<<"--", Rest/binary>> | Buf], Acc)
     end;
 parse_sections([Line | T], CurKey, Buf, Acc) ->
@@ -330,4 +364,4 @@ normalize_nl(Bin) ->
     binary:replace(Bin, <<"\r\n">>, <<"\n">>, [global]).
 
 trim_nl(Bin) ->
-    string:trim(Bin, trailing, "\n").
+    string:trim(Bin).

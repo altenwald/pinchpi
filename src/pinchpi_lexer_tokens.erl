@@ -240,7 +240,8 @@ unescape_double_x1(H1, Rest, Acc) ->
             unescape_double(Rest, <<Acc/binary, $\\, $x, H1>>)
     end.
 
--spec parse_number(binary()) -> {{t_lnumber, integer()} | {t_dnumber, float()}, binary()}.
+-spec parse_number(binary()) ->
+    {{t_lnumber, integer()} | {t_dnumber, float()} | {lex_error, binary()}, binary()}.
 parse_number(<<"0", Prefix, Rest/binary>>) when Prefix =:= $x; Prefix =:= $X ->
     {Digits, Rem} = take_digits(Rest, fun is_hex/1),
     safe_base_int(Digits, 16, Rem);
@@ -278,7 +279,7 @@ safe_binary_to_float(Bin) ->
     end.
 
 -spec parse_dec_or_float(binary(), binary()) ->
-    {{t_lnumber, integer()} | {t_dnumber, float()}, binary()}.
+    {{t_lnumber, integer()} | {t_dnumber, float()} | {lex_error, binary()}, binary()}.
 parse_dec_or_float(IntPart, <<".", D, Rest/binary>>) when D >= $0, D =< $9 ->
     {Frac, Rem1} = take_digits(<<D, Rest/binary>>, fun is_dec/1),
     {Exp, Rem2} = take_exponent(Rem1),
@@ -288,10 +289,10 @@ parse_dec_or_float(IntPart, <<E, _/binary>> = Rem1) when E =:= $e; E =:= $E ->
     {Exp, Rem2} = take_exponent(Rem1),
     NumStr = <<IntPart/binary, ".0", Exp/binary>>,
     {{t_dnumber, safe_binary_to_float(NumStr)}, Rem2};
-parse_dec_or_float(<<"0", Rest/binary>> = IntPart, Rem1) when byte_size(Rest) > 0 ->
+parse_dec_or_float(<<"0", Rest/binary>>, Rem1) when byte_size(Rest) > 0 ->
     case is_all_octal(Rest) of
         true -> {{t_lnumber, binary_to_integer(Rest, 8)}, Rem1};
-        false -> {{t_lnumber, binary_to_integer(IntPart)}, Rem1}
+        false -> {{lex_error, <<"Invalid numeric literal">>}, Rem1}
     end;
 parse_dec_or_float(IntPart, Rem1) ->
     {{t_lnumber, binary_to_integer(IntPart)}, Rem1}.

@@ -103,8 +103,6 @@ dispatch(<<"strval">>, [V]) ->
     {ok, to_str_val(V)};
 dispatch(<<"boolval">>, [V]) ->
     {ok, is_truthy(V)};
-dispatch(<<"assert">>, [Cond | _]) ->
-    {ok, is_truthy(Cond)};
 dispatch(_, _) ->
     error.
 
@@ -222,12 +220,7 @@ format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}, Indent, _Ctx) -
     Pad = indent_pad(Indent),
     [Pad, <<"object(Closure)#0 (0) {\n">>, Pad, <<"}\n">>];
 format_dump(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Indent, Ctx) ->
-    Val =
-        case pinchpi_context:read_heap(Ctx, Ref) of
-            {ok, V} -> V;
-            error -> undefined
-        end,
-    format_dump(Val, Indent, Ctx);
+    format_dump(deref_heap(Ctx, Ref), Indent, Ctx);
 format_dump(_Other, Indent, _Ctx) ->
     [indent_pad(Indent), <<"NULL\n">>].
 
@@ -409,7 +402,17 @@ format_print_r(Val, Indent) ->
 format_print_r(Val, Indent, Ctx) ->
     iolist_to_binary(print_r_io(Val, Indent, Ctx)).
 
+deref_heap(Ctx, Ref) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, V} -> V;
+        error -> undefined
+    end.
+
 -spec print_r_io(term(), non_neg_integer(), pinchpi_context:ctx() | undefined) -> iodata().
+print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Indent, Ctx) when
+    Ctx =/= undefined
+->
+    print_r_io(deref_heap(Ctx, Ref), Indent, Ctx);
 print_r_io(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Indent, Ctx) ->
     print_r_entries(<<"Array\n">>, pinchpi_array:to_list(Arr), Indent, Ctx);
 print_r_io(undefined, _Indent, _Ctx) ->
@@ -597,7 +600,10 @@ format_float_decimal(F, Decimals) ->
     Short = float_to_binary(F, [short]),
     case binary:match(Short, [<<"e">>, <<"E">>]) of
         nomatch ->
-            Short;
+            case binary:split(Short, <<".0">>) of
+                [IntPart, <<>>] -> IntPart;
+                _ -> Short
+            end;
         _ ->
             try
                 float_to_binary(F, [compact, {decimals, Decimals}])

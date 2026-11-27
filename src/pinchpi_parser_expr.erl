@@ -97,10 +97,12 @@ parse_prefix([{OpTok, L} | Rest]) when
     };
 parse_prefix([{t_yield, L} | Rest]) ->
     parse_yield(L, Rest);
+parse_prefix([{'@', L} | Rest]) ->
+    {Expr, Rest1} = parse_expr(Rest, 390),
+    {pinchpi_struct:ast(unary_op, #{op => '@', expr => Expr, line => L}), Rest1};
 parse_prefix([{OpTok, L} | Rest]) when
     OpTok =:= '!' orelse
         OpTok =:= '~' orelse
-        OpTok =:= '@' orelse
         OpTok =:= '+' orelse
         OpTok =:= '-' orelse
         OpTok =:= t_clone orelse
@@ -177,8 +179,10 @@ parse_atom_or_name([{t_func_c, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => func_c, line => L}), Rest};
 parse_atom_or_name([{t_method_c, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => method_c, line => L}), Rest};
+parse_atom_or_name([{t_class_c, L} | Rest]) ->
+    {pinchpi_struct:ast(literal, #{value => <<>>, kind => class_c, line => L}), Rest};
 parse_atom_or_name([{Tag, L} | Rest]) when
-    Tag =:= t_class_c orelse Tag =:= t_ns_c orelse Tag =:= t_trait_c
+    Tag =:= t_ns_c orelse Tag =:= t_trait_c
 ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => string, line => L}), Rest};
 parse_atom_or_name([{t_static, L}, {t_paamayim_nekudotayim, _} | Rest]) ->

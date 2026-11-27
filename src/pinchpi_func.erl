@@ -8,6 +8,7 @@
     eval_args/2,
     eval_args_for_params/4,
     first_throw/1,
+    with_call_stack/3,
     invoke_body/5
 ]).
 
@@ -492,20 +493,23 @@ bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx) ->
             );
         error ->
             Given = php_given_type(Val),
+            File = pinchpi_eval:current_file(),
+            CallLine = integer_to_binary(pinchpi_eval:current_line()),
             {Prefix, DefSuffix} =
                 case get_call_stack() of
                     [{Fn, DefL} | _] ->
                         {
                             <<Fn/binary, "(): ">>,
-                            <<" and defined in /eval:", (integer_to_binary(DefL))/binary>>
+                            <<" and defined in ", File/binary, ":",
+                                (integer_to_binary(DefL))/binary>>
                         };
                     [] ->
                         {<<>>, <<>>}
                 end,
             Msg =
                 <<Prefix/binary, "Argument #", (integer_to_binary(Idx))/binary, " ($", Name/binary,
-                    ") must be of type ", Type/binary, ", ", Given/binary,
-                    " given, called in /eval on line 1", DefSuffix/binary>>,
+                    ") must be of type ", Type/binary, ", ", Given/binary, " given, called in ",
+                    File/binary, " on line ", CallLine/binary, DefSuffix/binary>>,
             throw_func_error(<<"TypeError">>, Msg, Ctx)
     end.
 
@@ -527,6 +531,20 @@ throw_func_error(Cls, Msg, Ctx) ->
         value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
     }),
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    _ =
+        case ErrObj of
+            #{properties := Ref} ->
+                case pinchpi_context:read_heap(Ctx1, Ref) of
+                    {ok, Props} when is_map(Props) ->
+                        pinchpi_context:write_heap(
+                            Ctx1, Ref, Props#{<<"line">> => pinchpi_eval:current_line()}
+                        );
+                    _ ->
+                        ok
+                end;
+            _ ->
+                ok
+        end,
     {{throw, ErrObj}, Ctx1}.
 
 call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx) ->

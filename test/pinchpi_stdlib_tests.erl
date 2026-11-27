@@ -44,7 +44,7 @@ math_functions_test() ->
             "pow(2, 5), '|', intdiv(7, 2), '|', sqrt(9);"
         >>,
     {ok, Out, _} = pinchpi_eval:run(Code),
-    ?assertEqual(<<"7|1|3|3.14|3.0|4.0|32|3|3.0">>, Out).
+    ?assertEqual(<<"7|1|3|3.14|3|4|32|3|3">>, Out).
 
 type_predicates_and_pcre_test() ->
     Code =

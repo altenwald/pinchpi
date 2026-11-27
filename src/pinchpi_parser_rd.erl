@@ -431,46 +431,61 @@ parse_switch(Rest, Line) ->
     Rest2 = expect_rparen(Rest1),
     case Rest2 of
         [{'{', _} | Rest3] ->
-            Rest4 =
-                case Rest3 of
-                    [{';', _} | R] -> R;
-                    _ -> Rest3
-                end,
-            {Cases, Rest5} = parse_switch_cases(Rest4, []),
+            Rest4 = skip_opt_semi(Rest3),
+            {Cases, Rest5} = parse_switch_cases('}', Rest4, []),
             {ast(switch_stmt, #{expr => Expr, cases => Cases, line => Line}), Rest5};
+        [{':', _} | Rest3] ->
+            Rest4 = skip_opt_semi(Rest3),
+            {Cases, Rest5} = parse_switch_cases(t_endswitch, Rest4, []),
+            Rest6 = expect_stmt_end(Rest5),
+            {ast(switch_stmt, #{expr => Expr, cases => Cases, line => Line}), Rest6};
         _ ->
             syntax_error(Rest2)
     end.
 
-parse_switch_cases([{'}', _} | Rest], Acc) ->
+skip_opt_semi([{';', _} | R]) -> R;
+skip_opt_semi(R) -> R.
+
+parse_switch_cases(EndTok, [{EndTok, _} | Rest], Acc) ->
     {lists:reverse(Acc), Rest};
-parse_switch_cases([{t_case, Line} | Rest], Acc) ->
+parse_switch_cases(EndTok, [{t_case, Line} | Rest], Acc) ->
     {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
     Rest2 = expect_case_sep(Rest1),
-    {Stmts, Rest3} = parse_case_stmts(Rest2, []),
+    {Stmts, Rest3} = parse_case_stmts(EndTok, Rest2, []),
     Case = ast(switch_case, #{'cond' => Cond, stmts => lists:flatten(Stmts), line => Line}),
-    parse_switch_cases(Rest3, [Case | Acc]);
-parse_switch_cases([{t_default, Line} | Rest], Acc) ->
+    parse_switch_cases(EndTok, Rest3, [Case | Acc]);
+parse_switch_cases(EndTok, [{t_default, Line} | Rest], Acc) ->
     Rest1 = expect_case_sep(Rest),
-    {Stmts, Rest2} = parse_case_stmts(Rest1, []),
+    {Stmts, Rest2} = parse_case_stmts(EndTok, Rest1, []),
     Case = ast(switch_case, #{'cond' => undefined, stmts => lists:flatten(Stmts), line => Line}),
-    parse_switch_cases(Rest2, [Case | Acc]);
-parse_switch_cases(Tokens, _Acc) ->
+    parse_switch_cases(EndTok, Rest2, [Case | Acc]);
+parse_switch_cases(_EndTok, Tokens, _Acc) ->
     syntax_error(Tokens).
 
-expect_case_sep([{':', _} | Rest]) -> Rest;
-expect_case_sep([{';', _} | Rest]) -> Rest;
-expect_case_sep(Tokens) -> syntax_error(Tokens).
+expect_case_sep([{':', _} | Rest]) ->
+    Rest;
+expect_case_sep([{';', Line} | Rest]) ->
+    Msg =
+        <<"Case statements followed by a semicolon (;) are deprecated, use a colon (:) instead">>,
+    Prev =
+        case erlang:get(pinchpi_parser_warnings) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    erlang:put(pinchpi_parser_warnings, [{8192, Msg, Line} | Prev]),
+    Rest;
+expect_case_sep(Tokens) ->
+    syntax_error(Tokens).
 
-parse_case_stmts([{'}', _} | _] = Tokens, Acc) ->
+parse_case_stmts(EndTok, [{EndTok, _} | _] = Tokens, Acc) ->
     {lists:reverse(Acc), Tokens};
-parse_case_stmts([{t_case, _} | _] = Tokens, Acc) ->
+parse_case_stmts(_EndTok, [{t_case, _} | _] = Tokens, Acc) ->
     {lists:reverse(Acc), Tokens};
-parse_case_stmts([{t_default, _} | _] = Tokens, Acc) ->
+parse_case_stmts(_EndTok, [{t_default, _} | _] = Tokens, Acc) ->
     {lists:reverse(Acc), Tokens};
-parse_case_stmts(Tokens, Acc) ->
+parse_case_stmts(EndTok, Tokens, Acc) ->
     {Stmt, Rest} = parse_stmt(Tokens),
-    parse_case_stmts(Rest, [Stmt | Acc]).
+    parse_case_stmts(EndTok, Rest, [Stmt | Acc]).
 
 parse_for([{'(', _} | Rest], Line) ->
     {Init, Rest1} = parse_opt_expr_list(Rest, ';'),

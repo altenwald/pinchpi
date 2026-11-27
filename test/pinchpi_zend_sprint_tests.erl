@@ -480,10 +480,10 @@ sandboxed_include_require_test() ->
                 "$r2 = include_once '",
                 AllowedFile/binary,
                 "'; "
-                "$r3 = include '",
+                "$r3 = @include '",
                 TraversalFile/binary,
                 "'; "
-                "$r4 = include 'relative.php'; "
+                "$r4 = @include 'relative.php'; "
                 "echo $cnt, '|', $r1, '|', ($r2 === true ? '1' : '0'), '|', "
                 "($r3 === false ? 'blk' : 'bad'), '|', ($r4 === false ? 'rel' : 'bad');"
             >>,
@@ -511,7 +511,7 @@ sandboxed_include_require_test() ->
 batch21_fs_behaviour_fiber_typeerror_abstract_test() ->
     %% 1. Default fs_sandbox rejects overly broad root wildcards like <<"/**">>
     {ok, BroadOut, _} = pinchpi_eval:run(
-        <<"<?php echo (include '/etc/passwd') === false ? 'blk' : 'bad';">>,
+        <<"<?php echo (@include '/etc/passwd') === false ? 'blk' : 'bad';">>,
         #{include_paths => [<<"/**">>, <<"/*">>]}
     ),
     ?assertEqual(<<"blk">>, BroadOut),

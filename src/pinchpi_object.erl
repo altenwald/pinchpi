@@ -445,7 +445,9 @@ run_checked_method(
     Ctx1 = pinchpi_context:set_current_class(Ctx, OwnerClass),
     {Res, Ctx2} =
         try
-            pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx1)
+            pinchpi_func:with_call_stack(MethodName, 1, fun() ->
+                pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx1)
+            end)
         after
             erlang:put(pinchpi_called_class, PrevCalled),
             erlang:put(pinchpi_current_method, PrevMethod),

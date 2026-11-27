@@ -56,7 +56,23 @@ throw_lib_error(Cls, Msg, Ctx) ->
     Arg = pinchpi_struct:ast(arg, #{
         value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
     }),
-    {ErrObj, _} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    _ =
+        case ErrObj of
+            #{properties := Ref} ->
+                case pinchpi_context:read_heap(Ctx1, Ref) of
+                    {ok, Props} when is_map(Props) ->
+                        pinchpi_context:write_heap(
+                            Ctx1,
+                            Ref,
+                            Props#{<<"file">> => pinchpi_eval:current_file()}
+                        );
+                    _ ->
+                        ok
+                end;
+            _ ->
+                ok
+        end,
     {throw, ErrObj}.
 
 format_eval_parse_err({syntax_error, _Line, Msg}) when is_binary(Msg) ->
@@ -133,7 +149,8 @@ dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
     end;
 dispatch_ctx(<<"ob_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [_ | _] ->
+        [{Prev, Cb, _IsStart} | Rest] ->
+            erlang:put(pinchpi_ob_stack, [{Prev, Cb, false} | Rest]),
             {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
         _ ->
             {ok, false, Ctx}
@@ -262,18 +279,26 @@ dispatch_ctx(<<"call_user_func">>, [Fn | Args], Ctx) ->
 dispatch_ctx(<<"call_user_func_array">>, [Fn, Arr], Ctx) ->
     invoke_user_func(Fn, pinchpi_array:values(Arr), Ctx);
 dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
-    case pinchpi_parser:parse(<<"<?php ", Code/binary>>) of
-        {ok, AST} ->
-            {Res, Ctx1} = pinchpi_eval:eval_ast(AST, Ctx),
-            Val =
-                case Res of
-                    {return, V} -> V;
-                    _ -> undefined
-                end,
-            {ok, Val, Ctx1};
-        {error, Err} ->
-            Msg = format_eval_parse_err(Err),
-            {ok, throw_lib_error(<<"ParseError">>, Msg, Ctx), Ctx}
+    PrevFile = pinchpi_eval:current_file(),
+    LineBin = integer_to_binary(pinchpi_eval:current_line()),
+    EvalFile = <<PrevFile/binary, "(", LineBin/binary, ") : eval()'d code">>,
+    erlang:put(pinchpi_current_file, EvalFile),
+    try
+        case pinchpi_parser:parse(<<"<?php ", Code/binary>>) of
+            {ok, AST} ->
+                {Res, Ctx1} = pinchpi_eval:eval_ast(AST, Ctx),
+                Val =
+                    case Res of
+                        {return, V} -> V;
+                        _ -> undefined
+                    end,
+                {ok, Val, Ctx1};
+            {error, Err} ->
+                Msg = format_eval_parse_err(Err),
+                {ok, throw_lib_error(<<"ParseError">>, Msg, Ctx), Ctx}
+        end
+    after
+        erlang:put(pinchpi_current_file, PrevFile)
     end;
 dispatch_ctx(<<"func_num_args">>, [], Ctx) ->
     case find_frame_args(Ctx) of
@@ -330,14 +355,26 @@ dispatch_ctx(<<"set_error_handler">>, [Cb], Ctx) ->
 dispatch_ctx(<<"restore_error_handler">>, [], Ctx) ->
     _ = handler_op(pop, error),
     {ok, true, Ctx};
+dispatch_ctx(<<"date_default_timezone_set">>, [_Tz], Ctx) ->
+    {ok, true, Ctx};
 dispatch_ctx(<<"trigger_error">>, [Msg], Ctx) when is_binary(Msg) ->
-    Ctx1 = pinchpi_eval:emit_php_error(1024, Msg, 1, Ctx),
-    {ok, true, Ctx1};
+    do_trigger_error(Msg, 1024, Ctx);
 dispatch_ctx(<<"trigger_error">>, [Msg, Level], Ctx) when
     is_binary(Msg) andalso is_integer(Level)
 ->
-    Ctx1 = pinchpi_eval:emit_php_error(Level, Msg, 1, Ctx),
-    {ok, true, Ctx1};
+    do_trigger_error(Msg, Level, Ctx);
+dispatch_ctx(<<"assert">>, [Cond | Rest], Ctx) ->
+    case pinchpi_eval:to_php_bool(Cond) of
+        true ->
+            {ok, true, Ctx};
+        false ->
+            Msg =
+                case Rest of
+                    [M | _] when is_binary(M) -> M;
+                    _ -> <<"assert(false)">>
+                end,
+            {ok, throw_lib_error(<<"AssertionError">>, Msg, Ctx), Ctx}
+    end;
 dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
     Stack = read_call_stack(),
     Frames = [
@@ -349,8 +386,9 @@ dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
     {ok, list_to_php_array(Frames), Ctx};
 dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
     Stack = read_call_stack(),
+    File = pinchpi_eval:current_file(),
     Lines = [
-        io_lib:format("#~p /eval(~p): ~s()~n", [Idx, Line, Fn])
+        io_lib:format("#~p ~s(~p): ~s()~n", [Idx, File, Line, Fn])
      || {Idx, {Fn, Line}} <- lists:zip(lists:seq(0, length(Stack) - 1), Stack)
     ],
     {ok, undefined, pinchpi_context:write_output(Ctx, iolist_to_binary(Lines))};
@@ -637,6 +675,7 @@ has_builtin(Name) when is_binary(Name) ->
             <<"time">>,
             <<"getenv">>,
             <<"assert">>,
+            <<"date_default_timezone_set">>,
             <<"count">>,
             <<"in_array">>,
             <<"array_key_exists">>,
@@ -671,6 +710,12 @@ has_builtin(Name) when is_binary(Name) ->
             <<"exp">>,
             <<"base_convert">>
         ]).
+
+do_trigger_error(Msg, Level, Ctx) ->
+    case pinchpi_eval:emit_php_error_or_throw(Level, Msg, pinchpi_eval:current_line(), Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {ok, Sig, Ctx1};
+        {ok, Ctx1} -> {ok, true, Ctx1}
+    end.
 
 -spec find_frame_args(pinchpi_context:ctx()) -> {ok, [term()]} | error.
 find_frame_args(Ctx) ->
@@ -817,6 +862,7 @@ register_builtins(Ctx) ->
         name => <<"SensitiveParameterValue">>, members => SpvMembers
     }),
     WeakMapClass = pinchpi_struct:ast(class_def, #{name => <<"WeakMap">>}),
+    DateTimeClass = pinchpi_struct:ast(class_def, #{name => <<"DateTime">>}),
     Ctx1 = pinchpi_context:register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = pinchpi_context:register_class(Ctx1, <<"ReflectionClass">>, RcClass),
     Ctx1a1 = pinchpi_context:register_class(Ctx1a, <<"ReflectionFunction">>, RfClass),
@@ -836,13 +882,15 @@ register_builtins(Ctx) ->
     Ctx1e = pinchpi_context:register_class(Ctx1d, <<"ArrayIterator">>, ArrIterClass),
     Ctx1f = pinchpi_context:register_class(Ctx1e, <<"ArrayObject">>, ArrObjClass),
     Ctx1g = pinchpi_context:register_class(Ctx1f, <<"Generator">>, GenClass),
-    Ctx2 = pinchpi_context:register_class(Ctx1g, <<"Throwable">>, Throwable),
+    Ctx1g1 = pinchpi_context:register_class(Ctx1g, <<"DateTime">>, DateTimeClass),
+    Ctx2 = pinchpi_context:register_class(Ctx1g1, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"Error">>, undefined, [<<"Throwable">>]},
         {<<"TypeError">>, <<"Error">>, []},
         {<<"ArgumentCountError">>, <<"TypeError">>, []},
         {<<"ValueError">>, <<"Error">>, []},
+        {<<"AssertionError">>, <<"Error">>, []},
         {<<"ParseError">>, <<"Error">>, []},
         {<<"ArithmeticError">>, <<"Error">>, []},
         {<<"DivisionByZeroError">>, <<"Error">>, []},

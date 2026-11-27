@@ -10,6 +10,7 @@
     emit_php_error/4,
     emit_php_error_or_throw/4,
     current_line/0,
+    current_file/0,
     eval_pass_by_ref_arg/5
 ]).
 
@@ -19,29 +20,46 @@ run(Source) when is_binary(Source) ->
 
 -spec run(binary(), map()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
 run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
-    case pinchpi_parser:parse(Source) of
-        {ok, AST} ->
-            case pinchpi_validator:validate(AST) of
-                ok ->
-                    run_validated(AST, Opts);
-                {error, _} = Err ->
-                    Err
-            end;
-        {error, _} = Err ->
-            Err
+    PrevShort = erlang:put(pinchpi_short_open_tag, maps:get(short_open_tag, Opts, false)),
+    try
+        case pinchpi_parser:parse(Source) of
+            {ok, AST} ->
+                case pinchpi_validator:validate(AST) of
+                    ok ->
+                        run_validated(AST, Opts);
+                    {error, _} = Err ->
+                        Err
+                end;
+            {error, _} = Err ->
+                Err
+        end
+    after
+        case PrevShort of
+            undefined -> erlang:erase(pinchpi_short_open_tag);
+            _ -> erlang:put(pinchpi_short_open_tag, PrevShort)
+        end
     end.
 
 run_validated(AST, Opts) ->
-    Ctx0 = hoist_functions(AST, pinchpi_context:new(Opts)),
+    erlang:put(pinchpi_current_file, maps:get(file, Opts, <<"/eval">>)),
+    Ctx00 = hoist_functions(AST, pinchpi_context:new(Opts)),
+    Ctx0 = emit_parser_warnings(Ctx00),
     try
         {Result, Ctx1} = eval_stmts(AST, Ctx0),
         Ctx1b = pinchpi_object:run_destructors(Ctx1),
-        Ctx2 = flush_ob_stack(Ctx1b),
-        Output = format_uncaught(Result, pinchpi_context:get_output(Ctx2), Ctx2),
-        {ok, Output, unwrap_val(Result)}
+        {Output, Ctx2} = format_uncaught_ctx(Result, Ctx1b),
+        Ctx3 = flush_ob_stack(Ctx2),
+        FinalOut =
+            case Result of
+                {throw, _} -> Output;
+                {fatal, _, _} -> Output;
+                _ -> pinchpi_context:get_output(Ctx3)
+            end,
+        {ok, FinalOut, unwrap_val(Result)}
     after
-        [erlang:erase(K) || {pinchpi_static, _, _} = K <- erlang:get_keys()],
+        [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
+        erlang:erase(pinchpi_current_file),
         erlang:erase(pinchpi_destructors),
         erlang:erase(pinchpi_ob_stack),
         erlang:erase(pinchpi_strict_types),
@@ -458,8 +476,10 @@ eval_node(
 ) ->
     Scope =
         case erlang:get(pinchpi_call_stack) of
-            Stack when is_list(Stack) -> [Fn || {Fn, _} <- Stack];
-            _ -> []
+            [{<<"eval">>, _}, {Caller, _} | _] -> {eval, Caller};
+            [{<<"eval">>, _} | _] -> {eval, global};
+            [{Fn, _} | _] -> Fn;
+            _ -> global
         end,
     Ctx1 = lists:foldl(
         fun({static, Name, DefaultExpr}, Acc) ->
@@ -570,6 +590,13 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := const, value :
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := null}, Ctx) ->
     {undefined, Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := class_c}, Ctx) ->
+    Cls =
+        case pinchpi_context:get_current_class(Ctx) of
+            C when is_binary(C) -> C;
+            _ -> <<>>
+        end,
+    {Cls, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) ->
     FnName =
         case erlang:get(pinchpi_call_stack) of
@@ -669,9 +696,10 @@ eval_node(
         op := include,
         left := #{value := Kind},
         right := PathExpr
-    },
+    } = Node,
     Ctx
 ) ->
+    set_node_line(Node),
     {PathVal, Ctx1} = eval_node(PathExpr, Ctx),
     RawPath = to_php_string(PathVal),
     eval_include(Kind, RawPath, Ctx1);
@@ -1845,13 +1873,14 @@ eval_unary('~', Expr, Ctx) ->
             {IntVal, Ctx2} = mod_int_operand(Val, maps:get(line, Expr, 1), Ctx1),
             {wrap_int64(bnot IntVal), Ctx2}
     end;
+eval_unary('@', Expr, Ctx) ->
+    with_quiet(fun() -> eval_node(Expr, Ctx) end);
 eval_unary(Op, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =
         case Op of
             '!' -> not to_php_bool(Val);
-            '+' -> to_php_arith_num(Val);
-            '@' -> Val
+            '+' -> to_php_arith_num(Val)
         end,
     {Res, Ctx1}.
 
@@ -2139,7 +2168,10 @@ parse_php_num_strict(Bin) ->
 ensure_float_dot(Bin) ->
     case binary:match(Bin, <<".">>) of
         {_, _} ->
-            Bin;
+            case binary:last(Bin) of
+                $. -> <<Bin/binary, "0">>;
+                _ -> binary:replace(binary:replace(Bin, <<".e">>, <<".0e">>), <<".E">>, <<".0E">>)
+            end;
         nomatch ->
             case binary:split(Bin, [<<"e">>, <<"E">>]) of
                 [Mant, Exp] -> <<Mant/binary, ".0e", Exp/binary>>;
@@ -2196,36 +2228,78 @@ format_uncaught(
                     pinchpi_context:get_output(Ctx1)
             end;
         error ->
-            {Msg, ErrLine} =
+            {Msg, ErrLine, ErrFile} =
                 case pinchpi_context:read_heap(Ctx, Ref) of
                     {ok, #{<<"message">> := M} = Props} when is_binary(M) ->
-                        {M, maps:get(<<"line">>, Props, 1)};
+                        {M, maps:get(<<"line">>, Props, 1),
+                            maps:get(<<"file">>, Props, current_file())};
                     {ok, Props} when is_map(Props) ->
-                        {<<>>, maps:get(<<"line">>, Props, 1)};
+                        {<<>>, maps:get(<<"line">>, Props, 1),
+                            maps:get(<<"file">>, Props, current_file())};
                     _ ->
-                        {<<>>, 1}
+                        {<<>>, 1, current_file()}
                 end,
             Sep =
                 case Msg of
                     <<>> -> <<>>;
                     _ -> <<": ", Msg/binary>>
                 end,
+            File = ErrFile,
             LineBin = integer_to_binary(ErrLine),
-            TraceBin = format_trace(erlang:get(pinchpi_last_trace)),
-            <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary, " in /eval:",
-                LineBin/binary, "\nStack trace:\n", TraceBin/binary, "  thrown in /eval on line ",
-                LineBin/binary, "\n">>
+            case Cls of
+                <<"ParseError">> ->
+                    <<Out/binary, "\nParse error: ", Msg/binary, " in ", File/binary, " on line ",
+                        LineBin/binary, "\n">>;
+                _ ->
+                    TraceBin = format_trace(erlang:get(pinchpi_last_trace)),
+                    LocSuffix =
+                        case binary:match(Msg, <<" and defined in ">>) of
+                            nomatch -> <<" in ", File/binary, ":", LineBin/binary>>;
+                            _ -> <<>>
+                        end,
+                    <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
+                        LocSuffix/binary, "\nStack trace:\n", TraceBin/binary, "  thrown in ",
+                        File/binary, " on line ", LineBin/binary, "\n">>
+            end
     end;
 format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
+    File = current_file(),
     LineBin = integer_to_binary(Line),
-    <<Out/binary, "\nFatal error: ", Msg/binary, " in /eval on line ", LineBin/binary, "\n">>;
+    <<Out/binary, "\nFatal error: ", Msg/binary, " in ", File/binary, " on line ", LineBin/binary,
+        "\n">>;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
 
+format_uncaught_ctx({throw, _} = Res, Ctx) ->
+    case pinchpi_lib:handler_op(get, exception) of
+        {ok, Handler} ->
+            {throw, ErrVal} = Res,
+            case pinchpi_func:invoke_callable(Handler, [{undefined, ErrVal}], Ctx) of
+                {{throw, _} = Nested, Ctx1} ->
+                    Ctx2 = flush_ob_stack(Ctx1),
+                    {format_uncaught_throw(Nested, pinchpi_context:get_output(Ctx2), Ctx2), Ctx2};
+                {_, Ctx1} ->
+                    Ctx2 = flush_ob_stack(Ctx1),
+                    {pinchpi_context:get_output(Ctx2), Ctx2}
+            end;
+        error ->
+            Ctx1 = flush_ob_stack(Ctx),
+            {format_uncaught_throw(Res, pinchpi_context:get_output(Ctx1), Ctx1), Ctx1}
+    end;
+format_uncaught_ctx({fatal, _, _} = Res, Ctx) ->
+    Ctx1 = flush_ob_stack(Ctx),
+    {format_uncaught(Res, pinchpi_context:get_output(Ctx1), Ctx1), Ctx1};
+format_uncaught_ctx(_Res, Ctx) ->
+    {<<>>, Ctx}.
+
+format_uncaught_throw({throw, ErrVal}, Out, Ctx) ->
+    format_uncaught({throw, ErrVal}, Out, Ctx).
+
 format_trace(Stack) when is_list(Stack), Stack =/= [] ->
+    File = current_file(),
     Indexed = lists:enumerate(0, Stack),
     Lines = [
-        io_lib:format("#~p /eval(~p): ~s()~n", [I, L, Fn])
+        io_lib:format("#~p ~s(~p): ~s()~n", [I, File, L, Fn])
      || {I, {Fn, L}} <- Indexed
     ],
     MainLine = io_lib:format("#~p {main}~n", [length(Stack)]),
@@ -2301,15 +2375,17 @@ emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
                     M when is_integer(M) -> M;
                     _ -> 32767
                 end,
-            case (CurMask band Level) =/= 0 of
+            case erlang:get(pinchpi_quiet) of
                 true ->
+                    {ok, Ctx2};
+                _ when (CurMask band Level) =/= 0 ->
                     Prefix = error_level_prefix(Level),
                     LineBin = integer_to_binary(Line),
                     Formatted =
-                        <<"\n", Prefix/binary, ": ", Msg/binary, " in /eval on line ",
-                            LineBin/binary, "\n">>,
+                        <<"\n", Prefix/binary, ": ", Msg/binary, " in ", (current_file())/binary,
+                            " on line ", LineBin/binary, "\n">>,
                     {ok, pinchpi_context:write_output(Ctx2, Formatted)};
-                false ->
+                _ ->
                     {ok, Ctx2}
             end
     end.
@@ -2338,7 +2414,39 @@ eval_include(Kind, RawPath, Ctx) ->
             Msg = <<"Failed opening required '", RawPath/binary, "'">>,
             throw_php_error(<<"Error">>, Msg, Ctx);
         error ->
-            {false, Ctx}
+            Line = current_line(),
+            Msg1 = <<"include(): Failed to open stream: No such file or directory">>,
+            case emit_php_error_or_throw(2, Msg1, Line, Ctx) of
+                {{throw, _} = Sig, Ctx1} ->
+                    {Sig, Ctx1};
+                {ok, Ctx1} ->
+                    Msg2 =
+                        <<"include(): Failed opening '", RawPath/binary,
+                            "' for inclusion (include_path='.')">>,
+                    case emit_php_error_or_throw(2, Msg2, Line, Ctx1) of
+                        {{throw, _} = Sig2, Ctx2} -> {Sig2, Ctx2};
+                        {ok, Ctx2} -> {false, Ctx2}
+                    end
+            end
+    end.
+
+emit_parser_warnings(Ctx) ->
+    case erlang:erase(pinchpi_parser_warnings) of
+        Warnings when is_list(Warnings) ->
+            lists:foldl(
+                fun({Lvl, Msg, L}, Acc) -> emit_php_error(Lvl, Msg, L, Acc) end,
+                Ctx,
+                lists:reverse(Warnings)
+            );
+        _ ->
+            Ctx
+    end.
+
+-spec current_file() -> binary().
+current_file() ->
+    case erlang:get(pinchpi_current_file) of
+        F when is_binary(F) -> F;
+        _ -> <<"/eval">>
     end.
 
 -spec current_line() -> pos_integer().
@@ -2487,8 +2595,18 @@ match_any_cond(Subj, [Cond | Rest], Ctx) ->
     end.
 
 -spec eval_cast(atom(), term()) -> term().
+eval_cast(int, Val) when is_binary(Val) ->
+    case parse_php_leading_num(Val) of
+        {ok, N} -> trunc(N);
+        error -> 0
+    end;
 eval_cast(int, Val) ->
     to_php_int(Val);
+eval_cast(float, Val) when is_binary(Val) ->
+    case parse_php_leading_num(Val) of
+        {ok, N} -> float(N);
+        error -> 0.0
+    end;
 eval_cast(float, Val) ->
     float(to_php_num(Val));
 eval_cast(bool, Val) ->
