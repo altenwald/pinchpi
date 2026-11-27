@@ -358,6 +358,14 @@ dispatch_ctx(<<"ob_implicit_flush">>, Args, Ctx) ->
     {ok, undefined, Ctx};
 dispatch_ctx(<<"flush">>, _, Ctx) ->
     {ok, undefined, Ctx};
+dispatch_ctx(<<"phpcredits">>, _Args, Ctx) ->
+    {ok, true, pinchpi_context:write_output(Ctx, <<"PHP Credits\n">>)};
+dispatch_ctx(<<"output_add_rewrite_var">>, [Name, Val], Ctx) when
+    is_binary(Name) andalso is_binary(Val)
+->
+    {ok, true, Ctx};
+dispatch_ctx(<<"output_reset_rewrite_vars">>, [], Ctx) ->
+    {ok, true, Ctx};
 dispatch_ctx(<<"print_r">>, [Val], Ctx) ->
     Out = pinchpi_lib_misc:format_print_r(Val, 0, Ctx),
     {ok, true, pinchpi_context:write_output(Ctx, Out)};
@@ -934,6 +942,9 @@ builtin_names() ->
         <<"ob_get_status">>,
         <<"ob_implicit_flush">>,
         <<"flush">>,
+        <<"phpcredits">>,
+        <<"output_add_rewrite_var">>,
+        <<"output_reset_rewrite_vars">>,
         <<"array_splice">>,
         <<"iterator_to_array">>,
         <<"array_pad">>,
@@ -1251,6 +1262,7 @@ register_builtins(Ctx) ->
         {<<"PHP_BINARY">>, <<"/usr/bin/php">>},
         {<<"ZEND_THREAD_SAFE">>, false},
         {<<"DIRECTORY_SEPARATOR">>, <<"/">>},
+        {<<"PATH_SEPARATOR">>, <<":">>},
         {<<"LC_ALL">>, 0},
         {<<"LC_CTYPE">>, 1},
         {<<"LC_NUMERIC">>, 2},
@@ -1445,13 +1457,18 @@ ob_status_entry(
             false -> 4096 bor 16384;
             true -> 0
         end,
+    BufSize =
+        case Chunk of
+            0 -> 16384;
+            _ -> ((Chunk + 4095) div 4096) * 4096
+        end,
     pinchpi_array:from_list([
         {<<"name">>, ob_handler_name(Cb)},
         {<<"type">>, Type},
         {<<"flags">>, (UFlags band 112) bor Type bor ProcFlags},
         {<<"level">>, Level},
         {<<"chunk_size">>, Chunk},
-        {<<"buffer_size">>, 16384},
+        {<<"buffer_size">>, BufSize},
         {<<"buffer_used">>, Used}
     ]).
 
@@ -1539,7 +1556,7 @@ validate_ob_method(Cls, Meth, Ctx, CbVal) ->
         {ok, _Def} ->
             case pinchpi_object:find_method(Cls, Meth, Ctx) of
                 {ok, FnDef} ->
-                    IsStatic = lists:member(static, maps:get(modifiers, FnDef, [])),
+                    IsStatic = maps:get(static, FnDef, false),
                     NeedStatic = is_binary(CbVal) orelse is_static_array_cb(CbVal),
                     case NeedStatic andalso (not IsStatic) of
                         true ->

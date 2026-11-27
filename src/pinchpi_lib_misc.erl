@@ -572,6 +572,14 @@ ini_set_ctx(<<"display_errors">>, Val, Ctx) ->
         end,
     erlang:put(pinchpi_display_errors, pinchpi_eval:to_php_bool(Val)),
     {ok, Prev, Ctx};
+ini_set_ctx(<<"error_log">>, Val, Ctx) ->
+    Prev =
+        case erlang:get(pinchpi_error_log) of
+            B when is_binary(B) -> B;
+            _ -> <<>>
+        end,
+    erlang:put(pinchpi_error_log, to_str_val(Val)),
+    {ok, Prev, Ctx};
 ini_set_ctx(Key, Val, Ctx) when
     Key =:= <<"default_charset">> orelse
         Key =:= <<"input_encoding">> orelse

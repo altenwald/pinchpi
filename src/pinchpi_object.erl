@@ -226,7 +226,10 @@ bind_closure_this(NewThis, Env) ->
     Env#{<<"this">> => NewThis}.
 
 -spec clone_instance(term(), pinchpi_context:ctx()) ->
-    {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
+    {
+        pinchpi_struct:struct_map() | {throw, term()} | {fatal, term(), term()},
+        pinchpi_context:ctx()
+    }.
 clone_instance(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Props},
     Ctx
@@ -238,7 +241,16 @@ clone_instance(
         properties => Ref,
         id => maps:get(id, Ref)
     }),
-    {Obj, Ctx};
+    case find_method(ClassName, <<"__clone">>, Ctx) of
+        {ok, _} ->
+            case invoke_in_class(ClassName, <<"__clone">>, #{<<"this">> => Obj}, [], Ctx) of
+                {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+                {{fatal, _, _} = Sig, Ctx1} -> {Sig, Ctx1};
+                {_, Ctx1} -> {Obj, Ctx1}
+            end;
+        error ->
+            {Obj, Ctx}
+    end;
 clone_instance(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C, Ctx) ->
     {C, Ctx};
 clone_instance(_, Ctx) ->
@@ -564,8 +576,17 @@ invoke_magic_call(ClassName, MethodName, Env, ArgNodes, Ctx) when
                         EvalArgs
                     ),
                     Ctx2 = pinchpi_context:set_current_class(Ctx1, ClassName),
-                    {Res, Ctx3} = pinchpi_func:invoke_body(
-                        P, Env, B, [{undefined, MethodName}, {undefined, ArgsArr}], Ctx2
+                    {Res, Ctx3} = with_current_method(
+                        <<ClassName/binary, "::__call">>,
+                        fun() ->
+                            pinchpi_func:invoke_body(
+                                P,
+                                Env,
+                                B,
+                                [{undefined, MethodName}, {undefined, ArgsArr}],
+                                Ctx2
+                            )
+                        end
                     ),
                     {Res, pinchpi_context:set_current_class(Ctx3, PrevClass)};
                 error ->
@@ -1166,14 +1187,22 @@ static_access(RawEnumName, CaseName, Ctx0) ->
         {ok, #{members := Members} = Def} ->
             case
                 [
-                    ValExpr
-                 || #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N, value := ValExpr} <-
+                    ConstDef
+                 || #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N} = ConstDef <-
                         Members,
                     N =:= CaseName
                 ]
             of
-                [ValExpr | _] ->
-                    pinchpi_eval:eval_expr(ValExpr, Ctx);
+                [#{value := ValExpr} = ConstDef | _] ->
+                    case check_const_vis(ConstDef, EnumName, CaseName, Ctx) of
+                        ok ->
+                            PrevCls = pinchpi_context:get_current_class(Ctx),
+                            Ctx1 = pinchpi_context:set_current_class(Ctx, EnumName),
+                            {Val, Ctx2} = pinchpi_eval:eval_expr(ValExpr, Ctx1),
+                            {Val, pinchpi_context:set_current_class(Ctx2, PrevCls)};
+                        {throw, _} = ErrSig ->
+                            {ErrSig, Ctx}
+                    end;
                 [] ->
                     Parents =
                         case maps:get(extends, Def, undefined) of
@@ -1231,6 +1260,41 @@ find_const_in_parents([P | Rest], CaseName, OrigCls, Ctx) ->
             find_const_in_parents(Rest, CaseName, OrigCls, Ctx)
     end.
 
+check_const_vis(ConstDef, OwnerCls, ConstName, Ctx) ->
+    Vis = maps:get(visibility, ConstDef, public),
+    CallerCls = pinchpi_context:get_current_class(Ctx),
+    case Vis of
+        public ->
+            ok;
+        private ->
+            case
+                is_binary(CallerCls) andalso
+                    string:lowercase(CallerCls) =:= string:lowercase(OwnerCls)
+            of
+                true -> ok;
+                false -> throw_const_vis_err(<<"private">>, OwnerCls, ConstName, Ctx)
+            end;
+        protected ->
+            Ok =
+                case CallerCls of
+                    Cls when is_binary(Cls) ->
+                        is_subclass_or_impl(Cls, OwnerCls, Ctx) orelse
+                            is_subclass_or_impl(OwnerCls, Cls, Ctx);
+                    _ ->
+                        false
+                end,
+            case Ok of
+                true -> ok;
+                false -> throw_const_vis_err(<<"protected">>, OwnerCls, ConstName, Ctx)
+            end
+    end.
+
+throw_const_vis_err(VisBin, OwnerCls, ConstName, Ctx) ->
+    Msg =
+        <<"Cannot access ", VisBin/binary, " constant ", OwnerCls/binary, "::", ConstName/binary>>,
+    {Sig, _} = throw_obj_error(Msg, Ctx),
+    Sig.
+
 -spec instance_of(term(), binary(), pinchpi_context:ctx()) -> boolean().
 instance_of(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ObjClass}, Target, Ctx) ->
     is_subclass_or_impl(ObjClass, Target, Ctx);
@@ -1272,17 +1336,13 @@ run_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
                     {Sig, Ctx1};
                 error ->
                     Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
-                    PrevMethod = erlang:get(pinchpi_current_method),
-                    erlang:put(pinchpi_current_method, <<ClassName/binary, "::__construct">>),
-                    try
-                        {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
-                        {Obj, Ctx3}
-                    after
-                        case PrevMethod of
-                            undefined -> erlang:erase(pinchpi_current_method);
-                            _ -> erlang:put(pinchpi_current_method, PrevMethod)
+                    with_current_method(
+                        <<ClassName/binary, "::__construct">>,
+                        fun() ->
+                            {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
+                            {Obj, Ctx3}
                         end
-                    end
+                    )
             end;
         error ->
             {Obj, Ctx}
@@ -1853,4 +1913,15 @@ run_autoloaders([Cb | Rest], ClassName, Ctx) ->
     case pinchpi_context:get_class(Ctx1, ClassName) of
         {ok, _} -> {true, Ctx1};
         error -> run_autoloaders(Rest, ClassName, Ctx1)
+    end.
+
+with_current_method(FullName, Fun) ->
+    Prev = erlang:put(pinchpi_current_method, FullName),
+    try
+        Fun()
+    after
+        case Prev of
+            undefined -> erlang:erase(pinchpi_current_method);
+            _ -> erlang:put(pinchpi_current_method, Prev)
+        end
     end.

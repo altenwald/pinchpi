@@ -17,7 +17,7 @@
 ]).
 
 -spec make_closure(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
-    pinchpi_struct:struct_map().
+    {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
 make_closure(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.ClosureExpr',
@@ -29,21 +29,29 @@ make_closure(
     },
     Ctx
 ) ->
-    Env = lists:foldl(
-        fun(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Acc) ->
-            Acc#{Name => pinchpi_context:get_var(Ctx, Name)}
+    {Env, Ctx1} = lists:foldl(
+        fun
+            (
+                #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name, by_ref := true},
+                {Acc, CtxAcc}
+            ) ->
+                {Ref, CtxNext} = pinchpi_context:ensure_var_ref(CtxAcc, Name),
+                {Acc#{Name => {closure_ref, Ref}}, CtxNext};
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, {Acc, CtxAcc}) ->
+                {Acc#{Name => pinchpi_context:get_var(CtxAcc, Name)}, CtxAcc}
         end,
-        #{},
+        {#{}, Ctx},
         UseVars
     ),
-    pinchpi_struct:runtime(closure, #{
+    Closure = pinchpi_struct:runtime(closure, #{
         params => Params,
         use_vars => UseVars,
-        env => Env,
         body => Body,
         static => Static,
-        line => Line
-    }).
+        line => Line,
+        env => Env
+    }),
+    {Closure, Ctx1}.
 
 -spec make_arrow(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     pinchpi_struct:struct_map().
@@ -254,7 +262,14 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
     Ctx1a = pinchpi_context:set_var(Ctx1, <<"__pinchpi_args__">>, PosArgs),
     ParamNames = [maps:get(name, P) || P <- Params],
     Ctx1b = pinchpi_context:set_var(Ctx1a, <<"__pinchpi_param_names__">>, ParamNames),
-    Ctx2 = maps:fold(fun(K, V, Acc) -> pinchpi_context:set_var(Acc, K, V) end, Ctx1b, Env),
+    Ctx2 = maps:fold(
+        fun
+            (K, {closure_ref, _} = RefVal, Acc) -> pinchpi_context:bind_ref(Acc, K, RefVal);
+            (K, V, Acc) -> pinchpi_context:set_var(Acc, K, V)
+        end,
+        Ctx1b,
+        Env
+    ),
     case bind_params(Params, EvalArgs, Ctx2) of
         {{throw, _} = Sig, CtxErr} ->
             {Sig, pinchpi_context:pop_frame(CtxErr)};

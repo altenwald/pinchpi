@@ -173,8 +173,12 @@ unset_var(#ctx{frames = [Frame | Rest]} = Ctx, Name) ->
 isset_var(Ctx, Name) ->
     get_var(Ctx, Name) =/= undefined.
 
--spec bind_ref(ctx(), binary(), binary()) -> ctx().
-bind_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, TargetName, SourceName) ->
+-spec bind_ref(ctx(), binary(), binary() | {closure_ref, term()}) -> ctx().
+bind_ref(#ctx{frames = [Frame | Rest]} = Ctx, TargetName, {closure_ref, Ref}) ->
+    Ctx#ctx{frames = [Frame#{TargetName => Ref} | Rest]};
+bind_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, TargetName, SourceName) when
+    is_binary(SourceName)
+->
     {Ref, Frame1} = pinchpi_mem:ensure_ref(Heap, Frame, SourceName),
     Ctx#ctx{frames = [Frame1#{TargetName => Ref} | Rest]}.
 

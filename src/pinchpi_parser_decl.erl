@@ -243,7 +243,12 @@ parse_function_def(Tokens, Line, Opts) ->
                     {ok, Vis} -> Fields#{visibility => Vis};
                     error -> Fields
                 end,
-            {ast(function_def, Fields1), Rest4};
+            Fields2 =
+                case maps:find(static, Opts) of
+                    {ok, IsStatic} -> Fields1#{static => IsStatic};
+                    error -> Fields1
+                end,
+            {ast(function_def, Fields2), Rest4};
         _ ->
             pinchpi_parser_rd:syntax_error(Rest0)
     end.
@@ -381,8 +386,9 @@ parse_member_after_mods([{t_function, Line} | Rest], Mods) ->
             ok
     end,
     Vis = maps:get(visibility, Mods, public),
-    parse_function_def(Rest, Line, #{visibility => Vis});
-parse_member_after_mods([{t_const, _} | Rest], _Mods) ->
+    IsStatic = maps:get(static, Mods, false),
+    parse_function_def(Rest, Line, #{visibility => Vis, static => IsStatic});
+parse_member_after_mods([{t_const, _} | Rest], Mods) ->
     %% PHP 8.3 typed class constants: `const int FOO = 1;` vs `const FOO = 1;`
     Rest1 =
         case Rest of
@@ -392,7 +398,9 @@ parse_member_after_mods([{t_const, _} | Rest], _Mods) ->
                 {_Type, R} = parse_type(Rest),
                 R
         end,
-    {Decls, Rest2} = parse_const_decls(Rest1),
+    {Decls0, Rest2} = parse_const_decls(Rest1),
+    Vis = maps:get(visibility, Mods, public),
+    Decls = [D#{visibility => Vis} || D <- Decls0],
     {Decls, expect_semi(Rest2)};
 parse_member_after_mods(Tokens, Mods) ->
     {Type, Rest1} = parse_type_opt(Tokens),

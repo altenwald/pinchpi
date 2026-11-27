@@ -224,7 +224,9 @@ schemas() ->
         'Elixir.PinchPi.AST.UnsetStmt' => #{vars => [], line => 1},
         'Elixir.PinchPi.AST.IssetExpr' => #{exprs => [], line => 1},
         'Elixir.PinchPi.AST.EmptyExpr' => #{expr => undefined, line => 1},
-        'Elixir.PinchPi.AST.ConstDef' => #{name => <<>>, value => undefined, line => 1},
+        'Elixir.PinchPi.AST.ConstDef' => #{
+            name => <<>>, value => undefined, visibility => public, line => 1
+        },
         'Elixir.PinchPi.AST.NewExpr' => #{class => <<>>, args => [], line => 1},
         'Elixir.PinchPi.AST.Ternary' => #{
             'cond' => undefined, then_expr => undefined, else_expr => undefined, line => 1
@@ -274,6 +276,7 @@ schemas() ->
             return_type => undefined,
             body => undefined,
             by_ref => false,
+            static => false,
             visibility => public,
             line => 1
         },

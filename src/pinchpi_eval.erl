@@ -188,7 +188,8 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr} = Nod
                 {Val, Ctx1} -> {{return, Val}, Ctx1}
             end
     end;
-eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr}, Ctx) ->
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr} = Node, Ctx) ->
+    set_node_line(Node),
     {Val, Ctx1} = eval_node(Expr, Ctx),
     erlang:put(pinchpi_last_trace, pinchpi_func:get_call_stack()),
     erlang:put(pinchpi_last_trace_args, pinchpi_func:get_call_args()),
@@ -339,7 +340,7 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := Name} = FnDef, Ctx) ->
     {undefined, pinchpi_context:register_func(Ctx, Name, FnDef)};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr'} = ClosureNode, Ctx) ->
-    {pinchpi_func:make_closure(ClosureNode, Ctx), Ctx};
+    pinchpi_func:make_closure(ClosureNode, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn'} = ArrowNode, Ctx) ->
     {pinchpi_func:make_arrow(ArrowNode, Ctx), Ctx};
 eval_node(
@@ -470,15 +471,19 @@ eval_node(
 ) ->
     unwrap_ref_return(eval_call_raw(Node, Ctx));
 eval_node(
-    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member} = Node,
+    Ctx
 ) when is_map(Member) ->
+    set_node_line(Node),
     case eval_node(Member, Ctx) of
         {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
         {Val, Ctx1} -> pinchpi_object:static_access(Class, to_php_string(Val), Ctx1)
     end;
 eval_node(
-    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member}, Ctx
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member} = Node,
+    Ctx
 ) ->
+    set_node_line(Node),
     pinchpi_object:static_access(Class, Member, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterpString', parts := Parts}, Ctx) ->
     {RevBins, Ctx1} = lists:foldl(
@@ -664,28 +669,15 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := class_c}, Ctx)
         end,
     {Cls, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) ->
+    Raw = current_method_or_fn(),
     FnName =
-        case erlang:get(pinchpi_call_stack) of
-            [{Fn, _} | _] ->
-                case binary:split(Fn, <<"::">>) of
-                    [_, Method] -> Method;
-                    _ -> Fn
-                end;
-            _ ->
-                <<>>
+        case binary:split(Raw, <<"::">>) of
+            [_, Method] -> Method;
+            _ -> Raw
         end,
     {FnName, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := method_c}, Ctx) ->
-    Name =
-        case erlang:get(pinchpi_current_method) of
-            M when is_binary(M) -> M;
-            _ ->
-                case erlang:get(pinchpi_call_stack) of
-                    [{Fn, _} | _] -> Fn;
-                    _ -> <<>>
-                end
-        end,
-    {Name, Ctx};
+    {current_method_or_fn(), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := dir_c}, Ctx) ->
     Dir =
         case current_file() of
@@ -2144,6 +2136,17 @@ isset_string_offset(Container, B) when is_binary(B) ->
     end;
 isset_string_offset(_Container, _Key) ->
     false.
+
+current_method_or_fn() ->
+    case erlang:get(pinchpi_current_method) of
+        M when is_binary(M) ->
+            M;
+        _ ->
+            case erlang:get(pinchpi_call_stack) of
+                [{Fn, _} | _] -> Fn;
+                _ -> <<>>
+            end
+    end.
 
 eval_short_circuit(Op, L, R, Ctx) ->
     IsAnd = (Op =:= '&&') orelse (Op =:= 'and'),

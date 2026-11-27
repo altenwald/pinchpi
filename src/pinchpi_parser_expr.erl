@@ -478,7 +478,7 @@ parse_use_opt(Tokens) ->
 
 -spec parse_use_list([token()], [ast()]) -> {[ast()], [token()]}.
 parse_use_list([{'&', _}, {t_variable, L, N} | Rest], Acc) ->
-    V = pinchpi_struct:ast(variable, #{name => N, line => L}),
+    V = (pinchpi_struct:ast(variable, #{name => N, line => L}))#{by_ref => true},
     parse_use_tail(Rest, [V | Acc]);
 parse_use_list([{t_variable, L, N} | Rest], Acc) ->
     V = pinchpi_struct:ast(variable, #{name => N, line => L}),
