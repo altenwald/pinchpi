@@ -190,7 +190,9 @@ push_frame(#ctx{frames = Frames} = Ctx) ->
 pop_frame(#ctx{frames = [_Top | Rest]} = Ctx) when Rest =/= [] ->
     Ctx#ctx{frames = Rest}.
 
--spec current_frame(ctx()) -> #{binary() => term()}.
+-spec current_frame(ctx() | {raw, ctx()}) -> #{binary() => term()}.
+current_frame({raw, #ctx{frames = [Frame | _]}}) ->
+    Frame;
 current_frame(#ctx{heap = Heap, frames = [Frame | _]}) ->
     maps:map(fun(_K, Val) -> pinchpi_mem:deref(Heap, Val) end, Frame).
 

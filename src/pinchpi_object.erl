@@ -78,11 +78,18 @@ get_prop(
             PropMap = read_props(Props, Ctx),
             case find_prop_value(Prop, PropMap, Ctx) of
                 {ok, Val} ->
-                    {Val, Ctx};
+                    {deref_prop_val(Val, Ctx), Ctx};
                 error ->
-                    invoke_magic_prop(
-                        ClassName, <<"__get">>, Obj, [{undefined, Prop}], undefined, Ctx
-                    )
+                    case find_method(ClassName, <<"__get">>, Ctx) of
+                        {ok, _} ->
+                            invoke_magic_prop(
+                                ClassName, <<"__get">>, Obj, [{undefined, Prop}], undefined, Ctx
+                            );
+                        error ->
+                            Msg = <<"Undefined property: ", ClassName/binary, "::$", Prop/binary>>,
+                            Line = pinchpi_eval:current_line(),
+                            {undefined, pinchpi_eval:emit_php_error(2, Msg, Line, Ctx)}
+                    end
             end
     end;
 get_prop(_, _Prop, _Nullsafe, Ctx) ->
@@ -981,9 +988,22 @@ set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
             ),
             {Val, Ctx1};
         _ ->
-            ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Key => Val}),
+            case maps:find(Key, PropMap) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = PropRef} ->
+                    ok = pinchpi_context:write_heap(Ctx, PropRef, Val);
+                _ ->
+                    ok = pinchpi_context:write_heap(Ctx, Ref, PropMap#{Key => Val})
+            end,
             {Val, Ctx}
     end.
+
+deref_prop_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, V} -> V;
+        error -> undefined
+    end;
+deref_prop_val(V, _Ctx) ->
+    V.
 
 -spec find_const(binary(), binary(), pinchpi_context:ctx()) ->
     {ok, pinchpi_struct:struct_map()} | error.
@@ -1153,8 +1173,17 @@ run_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
             Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
-            {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
-            {Obj, Ctx3};
+            PrevMethod = erlang:get(pinchpi_current_method),
+            erlang:put(pinchpi_current_method, <<ClassName/binary, "::__construct">>),
+            try
+                {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
+                {Obj, Ctx3}
+            after
+                case PrevMethod of
+                    undefined -> erlang:erase(pinchpi_current_method);
+                    _ -> erlang:put(pinchpi_current_method, PrevMethod)
+                end
+            end;
         error ->
             {Obj, Ctx}
     end.

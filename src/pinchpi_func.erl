@@ -508,8 +508,17 @@ call_builtin(Name, EvalArgs, Ctx) ->
     {PosArgs, _Named} = split_args(EvalArgs),
     with_call_stack(Name, 1, fun() ->
         case pinchpi_lib:call(Name, PosArgs, Ctx) of
-            {ok, Res, Ctx1} -> {Res, Ctx1};
-            error -> erlang:error({undefined_function, Name})
+            {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx1} ->
+                Val =
+                    case pinchpi_context:read_heap(Ctx1, Ref) of
+                        {ok, V} -> V;
+                        error -> undefined
+                    end,
+                {Val, Ctx1};
+            {ok, Res, Ctx1} ->
+                {Res, Ctx1};
+            error ->
+                erlang:error({undefined_function, Name})
         end
     end).
 

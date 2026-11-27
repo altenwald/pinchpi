@@ -8,7 +8,8 @@
     to_php_bool/1,
     to_php_string/1,
     emit_php_error/4,
-    emit_php_error_or_throw/4
+    emit_php_error_or_throw/4,
+    current_line/0
 ]).
 
 -spec run(binary()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
@@ -203,9 +204,10 @@ eval_node(
         value := ValNode,
         by_ref := ByRef,
         body := Body
-    },
+    } = Node,
     Ctx
 ) ->
+    erlang:put(pinchpi_current_line, maps:get(line, Node, 1)),
     {ArrVal, Ctx1} = eval_node(Expr, Ctx),
     RefTarget =
         case ByRef of
@@ -240,11 +242,15 @@ eval_node(
         true ->
             case pinchpi_array:find(Arr, Key) of
                 {ok, Val} ->
-                    {Val, Ctx2};
+                    {deref_val(Val, Ctx2), Ctx2};
                 error ->
-                    KStr = to_php_string(Key),
+                    KMsg =
+                        case is_integer(Key) of
+                            true -> integer_to_binary(Key);
+                            false -> <<"\"", (to_php_string(Key))/binary, "\"">>
+                        end,
                     Ctx3 = emit_php_error(
-                        2, <<"Undefined array key \"", KStr/binary, "\"">>, Line, Ctx2
+                        2, <<"Undefined array key ", KMsg/binary>>, Line, Ctx2
                     ),
                     {undefined, Ctx3}
             end;
@@ -500,6 +506,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) 
                 Acc
             ) ->
                 unset_array_access(Target, Idx, Acc);
+            (
+                #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop},
+                Acc
+            ) ->
+                unset_prop_access(Target, Prop, Acc);
             (_, Acc) ->
                 Acc
         end,
@@ -741,6 +752,21 @@ register_checked_class(Name, Parent, ClassDef, Ctx) when is_binary(Parent) ->
 register_checked_class(Name, _Ext, ClassDef, Ctx) ->
     {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}.
 
+unset_prop_access(Target, Prop, Ctx) ->
+    {Obj, Ctx1} = eval_quiet(Target, Ctx),
+    {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
+    case Obj of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Props} ->
+            update_obj_prop_map(
+                Props,
+                PropName,
+                fun(Map, ActualKey) -> {ok, maps:remove(ActualKey, Map)} end,
+                Ctx2
+            );
+        _ ->
+            Ctx2
+    end.
+
 unset_array_access(Target, Idx, Ctx) ->
     {Container, Ctx1} = eval_quiet(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
@@ -973,22 +999,41 @@ eval_foreach(
             eval_foreach_obj_props(Cls, Props, KeyNode, ValNode, RefTarget, Body, Ctx)
     end;
 eval_foreach(
-    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, KeyNode, ValNode, RefTarget, Body, Ctx
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr,
+    KeyNode,
+    ValNode,
+    undefined,
+    Body,
+    Ctx
 ) ->
     Pairs = pinchpi_array:to_list(Arr),
-    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx);
+    eval_foreach_pairs(Pairs, KeyNode, ValNode, undefined, Body, Ctx);
+eval_foreach(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'},
+    KeyNode,
+    ValNode,
+    RefTarget,
+    Body,
+    Ctx
+) ->
+    eval_foreach_arr_ref(RefTarget, KeyNode, ValNode, Body, Ctx);
 eval_foreach(Other, _KeyNode, _ValNode, _RefTarget, _Body, Ctx) ->
     Type = php_type_name(Other),
     Msg = <<"foreach() argument must be of type array|object, ", Type/binary, " given">>,
-    {undefined, emit_php_error(2, Msg, 1, Ctx)}.
+    Line = current_line(),
+    {undefined, emit_php_error(2, Msg, Line, Ctx)}.
 
 eval_foreach_agg(Obj, Cls, KeyNode, ValNode, RefTarget, Body, Ctx) ->
+    ForeachLine = current_line(),
     case pinchpi_object:call_method(Obj, <<"getIterator">>, [], false, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {IterObj, Ctx1} ->
+            erlang:put(pinchpi_current_line, ForeachLine),
             case
-                pinchpi_object:instance_of(IterObj, <<"Traversable">>, Ctx1) orelse
+                pinchpi_object:instance_of(
+                    IterObj, <<"Traversable">>, Ctx1
+                ) orelse
                     pinchpi_object:instance_of(IterObj, <<"Iterator">>, Ctx1) orelse
                     pinchpi_object:instance_of(IterObj, <<"IteratorAggregate">>, Ctx1)
             of
@@ -1029,8 +1074,11 @@ eval_foreach_iter_step(Obj, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     end).
 
 foreach_single_step(K, V, KeyNode, ValNode, RefTarget, Body, Ctx, Next) ->
-    {Res, Ctx1} = eval_foreach_pairs([{K, V}], KeyNode, ValNode, RefTarget, Body, Ctx),
-    foreach_step_dispatch(Res, Ctx1, Next).
+    Ctx1 = assign_foreach_key(KeyNode, K, Ctx),
+    {_, Ctx2} = assign_target(ValNode, V, Ctx1),
+    {Res, Ctx3} = eval_node(Body, Ctx2),
+    Ctx4 = writeback_foreach_ref(RefTarget, K, ValNode, Ctx3),
+    foreach_step_dispatch(Res, Ctx4, Next).
 
 call_obj_noargs_then(Obj, Method, Ctx, Next) ->
     case pinchpi_object:call_method(Obj, Method, [], false, Ctx) of
@@ -1042,6 +1090,8 @@ foreach_step_dispatch({break, 1}, Ctx, _Next) ->
     {undefined, Ctx};
 foreach_step_dispatch({break, N}, Ctx, _Next) when N > 1 ->
     {{break, N - 1}, Ctx};
+foreach_step_dispatch({continue, N}, Ctx, _Next) when N > 1 ->
+    {{continue, N - 1}, Ctx};
 foreach_step_dispatch({return, _} = Sig, Ctx, _Next) ->
     {Sig, Ctx};
 foreach_step_dispatch({throw, _} = Sig, Ctx, _Next) ->
@@ -1050,6 +1100,107 @@ foreach_step_dispatch(_, Ctx, Next) ->
     Next(Ctx).
 
 eval_foreach_obj_props(Cls, Props, KeyNode, ValNode, RefTarget, Body, Ctx) ->
+    Fetch = fun(C) -> {ok, obj_visible_pairs(Cls, Props, C), C} end,
+    case RefTarget of
+        undefined ->
+            Writeback = fun(_K, _OldV, _ValName, C) -> C end,
+            eval_foreach_live(Fetch, KeyNode, ValNode, Writeback, Body, -1, undefined, [], Ctx);
+        _ ->
+            Unbind = fun(PrevKey, _PrevRef, C) -> unbind_obj_prop_ref(Props, PrevKey, C) end,
+            Bind = fun(K, V, C) -> {K, bind_obj_prop_ref(Props, K, V, ValNode, C)} end,
+            eval_foreach_ref(Fetch, Unbind, Bind, KeyNode, Body, Ctx)
+    end.
+
+eval_foreach_arr_ref(RefTarget, KeyNode, ValNode, Body, Ctx) ->
+    Fetch = fun(C) -> fetch_arr_pairs(RefTarget, C) end,
+    Unbind = fun(_PrevKey, PrevRef, C) -> unbind_arr_elem_ref(RefTarget, PrevRef, C) end,
+    Bind = fun(K, V, C) -> bind_arr_elem_ref(RefTarget, K, V, ValNode, C) end,
+    eval_foreach_ref(Fetch, Unbind, Bind, KeyNode, Body, Ctx).
+
+eval_foreach_ref(Fetch, Unbind, Bind, KeyNode, Body, Ctx) ->
+    eval_foreach_ref_loop(Fetch, Unbind, Bind, KeyNode, Body, -1, undefined, [], undefined, Ctx).
+
+eval_foreach_ref_loop(
+    Fetch, Unbind, Bind, KeyNode, Body, PrevIdx, PrevKey, PrevPairs, PrevRef, Ctx
+) ->
+    case Fetch(Ctx) of
+        {stop, Ctx1} ->
+            {undefined, Ctx1};
+        {ok, RawPairs, Ctx1} ->
+            Pairs = [{PK, deref_val(PV, Ctx1)} || {PK, PV} <- RawPairs],
+            case next_live_entry(Pairs, PrevIdx, PrevKey, PrevPairs) of
+                done ->
+                    {undefined, Ctx1};
+                {ok, Idx, K, V} ->
+                    Ctx1a =
+                        case PrevIdx >= 0 of
+                            true -> Unbind(PrevKey, PrevRef, Ctx1);
+                            false -> Ctx1
+                        end,
+                    Ctx2 = assign_foreach_key(KeyNode, K, Ctx1a),
+                    {NewRef, Ctx3} = Bind(K, V, Ctx2),
+                    {Res, Ctx4} = eval_node(Body, Ctx3),
+                    foreach_step_dispatch(Res, Ctx4, fun(C) ->
+                        eval_foreach_ref_loop(
+                            Fetch, Unbind, Bind, KeyNode, Body, Idx, K, Pairs, NewRef, C
+                        )
+                    end)
+            end
+    end.
+
+assign_foreach_key(undefined, _K, Ctx) ->
+    Ctx;
+assign_foreach_key(KeyNode, K, Ctx) ->
+    element(2, assign_target(KeyNode, K, Ctx)).
+
+bind_obj_prop_ref(
+    Props, K, V, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ValName}, Ctx
+) ->
+    Ref = pinchpi_context:alloc_heap(Ctx, V),
+    Ctx1 = update_obj_prop_map(
+        Props, K, fun(Map, ActualKey) -> {ok, Map#{ActualKey => Ref}} end, Ctx
+    ),
+    pinchpi_context:set_var(Ctx1, ValName, {pinchpi_bind_ref, Ref});
+bind_obj_prop_ref(_Props, _K, V, ValNode, Ctx) ->
+    element(2, assign_target(ValNode, V, Ctx)).
+
+unbind_obj_prop_ref(Props, K, Ctx) ->
+    update_obj_prop_map(
+        Props,
+        K,
+        fun(Map, ActualKey) ->
+            case maps:find(ActualKey, Map) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+                    {ok, Map#{ActualKey => deref_val(Ref, Ctx)}};
+                _ ->
+                    keep
+            end
+        end,
+        Ctx
+    ).
+
+update_obj_prop_map(Props, K, Fun, Ctx) ->
+    case pinchpi_struct:is_struct(Props, 'Elixir.PinchPi.Runtime.MemRef') of
+        true ->
+            case pinchpi_context:read_heap(Ctx, Props) of
+                {ok, Map} when is_map(Map) ->
+                    CurCls = pinchpi_context:get_current_class(Ctx),
+                    ActualKey = resolve_obj_write_key(Map, K, CurCls),
+                    case Fun(Map, ActualKey) of
+                        {ok, NewMap} ->
+                            ok = pinchpi_context:write_heap(Ctx, Props, NewMap),
+                            Ctx;
+                        keep ->
+                            Ctx
+                    end;
+                _ ->
+                    Ctx
+            end;
+        false ->
+            Ctx
+    end.
+
+obj_visible_pairs(Cls, Props, Ctx) ->
     PropMap =
         case pinchpi_struct:is_struct(Props, 'Elixir.PinchPi.Runtime.MemRef') of
             true ->
@@ -1064,11 +1215,144 @@ eval_foreach_obj_props(Cls, Props, KeyNode, ValNode, RefTarget, Body, Ctx) ->
         end,
     CurCls = pinchpi_context:get_current_class(Ctx),
     VisMap = pinchpi_lib_misc:class_prop_vis(Cls, Ctx),
-    Pairs = lists:filtermap(
+    lists:filtermap(
         fun({K, V}) -> visible_obj_pair(K, V, Cls, CurCls, VisMap, Ctx) end,
         pinchpi_lib_misc:sort_by_prop_order(Cls, maps:to_list(PropMap), Ctx)
-    ),
-    eval_foreach_pairs(Pairs, KeyNode, ValNode, RefTarget, Body, Ctx).
+    ).
+
+bind_arr_elem_ref(
+    RefTarget, K, V, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ValName}, Ctx
+) ->
+    Ref = pinchpi_context:alloc_heap(Ctx, V),
+    Ctx1 = update_arr_var(RefTarget, fun(CurArr) -> pinchpi_array:put(CurArr, K, Ref) end, Ctx),
+    {Ref, pinchpi_context:set_var(Ctx1, ValName, {pinchpi_bind_ref, Ref})};
+bind_arr_elem_ref(_RefTarget, _K, V, ValNode, Ctx) ->
+    {undefined, element(2, assign_target(ValNode, V, Ctx))}.
+
+unbind_arr_elem_ref(RefTarget, PrevRef, Ctx) ->
+    Val = deref_val(PrevRef, Ctx),
+    update_arr_var(
+        RefTarget,
+        fun(CurArr) ->
+            lists:foldl(
+                fun
+                    ({EK, EV}, Acc) when EV =:= PrevRef -> pinchpi_array:put(Acc, EK, Val);
+                    (_, Acc) -> Acc
+                end,
+                CurArr,
+                pinchpi_array:to_list(CurArr)
+            )
+        end,
+        Ctx
+    ).
+
+update_arr_var(RefTarget, Fun, Ctx) ->
+    case resolve_arr_var_name(RefTarget, Ctx) of
+        {ok, ArrName, Ctx1} ->
+            case pinchpi_context:find_var(Ctx1, ArrName) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = CurArr} ->
+                    pinchpi_context:set_var(Ctx1, ArrName, Fun(CurArr));
+                _ ->
+                    Ctx1
+            end;
+        error ->
+            Ctx
+    end.
+
+resolve_arr_var_name(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ArrNameExpr}, Ctx
+) when is_map(ArrNameExpr) ->
+    {NameVal, Ctx1} = eval_node(ArrNameExpr, Ctx),
+    {ok, to_php_string(NameVal), Ctx1};
+resolve_arr_var_name(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ArrName}, Ctx) ->
+    {ok, ArrName, Ctx};
+resolve_arr_var_name(_, _Ctx) ->
+    error.
+
+fetch_arr_pairs(RefTarget, Ctx) ->
+    {Val, Ctx1} = eval_node(RefTarget, Ctx),
+    case pinchpi_struct:is_struct(Val, 'Elixir.PinchPi.Runtime.Array') of
+        true -> {ok, pinchpi_array:to_list(Val), Ctx1};
+        false -> {stop, Ctx1}
+    end.
+
+eval_foreach_live(Fetch, KeyNode, ValNode, Writeback, Body, PrevIdx, PrevKey, PrevPairs, Ctx) ->
+    case Fetch(Ctx) of
+        {stop, Ctx1} ->
+            {undefined, Ctx1};
+        {ok, Pairs, Ctx1} ->
+            case next_live_entry(Pairs, PrevIdx, PrevKey, PrevPairs) of
+                done ->
+                    {undefined, Ctx1};
+                {ok, Idx, K, V} ->
+                    Ctx2 = assign_foreach_key(KeyNode, K, Ctx1),
+                    {_, Ctx3} = assign_target(ValNode, V, Ctx2),
+                    {Res, Ctx4} = eval_node(Body, Ctx3),
+                    Ctx5 = apply_live_writeback(Writeback, K, V, ValNode, Ctx4),
+                    foreach_step_dispatch(Res, Ctx5, fun(C) ->
+                        eval_foreach_live(
+                            Fetch, KeyNode, ValNode, Writeback, Body, Idx, K, Pairs, C
+                        )
+                    end)
+            end
+    end.
+
+next_live_entry([], _PrevIdx, _PrevKey, _PrevPairs) ->
+    done;
+next_live_entry([{K, V} | _], -1, _PrevKey, _PrevPairs) ->
+    {ok, 0, K, V};
+next_live_entry(Pairs, PrevIdx, PrevKey, PrevPairs) ->
+    Len = length(Pairs),
+    PrevLen = length(PrevPairs),
+    NextIdx =
+        case {Len > PrevLen, Len < PrevLen} of
+            {true, _} ->
+                case lists:nth(PrevIdx + 1, Pairs) =:= lists:nth(PrevIdx + 1, PrevPairs) of
+                    true -> PrevIdx + 1;
+                    false -> PrevIdx + (Len - PrevLen) + 1
+                end;
+            {_, true} ->
+                case find_pair_idx(Pairs, PrevKey, 0) of
+                    {ok, Pos} ->
+                        {_, OldV} = lists:nth(PrevIdx + 1, PrevPairs),
+                        case lists:nth(Pos + 1, Pairs) of
+                            {PrevKey, OldV} -> Pos + 1;
+                            _ when Pos =:= PrevIdx -> PrevIdx;
+                            _ -> Pos + 1
+                        end;
+                    error ->
+                        PrevIdx
+                end;
+            _ ->
+                PrevIdx + 1
+        end,
+    case NextIdx >= 0 andalso NextIdx < Len of
+        true ->
+            {K, V} = lists:nth(NextIdx + 1, Pairs),
+            {ok, NextIdx, K, V};
+        false ->
+            done
+    end.
+
+find_pair_idx([], _Key, _Idx) -> error;
+find_pair_idx([{Key, _} | _], Key, Idx) -> {ok, Idx};
+find_pair_idx([_ | Rest], Key, Idx) -> find_pair_idx(Rest, Key, Idx + 1).
+
+apply_live_writeback(
+    Writeback, K, OldV, #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := ValName}, Ctx
+) ->
+    Writeback(K, OldV, ValName, Ctx);
+apply_live_writeback(_, _, _, _, Ctx) ->
+    Ctx.
+
+resolve_obj_write_key(Map, K, CurCls) when is_binary(CurCls) ->
+    PrivKey = <<"__priv:", CurCls/binary, ":", K/binary>>,
+    case maps:is_key(PrivKey, Map) of
+        true -> PrivKey;
+        false -> K
+    end;
+resolve_obj_write_key(_Map, K, _CurCls) ->
+    K.
 
 visible_obj_pair(<<"__priv:", Rest/binary>>, V, _Cls, CurCls, _VisMap, _Ctx) ->
     case CurCls =/= undefined andalso binary:split(Rest, <<":">>) of
@@ -1085,7 +1369,12 @@ visible_obj_pair(K, V, Cls, CurCls, VisMap, Ctx) ->
             case
                 pinchpi_object:instance_of(
                     #{class => CurCls, '__struct__' => 'Elixir.PinchPi.Runtime.Object'}, Cls, Ctx
-                )
+                ) orelse
+                    pinchpi_object:instance_of(
+                        #{class => Cls, '__struct__' => 'Elixir.PinchPi.Runtime.Object'},
+                        CurCls,
+                        Ctx
+                    )
             of
                 true -> {true, {K, V}};
                 false -> false
@@ -1131,6 +1420,9 @@ eval_foreach_pairs([{K, V} | Rest], KeyNode, ValNode, RefTarget, Body, Ctx) ->
     {Res, Ctx3} = eval_node(Body, Ctx2),
     Ctx4 = writeback_foreach_ref(RefTarget, K, ValNode, Ctx3),
     case Res of
+        {break, 1} -> {undefined, Ctx4};
+        {break, N} when N > 1 -> {{break, N - 1}, Ctx4};
+        {continue, N} when N > 1 -> {{continue, N - 1}, Ctx4};
         {return, _} -> {Res, Ctx4};
         {throw, _} -> {Res, Ctx4};
         _ -> eval_foreach_pairs(Rest, KeyNode, ValNode, RefTarget, Body, Ctx4)
@@ -1319,7 +1611,21 @@ update_array_elem(Arr, undefined, Val, Ctx) ->
     {pinchpi_array:append(Arr, Val), Ctx};
 update_array_elem(Arr, IdxExpr, Val, Ctx) ->
     {Key, CtxK} = eval_node(IdxExpr, Ctx),
-    {pinchpi_array:put(Arr, Key, Val), CtxK}.
+    case pinchpi_array:find(Arr, Key) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
+            ok = pinchpi_context:write_heap(CtxK, Ref, Val),
+            {Arr, CtxK};
+        _ ->
+            {pinchpi_array:put(Arr, Key, Val), CtxK}
+    end.
+
+deref_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, V} -> V;
+        error -> undefined
+    end;
+deref_val(V, _Ctx) ->
+    V.
 
 -spec destructure_items(
     [pinchpi_struct:struct_map()],
@@ -1369,6 +1675,13 @@ eval_or_empty_array(
     case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Array') of
         true -> {pinchpi_array:get(Arr, Key), Ctx2};
         false -> {pinchpi_array:new(), Ctx2}
+    end;
+eval_or_empty_array(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess'} = Node, Ctx
+) ->
+    case eval_quiet(Node, Ctx) of
+        {undefined, Ctx1} -> {pinchpi_array:new(), Ctx1};
+        {Val, Ctx1} -> {Val, Ctx1}
     end;
 eval_or_empty_array(Node, Ctx) ->
     eval_node(Node, Ctx).
@@ -1837,19 +2150,25 @@ format_uncaught(
                     pinchpi_context:get_output(Ctx1)
             end;
         error ->
-            Msg =
+            {Msg, ErrLine} =
                 case pinchpi_context:read_heap(Ctx, Ref) of
-                    {ok, #{<<"message">> := M}} when is_binary(M) -> M;
-                    _ -> <<>>
+                    {ok, #{<<"message">> := M} = Props} when is_binary(M) ->
+                        {M, maps:get(<<"line">>, Props, 1)};
+                    {ok, Props} when is_map(Props) ->
+                        {<<>>, maps:get(<<"line">>, Props, 1)};
+                    _ ->
+                        {<<>>, 1}
                 end,
             Sep =
                 case Msg of
                     <<>> -> <<>>;
                     _ -> <<": ", Msg/binary>>
                 end,
+            LineBin = integer_to_binary(ErrLine),
             TraceBin = format_trace(erlang:get(pinchpi_last_trace)),
-            <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
-                " in /eval:1\nStack trace:\n", TraceBin/binary, "  thrown in /eval on line 1\n">>
+            <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary, " in /eval:",
+                LineBin/binary, "\nStack trace:\n", TraceBin/binary, "  thrown in /eval on line ",
+                LineBin/binary, "\n">>
     end;
 format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
     LineBin = integer_to_binary(Line),
@@ -1878,14 +2197,29 @@ eval_quiet(
     {Arr, Ctx1} = eval_quiet(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
     {eval_index_get(Arr, Key), Ctx2};
+eval_quiet(#{'__struct__' := 'Elixir.PinchPi.AST.PropAccess'} = Node, Ctx) ->
+    Prev = erlang:put(pinchpi_quiet, true),
+    try
+        eval_node(Node, Ctx)
+    after
+        case Prev of
+            undefined -> erlang:erase(pinchpi_quiet);
+            _ -> erlang:put(pinchpi_quiet, Prev)
+        end
+    end;
 eval_quiet(Node, Ctx) ->
     eval_node(Node, Ctx).
 
 -spec emit_php_error(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
 emit_php_error(Level, Msg, Line, Ctx) ->
-    {_Status, Ctx1} = emit_php_error_or_throw(Level, Msg, Line, Ctx),
-    Ctx1.
+    case erlang:get(pinchpi_quiet) of
+        true ->
+            Ctx;
+        _ ->
+            {_Status, Ctx1} = emit_php_error_or_throw(Level, Msg, Line, Ctx),
+            Ctx1
+    end.
 
 -spec emit_php_error_or_throw(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
     {ok | {throw, term()}, pinchpi_context:ctx()}.
@@ -1958,6 +2292,13 @@ eval_include(Kind, RawPath, Ctx) ->
             {false, Ctx}
     end.
 
+-spec current_line() -> pos_integer().
+current_line() ->
+    case erlang:get(pinchpi_current_line) of
+        L when is_integer(L), L > 0 -> L;
+        _ -> 1
+    end.
+
 -spec throw_php_error(binary(), binary(), pinchpi_context:ctx()) ->
     {{throw, term()}, pinchpi_context:ctx()}.
 throw_php_error(Cls, Msg, Ctx) ->
@@ -1965,6 +2306,18 @@ throw_php_error(Cls, Msg, Ctx) ->
         value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
     }),
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    _ =
+        case ErrObj of
+            #{properties := Ref} ->
+                case pinchpi_context:read_heap(Ctx1, Ref) of
+                    {ok, Props} when is_map(Props) ->
+                        pinchpi_context:write_heap(Ctx1, Ref, Props#{<<"line">> => current_line()});
+                    _ ->
+                        ok
+                end;
+            _ ->
+                ok
+        end,
     {{throw, ErrObj}, Ctx1}.
 
 -spec eval_included_bin(binary(), pinchpi_context:ctx()) -> {term(), pinchpi_context:ctx()}.
@@ -2014,7 +2367,8 @@ php_type_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"array">>;
 php_type_name(V) when is_integer(V) -> <<"int">>;
 php_type_name(V) when is_float(V) -> <<"float">>;
 php_type_name(V) when is_binary(V) -> <<"string">>;
-php_type_name(V) when is_boolean(V) -> <<"bool">>;
+php_type_name(true) -> <<"true">>;
+php_type_name(false) -> <<"false">>;
 php_type_name(undefined) -> <<"null">>;
 php_type_name(_) -> <<"mixed">>.
 

@@ -628,6 +628,13 @@ parse_encapsed(EndTok, [{EndTok, _} | Rest], Acc) ->
 parse_encapsed(EndTok, [{t_encapsed_and_whitespace, L, V} | Rest], Acc) ->
     Part = pinchpi_struct:ast(literal, #{value => V, kind => string, line => L}),
     parse_encapsed(EndTok, Rest, [Part | Acc]);
+parse_encapsed(EndTok, [{t_variable, L, V}, {t_object_operator, OpL} | Rest], Acc) ->
+    {Member, Rest1} = parse_member_name(Rest),
+    Var = pinchpi_struct:ast(variable, #{name => V, line => L}),
+    Part = pinchpi_struct:ast(prop_access, #{
+        target => Var, prop => Member, nullsafe => false, line => OpL
+    }),
+    parse_encapsed(EndTok, Rest1, [Part | Acc]);
 parse_encapsed(EndTok, [{t_variable, L, V} | Rest], Acc) ->
     Part = pinchpi_struct:ast(variable, #{name => V, line => L}),
     parse_encapsed(EndTok, Rest, [Part | Acc]);

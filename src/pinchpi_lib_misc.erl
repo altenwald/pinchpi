@@ -250,33 +250,84 @@ format_dump_prop(K, V, VisMap, Cls) ->
 format_entries(Header, Pairs, Indent, Ctx) ->
     Pad = indent_pad(Indent),
     Body = [
-        [indent_pad(Indent + 2), format_key(K, true), <<"=>\n">>, format_dump(V, Indent + 2, Ctx)]
+        [
+            indent_pad(Indent + 2),
+            format_key(K, true),
+            <<"=>\n">>,
+            format_entry_val(V, Indent + 2, Ctx)
+        ]
      || {K, V} <- Pairs
     ],
     [Pad, Header, Body, Pad, <<"}\n">>].
 
+format_entry_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Indent, Ctx) ->
+    case is_shared_ref(Ref, Ctx) of
+        true ->
+            case iolist_to_binary(format_dump(Ref, Indent, Ctx)) of
+                <<>> ->
+                    <<>>;
+                Bin ->
+                    Pad = indent_pad(Indent),
+                    PadLen = byte_size(Pad),
+                    case Bin of
+                        <<Pad:PadLen/binary, Rest/binary>> -> [Pad, <<"&">>, Rest];
+                        _ -> [<<"&">>, Bin]
+                    end
+            end;
+        false ->
+            format_dump(Ref, Indent, Ctx)
+    end;
+format_entry_val(V, Indent, Ctx) ->
+    format_dump(V, Indent, Ctx).
+
+is_shared_ref(Ref, Ctx) ->
+    Frame = pinchpi_context:current_frame({raw, Ctx}),
+    maps:fold(
+        fun
+            (_K, _V, true) -> true;
+            (_K, V, false) -> V =:= Ref
+        end,
+        false,
+        Frame
+    ).
+
 sort_by_prop_order(Cls, Pairs, Ctx) ->
     Order = class_prop_order(Cls, Ctx),
-    OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
+    {OrderMap, _} = lists:foldl(
+        fun(Name, {Acc, Idx}) ->
+            case maps:is_key(Name, Acc) of
+                true -> {Acc, Idx};
+                false -> {Acc#{Name => Idx}, Idx + 1}
+            end
+        end,
+        {#{}, 1},
+        Order
+    ),
     lists:sort(
         fun({K1, _}, {K2, _}) ->
-            P1 = maps:get(base_prop_name(K1), OrderMap, 999999),
-            P2 = maps:get(base_prop_name(K2), OrderMap, 999999),
+            P1 = maps:get(prop_order_key(K1), OrderMap, 999999),
+            P2 = maps:get(prop_order_key(K2), OrderMap, 999999),
             case P1 =:= P2 of
-                true -> K1 =< K2;
+                true -> nat_le(K1, K2);
                 false -> P1 < P2
             end
         end,
         Pairs
     ).
 
-base_prop_name(<<"__priv:", Rest/binary>>) ->
-    case binary:split(Rest, <<":">>) of
-        [_, Name] -> Name;
-        _ -> Rest
-    end;
-base_prop_name(K) ->
+prop_order_key(<<"__priv:", _/binary>> = K) ->
+    K;
+prop_order_key(K) ->
     K.
+
+nat_le(A, B) ->
+    nat_split(A) =< nat_split(B).
+
+nat_split(Bin) ->
+    case re:run(Bin, <<"^(.*?)([0-9]+)$">>, [{capture, all_but_first, binary}]) of
+        {match, [Prefix, Num]} -> {Prefix, binary_to_integer(Num)};
+        _ -> {Bin, -1}
+    end.
 
 class_prop_order(Cls, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
@@ -287,8 +338,11 @@ class_prop_order(Cls, Ctx) ->
                     _ -> []
                 end,
             Own = [
-                N
-             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} <- Members
+                case maps:get(visibility, M, public) of
+                    private -> <<"__priv:", Cls/binary, ":", N/binary>>;
+                    _ -> N
+                end
+             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Members
             ],
             ParentOrder ++ Own;
         error ->
@@ -297,7 +351,12 @@ class_prop_order(Cls, Ctx) ->
 
 class_prop_vis(Cls, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
-        {ok, #{members := Members}} ->
+        {ok, #{members := Members} = Def} ->
+            ParentVis =
+                case maps:get(extends, Def, undefined) of
+                    P when is_binary(P) -> class_prop_vis(P, Ctx);
+                    _ -> #{}
+                end,
             lists:foldl(
                 fun
                     (
@@ -308,7 +367,7 @@ class_prop_vis(Cls, Ctx) ->
                     (_, Acc) ->
                         Acc
                 end,
-                #{},
+                ParentVis,
                 Members
             );
         _ ->

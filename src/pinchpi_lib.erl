@@ -755,7 +755,7 @@ register_builtins(Ctx) ->
             "function getMessage(): string { return $this->message; } "
             "function getCode(): int { return $this->code; } "
             "function getFile(): string { return '/eval'; } "
-            "function getLine(): int { return 1; } "
+            "function getLine(): int { return $this->line ?? 1; } "
             "function getTrace(): array { return $this->__trace ?? []; } "
             "function getTraceAsString(): string { return ''; } "
             "function getPrevious(): ?Throwable { return $this->previous; } "
