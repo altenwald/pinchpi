@@ -100,6 +100,11 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_umask),
         erlang:erase(pinchpi_strtok_state),
         erlang:erase(pinchpi_shutdown_funcs),
+        erlang:erase(pinchpi_in_ob_handler),
+        erlang:erase(pinchpi_pending_signal),
+        erlang:erase(pinchpi_autoloaders),
+        erlang:erase(pinchpi_autoloading),
+        erlang:erase(pinchpi_local_included),
         pinchpi_lib:handler_op(clear, exception),
         pinchpi_lib:handler_op(clear, error),
         pinchpi_context:destroy(Ctx0)
@@ -138,9 +143,16 @@ eval_stmts([Stmt | Rest], Ctx) ->
                 {ok, AfterLabel} -> eval_stmts(AfterLabel, Ctx1);
                 error -> {Sig, Ctx1}
             end;
-        {Val, Ctx1} when Rest =:= [] -> {Val, Ctx1};
+        {Val, Ctx1} when Rest =:= [] ->
+            case erlang:erase(pinchpi_pending_signal) of
+                undefined -> {Val, Ctx1};
+                Sig -> {Sig, Ctx1}
+            end;
         {_Val, Ctx1} ->
-            eval_stmts(Rest, Ctx1)
+            case erlang:erase(pinchpi_pending_signal) of
+                undefined -> eval_stmts(Rest, Ctx1);
+                Sig -> {Sig, Ctx1}
+            end
     end.
 
 -spec drop_until_label([pinchpi_struct:struct_map()], binary()) ->
@@ -613,6 +625,24 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx
         Exprs
     ),
     {AllSet, Ctx1};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.EmptyExpr',
+        expr := #{
+            '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx
+        } = Expr
+    },
+    Ctx
+) ->
+    case isset_array_access(Target, Idx, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {false, Ctx1} ->
+            {true, Ctx1};
+        {true, Ctx1} ->
+            {Val, Ctx2} = with_quiet(fun() -> eval_node(Expr, Ctx1) end),
+            {not to_php_bool(Val), Ctx2}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EmptyExpr', expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_quiet(Expr, Ctx),
     {not to_php_bool(Val), Ctx1};
@@ -768,6 +798,24 @@ eval_node(
         false -> eval_mod_op(LVal, RVal, Line, Ctx2)
     end;
 eval_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := '.', left := L, right := R}, Ctx
+) ->
+    case eval_node(L, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {LVal, Ctx1} ->
+            case eval_node(R, Ctx1) of
+                {{throw, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {RVal, Ctx2} ->
+                    {LStr, Ctx3} = to_php_string_ctx(LVal, Ctx2),
+                    {RStr, Ctx4} = to_php_string_ctx(RVal, Ctx3),
+                    {<<LStr/binary, RStr/binary>>, Ctx4}
+            end
+    end;
+eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx
 ) when
     Op =:= '&&' orelse Op =:= 'and' orelse Op =:= '||' orelse Op =:= 'or'
@@ -831,12 +879,13 @@ collect_trait_members(ClassName, [T | Rest], Acc, Ctx) ->
     end.
 
 register_checked_class(Name, Parent, ClassDef, Ctx) when is_binary(Parent) ->
-    case pinchpi_context:get_class(Ctx, Parent) of
+    {_, Ctx1} = pinchpi_object:try_autoload(Parent, Ctx),
+    case pinchpi_context:get_class(Ctx1, Parent) of
         {ok, #{is_final := true}} ->
             Msg = <<"Class ", Name/binary, " cannot extend final class ", Parent/binary>>,
-            throw_php_error(<<"Error">>, Msg, Ctx);
+            {{fatal, Msg, current_line()}, Ctx1};
         _ ->
-            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}
+            {undefined, pinchpi_context:register_class(Ctx1, Name, ClassDef)}
     end;
 register_checked_class(Name, _Ext, ClassDef, Ctx) ->
     {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)}.
@@ -2492,7 +2541,7 @@ format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
     BaseOut =
         case erlang:get(pinchpi_ob_stack) of
             [_ | _] = Stack ->
-                {Prev, _, _} = lists:last(Stack),
+                #{prev := Prev} = lists:last(Stack),
                 Prev;
             _ ->
                 Out
@@ -2742,14 +2791,33 @@ try_local_include(Kind, RawPath, Ctx) ->
     case pinchpi_lib_stream:is_local_test_file(RawPath) of
         true ->
             DiskPath = pinchpi_lib_stream:resolve_disk_path(RawPath),
-            case file:read_file(DiskPath) of
-                {ok, Bin} ->
-                    {Res, Ctx1} = eval_included_in_stack(Kind, Bin, Ctx),
-                    {ok, Res, Ctx1};
-                {error, _} ->
-                    error
+            IsOnce = Kind =:= include_once orelse Kind =:= require_once,
+            case IsOnce andalso is_local_included(DiskPath) of
+                true -> {ok, true, Ctx};
+                false -> read_local_include(Kind, DiskPath, Ctx)
             end;
         false ->
+            error
+    end.
+
+is_local_included(DiskPath) ->
+    case erlang:get(pinchpi_local_included) of
+        M when is_map(M) -> maps:is_key(DiskPath, M);
+        _ -> false
+    end.
+
+read_local_include(Kind, DiskPath, Ctx) ->
+    case file:read_file(DiskPath) of
+        {ok, Bin} ->
+            PrevMap =
+                case erlang:get(pinchpi_local_included) of
+                    M when is_map(M) -> M;
+                    _ -> #{}
+                end,
+            erlang:put(pinchpi_local_included, PrevMap#{DiskPath => true}),
+            {Res, Ctx1} = eval_included_in_stack(Kind, Bin, Ctx),
+            {ok, Res, Ctx1};
+        {error, _} ->
             error
     end.
 
@@ -2788,9 +2856,20 @@ init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_log_errors, log_errors, Opts),
     maybe_put_ini(pinchpi_display_errors, display_errors, Opts),
     maybe_put_ini(pinchpi_xmlrpc_errors, xmlrpc_errors, Opts),
-    case maps:find(default_charset, Opts) of
-        {ok, DC} -> erlang:put(pinchpi_ini_vars, #{<<"default_charset">> => DC});
-        error -> ok
+    maybe_put_ini_var(<<"arg_separator.input">>, arg_separator_input, Opts),
+    maybe_put_ini_var(<<"default_charset">>, default_charset, Opts).
+
+maybe_put_ini_var(IniKey, OptKey, Opts) ->
+    case maps:find(OptKey, Opts) of
+        {ok, Val} ->
+            Map =
+                case erlang:get(pinchpi_ini_vars) of
+                    M when is_map(M) -> M;
+                    _ -> #{}
+                end,
+            erlang:put(pinchpi_ini_vars, Map#{IniKey => Val});
+        error ->
+            ok
     end.
 
 format_php_error_msg(Prefix, Msg, File, LineBin) ->
@@ -3069,7 +3148,10 @@ php_type_name(_) -> <<"mixed">>.
 -spec eval_echo_list([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 eval_echo_list([], Ctx) ->
-    {undefined, Ctx};
+    case erlang:erase(pinchpi_pending_signal) of
+        undefined -> {undefined, Ctx};
+        Sig -> {Sig, Ctx}
+    end;
 eval_echo_list([Expr | Rest], Ctx) ->
     case eval_node(Expr, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
@@ -3464,7 +3546,7 @@ int_to_php_float(N) ->
 -spec flush_ob_stack(pinchpi_context:ctx()) -> pinchpi_context:ctx().
 flush_ob_stack(Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, Cb, IsStart} | Rest] ->
+        [#{prev := Prev, cb := Cb, started := IsStart} | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
             erlang:put(pinchpi_ob_stack, Rest),
             Flags =
@@ -3472,20 +3554,23 @@ flush_ob_stack(Ctx) ->
                     true -> 9;
                     false -> 8
                 end,
-            {Transformed, Ctx1} = apply_ob_cb(Cb, Cur, Flags, Ctx),
-            Ctx2 = pinchpi_context:io_op({set_stdout, <<Prev/binary, Transformed/binary>>}, Ctx1),
-            flush_ob_stack(Ctx2);
+            case pinchpi_lib:run_ob_cb(<<"ob_end_flush">>, Cb, Cur, Flags, Ctx) of
+                {{throw, _}, Ctx1} ->
+                    flush_ob_stack(Ctx1);
+                {{fatal, _, _} = FatalSig, Ctx1} ->
+                    erlang:put(pinchpi_ob_stack, []),
+                    Ctx2 = pinchpi_context:io_op({set_stdout, Prev}, Ctx1),
+                    OutFatal = format_uncaught(FatalSig, Prev, Ctx2),
+                    pinchpi_context:io_op({set_stdout, OutFatal}, Ctx2);
+                {Transformed, Ctx1} ->
+                    Ctx2 = pinchpi_context:io_op(
+                        {set_stdout, <<Prev/binary, Transformed/binary>>}, Ctx1
+                    ),
+                    flush_ob_stack(Ctx2)
+            end;
         _ ->
             Ctx
     end.
-
--spec apply_ob_cb(term(), binary(), integer(), pinchpi_context:ctx()) ->
-    {binary(), pinchpi_context:ctx()}.
-apply_ob_cb(undefined, Buf, _Flags, Ctx) ->
-    {Buf, Ctx};
-apply_ob_cb(Cb, Buf, Flags, Ctx) ->
-    {Res, Ctx1} = pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx),
-    {to_php_string(Res), Ctx1}.
 
 -spec hoist_functions([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     pinchpi_context:ctx().

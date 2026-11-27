@@ -12,6 +12,8 @@
     instance_of/3,
     to_string/2,
     method_exists/3,
+    find_method/3,
+    try_autoload/2,
     run_destructors/1
 ]).
 
@@ -20,8 +22,9 @@
         pinchpi_struct:struct_map() | {throw, term()} | {fatal, binary(), pos_integer()},
         pinchpi_context:ctx()
     }.
-new_instance(RawClassName, ArgNodes, Ctx) ->
-    ClassName = resolve_class_ref(RawClassName, Ctx),
+new_instance(RawClassName, ArgNodes, Ctx0) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx0),
+    {_, Ctx} = try_autoload(ClassName, Ctx0),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{
             '__struct__' := 'Elixir.PinchPi.AST.ClassDef',
@@ -417,7 +420,8 @@ invoke_in_class(<<"ArrayObject">>, MethodName, Env, ArgNodes, Ctx) ->
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     Args = [V || {_, V} <- EvalArgs],
     pinchpi_spl:invoke_array_obj(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
-invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx) ->
+invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
+    {_, Ctx} = try_autoload(ClassName, Ctx0),
     case find_method_owner(ClassName, MethodName, Ctx) of
         {ok,
             #{
@@ -1139,8 +1143,9 @@ static_access(ClassExpr, <<"class">>, Ctx) ->
 static_access(ClassExpr, Member, Ctx) when is_map(ClassExpr) ->
     {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
     static_access(extract_class_name(Target), Member, Ctx1);
-static_access(RawClassName, <<"$", PropName/binary>>, Ctx) when is_binary(RawClassName) ->
-    ClassName = resolve_class_ref(RawClassName, Ctx),
+static_access(RawClassName, <<"$", PropName/binary>>, Ctx0) when is_binary(RawClassName) ->
+    ClassName = resolve_class_ref(RawClassName, Ctx0),
+    {_, Ctx} = try_autoload(ClassName, Ctx0),
     case pinchpi_context:get_class(Ctx, ClassName) of
         {ok, #{members := Members}} ->
             case erlang:get({pinchpi_static_prop, string:lowercase(ClassName), PropName}) of
@@ -1152,8 +1157,9 @@ static_access(RawClassName, <<"$", PropName/binary>>, Ctx) when is_binary(RawCla
         error ->
             throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
     end;
-static_access(RawEnumName, CaseName, Ctx) ->
-    EnumName = resolve_class_ref(RawEnumName, Ctx),
+static_access(RawEnumName, CaseName, Ctx0) ->
+    EnumName = resolve_class_ref(RawEnumName, Ctx0),
+    {_, Ctx} = try_autoload(EnumName, Ctx0),
     case pinchpi_context:get_class(Ctx, EnumName) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.EnumDef', name := CanonName, cases := Cases}} ->
             resolve_enum_case(CanonName, CaseName, Cases, Ctx);
@@ -1800,4 +1806,51 @@ parent_of_current(Fallback, Ctx) ->
                 {ok, #{extends := Parent}} when Parent =/= undefined -> Parent;
                 _ -> Fallback
             end
+    end.
+
+-spec try_autoload(binary(), pinchpi_context:ctx()) -> {boolean(), pinchpi_context:ctx()}.
+try_autoload(ClassName, Ctx) when is_binary(ClassName) ->
+    CleanName = string:trim(ClassName, leading, [$\\]),
+    case pinchpi_context:get_class(Ctx, CleanName) of
+        {ok, _} ->
+            {true, Ctx};
+        error ->
+            Loaders =
+                case erlang:get(pinchpi_autoloaders) of
+                    L when is_list(L) -> L;
+                    _ -> []
+                end,
+            Active =
+                case erlang:get(pinchpi_autoloading) of
+                    M when is_map(M) -> M;
+                    _ -> #{}
+                end,
+            Low = string:lowercase(CleanName),
+            case Loaders =/= [] andalso (not maps:is_key(Low, Active)) of
+                true ->
+                    erlang:put(pinchpi_autoloading, Active#{Low => true}),
+                    try
+                        run_autoloaders(Loaders, CleanName, Ctx)
+                    after
+                        CurActive =
+                            case erlang:get(pinchpi_autoloading) of
+                                M2 when is_map(M2) -> maps:remove(Low, M2);
+                                _ -> #{}
+                            end,
+                        erlang:put(pinchpi_autoloading, CurActive)
+                    end;
+                false ->
+                    {false, Ctx}
+            end
+    end.
+
+run_autoloaders([], _ClassName, Ctx) ->
+    {false, Ctx};
+run_autoloaders([Cb | Rest], ClassName, Ctx) ->
+    {_Res, Ctx1} = pinchpi_func:with_internal_call(fun() ->
+        pinchpi_func:invoke_callable(Cb, [{undefined, ClassName}], Ctx)
+    end),
+    case pinchpi_context:get_class(Ctx1, ClassName) of
+        {ok, _} -> {true, Ctx1};
+        error -> run_autoloaders(Rest, ClassName, Ctx1)
     end.

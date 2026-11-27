@@ -1,6 +1,14 @@
 -module(pinchpi_lib).
 
--export([call/3, has_builtin/1, register_builtins/1, ns_op/4, handler_op/2]).
+-export([
+    call/3,
+    has_builtin/1,
+    register_builtins/1,
+    ns_op/4,
+    handler_op/2,
+    run_ob_cb/5,
+    maybe_chunk_flush/1
+]).
 
 -spec call(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -91,37 +99,98 @@ read_call_stack() ->
 run_ob_cb(undefined, Buf, _Flags, Ctx) ->
     {Buf, Ctx};
 run_ob_cb(Cb, Buf, Flags, Ctx) ->
-    Res = pinchpi_func:with_internal_call(fun() ->
-        pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx)
-    end),
+    run_ob_cb(<<"ob_end_flush">>, Cb, Buf, Flags, Ctx).
+
+run_ob_cb(_Caller, undefined, Buf, _Flags, Ctx) ->
+    {Buf, Ctx};
+run_ob_cb(Caller, Cb, Buf, Flags, Ctx) ->
+    PrevOut = pinchpi_context:get_output(Ctx),
+    Ctx0 = pinchpi_context:io_op({set_stdout, <<>>}, Ctx),
+    PrevIn = erlang:put(pinchpi_in_ob_handler, ob_handler_name(Cb)),
+    Res =
+        try
+            pinchpi_func:with_internal_call(fun() ->
+                pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx0)
+            end)
+        after
+            case PrevIn of
+                undefined -> erlang:erase(pinchpi_in_ob_handler);
+                _ -> erlang:put(pinchpi_in_ob_handler, PrevIn)
+            end
+        end,
     case Res of
-        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {Val, Ctx1} -> {pinchpi_eval:to_php_string(Val), Ctx1}
+        {{throw, _} = Sig, Ctx1} ->
+            Ctx2 = pinchpi_context:io_op({set_stdout, PrevOut}, Ctx1),
+            {Sig, Ctx2};
+        {{fatal, _, _} = Sig, Ctx1} ->
+            Ctx2 = pinchpi_context:io_op({set_stdout, PrevOut}, Ctx1),
+            {Sig, Ctx2};
+        {Val, Ctx1} ->
+            HandlerOut = pinchpi_context:get_output(Ctx1),
+            Ctx2 = pinchpi_context:io_op({set_stdout, <<>>}, Ctx1),
+            Out =
+                case Val of
+                    false -> Buf;
+                    _ -> pinchpi_eval:to_php_string(Val)
+                end,
+            case HandlerOut =/= <<>> of
+                true ->
+                    Name = ob_handler_name(Cb),
+                    Msg =
+                        <<Caller/binary, "(): Producing output from user output handler ",
+                            Name/binary, " is deprecated">>,
+                    case
+                        pinchpi_eval:emit_php_error_or_throw(
+                            8192, Msg, pinchpi_eval:current_line(), Ctx2
+                        )
+                    of
+                        {{throw, _} = ThrowSig, CtxErr} ->
+                            CtxRest = pinchpi_context:io_op({set_stdout, PrevOut}, CtxErr),
+                            {{throw_with_out, ThrowSig, Out}, CtxRest};
+                        {ok, CtxOk} ->
+                            DepOut = pinchpi_context:get_output(CtxOk),
+                            CtxRest = pinchpi_context:io_op({set_stdout, PrevOut}, CtxOk),
+                            {<<DepOut/binary, Out/binary>>, CtxRest}
+                    end;
+                false ->
+                    CtxRest = pinchpi_context:io_op({set_stdout, PrevOut}, Ctx2),
+                    {Out, CtxRest}
+            end
     end.
 
 -spec dispatch_ctx(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"str_rot13">>, [S], Ctx) when is_binary(S) ->
+    {ok, Res} = pinchpi_lib_string:dispatch(<<"str_rot13">>, [S]),
+    {ok, Res, Ctx};
+dispatch_ctx(<<"str_rot13">>, Args, Ctx) ->
+    Got = integer_to_binary(length(Args)),
+    Msg = <<"str_rot13() expects exactly 1 argument, ", Got/binary, " given">>,
+    {ok, throw_lib_error(<<"ArgumentCountError">>, Msg, Ctx), Ctx};
 dispatch_ctx(<<"ob_start">>, Args, Ctx) ->
-    Stack =
-        case erlang:get(pinchpi_ob_stack) of
-            L when is_list(L) -> L;
-            _ -> []
-        end,
-    Cb =
-        case Args of
-            [F | _] -> F;
-            [] -> undefined
-        end,
-    erlang:put(pinchpi_ob_stack, [{pinchpi_context:get_output(Ctx), Cb, true} | Stack]),
-    {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
+    case erlang:get(pinchpi_in_ob_handler) of
+        undefined -> ob_start_impl(Args, Ctx);
+        _ -> ob_reentrancy_fatal(<<"ob_start">>, Ctx)
+    end;
 dispatch_ctx(<<"ob_get_clean">>, _, Ctx) ->
-    case erlang:get(pinchpi_ob_stack) of
-        [{Prev, _Cb, _} | Rest] ->
+    case get_ob_stack() of
+        [#{prev := Prev, cb := Cb, flags := UFlags} | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
-            erlang:put(pinchpi_ob_stack, Rest),
-            {ok, Cur, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
+            case is_ob_clean_removable(UFlags) of
+                true ->
+                    erlang:put(pinchpi_ob_stack, Rest),
+                    {ok, Cur, pinchpi_context:io_op({set_stdout, Prev}, Ctx)};
+                false ->
+                    ob_double_notice(
+                        <<"ob_get_clean(): Failed to discard buffer of ">>,
+                        <<"ob_get_clean(): Failed to delete buffer of ">>,
+                        Cb,
+                        Cur,
+                        Ctx
+                    )
+            end;
         _ ->
             {ok, false, Ctx}
     end;
@@ -131,62 +200,102 @@ dispatch_ctx(<<"ob_get_contents">>, _, Ctx) ->
         _ -> {ok, false, Ctx}
     end;
 dispatch_ctx(<<"ob_end_clean">>, _, Ctx) ->
-    case erlang:get(pinchpi_ob_stack) of
-        [{Prev, Cb, IsStart} | Rest] ->
-            Cur = pinchpi_context:get_output(Ctx),
-            Flags =
-                case IsStart of
-                    true -> 11;
-                    false -> 10
-                end,
-            case run_ob_cb(Cb, Cur, Flags, Ctx) of
-                {{throw, _} = Sig, Ctx1} ->
-                    erlang:put(pinchpi_ob_stack, Rest),
-                    {ok, Sig, pinchpi_context:io_op({set_stdout, Prev}, Ctx1)};
-                {_, Ctx1} ->
-                    erlang:put(pinchpi_ob_stack, Rest),
-                    {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx1)}
+    case get_ob_stack() of
+        [#{prev := Prev, cb := Cb, started := IsStart, flags := UFlags} | Rest] ->
+            case is_ob_clean_removable(UFlags) of
+                true ->
+                    Cur = pinchpi_context:get_output(Ctx),
+                    Flags = ob_end_flags(IsStart, 10),
+                    case run_ob_cb(Cb, Cur, Flags, Ctx) of
+                        {{throw, _} = Sig, Ctx1} ->
+                            erlang:put(pinchpi_ob_stack, Rest),
+                            {ok, Sig, pinchpi_context:io_op({set_stdout, Prev}, Ctx1)};
+                        {_, Ctx1} ->
+                            erlang:put(pinchpi_ob_stack, Rest),
+                            {ok, true, pinchpi_context:io_op({set_stdout, Prev}, Ctx1)}
+                    end;
+                false ->
+                    ob_flag_fail(<<"ob_end_clean(): Failed to discard buffer of ">>, Cb, Ctx)
             end;
         _ ->
-            {ok, false, Ctx}
+            ob_notice(<<"ob_end_clean(): Failed to delete buffer. No buffer to delete">>, Ctx)
     end;
 dispatch_ctx(<<"ob_clean">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, Cb, _IsStart} | Rest] ->
-            erlang:put(pinchpi_ob_stack, [{Prev, Cb, false} | Rest]),
-            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
+        [#{cb := Cb, started := IsStart, flags := UFlags} = Entry | Rest] ->
+            case (UFlags band 16) =/= 0 of
+                true ->
+                    Cur = pinchpi_context:get_output(Ctx),
+                    Flags = ob_end_flags(IsStart, 2),
+                    case run_ob_cb(<<"ob_clean">>, Cb, Cur, Flags, Ctx) of
+                        {{throw, _} = Sig, Ctx1} ->
+                            erlang:put(pinchpi_ob_stack, [Entry#{started => false} | Rest]),
+                            {ok, Sig, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)};
+                        {{throw_with_out, Sig, _}, Ctx1} ->
+                            erlang:put(pinchpi_ob_stack, [Entry#{started => false} | Rest]),
+                            {ok, Sig, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)};
+                        {{fatal, _, _} = Sig, Ctx1} ->
+                            {ok, Sig, Ctx1};
+                        {_, Ctx1} ->
+                            erlang:put(pinchpi_ob_stack, [Entry#{started => false} | Rest]),
+                            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)}
+                    end;
+                false ->
+                    ob_flag_fail(<<"ob_clean(): Failed to delete buffer of ">>, Cb, Ctx)
+            end;
         _ ->
-            {ok, false, Ctx}
+            ob_notice(<<"ob_clean(): Failed to delete buffer. No buffer to delete">>, Ctx)
     end;
 dispatch_ctx(<<"ob_flush">>, _, Ctx) ->
     case erlang:get(pinchpi_ob_stack) of
-        [{Prev, Cb, IsStart} | Rest] ->
+        [#{prev := Prev, disabled := true} = Entry | Rest] ->
             Cur = pinchpi_context:get_output(Ctx),
-            Flags =
-                case IsStart of
-                    true -> 1;
-                    false -> 0
-                end,
-            {Out, Ctx1} = run_ob_cb(Cb, Cur, Flags, Ctx),
-            erlang:put(pinchpi_ob_stack, [{<<Prev/binary, Out/binary>>, Cb, false} | Rest]),
-            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)};
+            erlang:put(pinchpi_ob_stack, [Entry#{prev => <<Prev/binary, Cur/binary>>} | Rest]),
+            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
+        [#{prev := Prev, cb := Cb, started := IsStart, flags := UFlags} = Entry | Rest] ->
+            case (UFlags band 32) =/= 0 of
+                true ->
+                    Cur = pinchpi_context:get_output(Ctx),
+                    Flags = ob_end_flags(IsStart, 4),
+                    case run_ob_cb(<<"ob_flush">>, Cb, Cur, Flags, Ctx) of
+                        {{throw, _} = Sig, Ctx1} ->
+                            NewEntry = Entry#{
+                                prev => <<Prev/binary, Cur/binary>>,
+                                cb => undefined,
+                                started => false,
+                                disabled => true
+                            },
+                            erlang:put(pinchpi_ob_stack, [NewEntry | Rest]),
+                            {ok, Sig, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)};
+                        {{throw_with_out, Sig, HandlerOut}, Ctx1} ->
+                            NewEntry = Entry#{
+                                prev => <<Prev/binary, HandlerOut/binary>>,
+                                cb => undefined,
+                                started => false,
+                                disabled => true
+                            },
+                            erlang:put(pinchpi_ob_stack, [NewEntry | Rest]),
+                            {ok, Sig, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)};
+                        {{fatal, _, _} = Sig, Ctx1} ->
+                            {ok, Sig, Ctx1};
+                        {Out, Ctx1} ->
+                            NewEntry = Entry#{
+                                prev => <<Prev/binary, Out/binary>>,
+                                started => false
+                            },
+                            erlang:put(pinchpi_ob_stack, [NewEntry | Rest]),
+                            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)}
+                    end;
+                false ->
+                    ob_flag_fail(<<"ob_flush(): Failed to flush buffer of ">>, Cb, Ctx)
+            end;
         _ ->
-            {ok, false, Ctx}
+            ob_notice(<<"ob_flush(): Failed to flush buffer. No buffer to flush">>, Ctx)
     end;
 dispatch_ctx(<<"ob_end_flush">>, _, Ctx) ->
-    case erlang:get(pinchpi_ob_stack) of
-        [{Prev, Cb, IsStart} | Rest] ->
-            Cur = pinchpi_context:get_output(Ctx),
-            Flags =
-                case IsStart of
-                    true -> 9;
-                    false -> 8
-                end,
-            {Out, Ctx1} = run_ob_cb(Cb, Cur, Flags, Ctx),
-            erlang:put(pinchpi_ob_stack, Rest),
-            {ok, true, pinchpi_context:io_op({set_stdout, <<Prev/binary, Out/binary>>}, Ctx1)};
-        _ ->
-            {ok, false, Ctx}
+    case erlang:get(pinchpi_in_ob_handler) of
+        undefined -> ob_do_end_flush(<<"ob_end_flush">>, true, Ctx);
+        _ -> ob_reentrancy_fatal(<<"ob_end_flush">>, Ctx)
     end;
 dispatch_ctx(<<"ob_get_level">>, _, Ctx) ->
     Lvl =
@@ -195,6 +304,60 @@ dispatch_ctx(<<"ob_get_level">>, _, Ctx) ->
             _ -> 0
         end,
     {ok, Lvl, Ctx};
+dispatch_ctx(<<"ob_get_length">>, _, Ctx) ->
+    case erlang:get(pinchpi_ob_stack) of
+        [_ | _] -> {ok, byte_size(pinchpi_context:get_output(Ctx)), Ctx};
+        _ -> {ok, false, Ctx}
+    end;
+dispatch_ctx(<<"ob_get_flush">>, _, Ctx) ->
+    case erlang:get(pinchpi_in_ob_handler) of
+        undefined -> ob_do_end_flush(<<"ob_get_flush">>, false, Ctx);
+        _ -> ob_reentrancy_fatal(<<"ob_get_flush">>, Ctx)
+    end;
+dispatch_ctx(<<"ob_list_handlers">>, _, Ctx) ->
+    Handlers =
+        case erlang:get(pinchpi_ob_stack) of
+            L when is_list(L) -> [ob_handler_name(Cb) || #{cb := Cb} <- lists:reverse(L)];
+            _ -> []
+        end,
+    {ok, list_to_php_array(Handlers), Ctx};
+dispatch_ctx(<<"ob_get_status">>, Args, Ctx) ->
+    Full =
+        case Args of
+            [F | _] -> to_bool(F);
+            [] -> false
+        end,
+    Stack = get_ob_stack(),
+    Res =
+        case {Full, Stack} of
+            {false, []} ->
+                pinchpi_array:new();
+            {false, [Entry | _]} ->
+                ob_status_entry(
+                    Entry, length(Stack) - 1, byte_size(pinchpi_context:get_output(Ctx))
+                );
+            {true, _} ->
+                Rev = lists:reverse(Stack),
+                {Entries, _} = lists:mapfoldl(
+                    fun(Entry, Idx) ->
+                        {ob_status_entry(Entry, Idx, 0), Idx + 1}
+                    end,
+                    0,
+                    Rev
+                ),
+                list_to_php_array(Entries)
+        end,
+    {ok, Res, Ctx};
+dispatch_ctx(<<"ob_implicit_flush">>, Args, Ctx) ->
+    Val =
+        case Args of
+            [V | _] -> to_bool(V);
+            [] -> true
+        end,
+    erlang:put(pinchpi_implicit_flush, Val),
+    {ok, undefined, Ctx};
+dispatch_ctx(<<"flush">>, _, Ctx) ->
+    {ok, undefined, Ctx};
 dispatch_ctx(<<"print_r">>, [Val], Ctx) ->
     Out = pinchpi_lib_misc:format_print_r(Val, 0, Ctx),
     {ok, true, pinchpi_context:write_output(Ctx, Out)};
@@ -233,8 +396,36 @@ dispatch_ctx(<<"sprintf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     do_sprintf_ctx(Fmt, Args, Ctx);
 dispatch_ctx(<<"vsprintf">>, [Fmt, Args], Ctx) when is_binary(Fmt) ->
     do_sprintf_ctx(Fmt, pinchpi_array:values(Args), Ctx);
-dispatch_ctx(<<"class_exists">>, [Name | _], Ctx) when is_binary(Name) ->
-    {ok, pinchpi_context:get_class(Ctx, Name) =/= error, Ctx};
+dispatch_ctx(<<"class_exists">>, [Name | Rest], Ctx) when is_binary(Name) ->
+    Ctx1 = maybe_autoload(autoload_opt(Rest), Name, Ctx),
+    {ok, pinchpi_context:get_class(Ctx1, Name) =/= error, Ctx1};
+dispatch_ctx(<<"spl_autoload_register">>, Args, Ctx) ->
+    {Cb, Prepend} =
+        case Args of
+            [] -> {<<"spl_autoload">>, false};
+            [F] -> {F, false};
+            [F, _Throw] -> {F, false};
+            [F, _Throw, P | _] -> {F, to_bool(P)}
+        end,
+    Cur = get_autoloaders(),
+    NewList =
+        case lists:member(Cb, Cur) of
+            true -> Cur;
+            false when Prepend -> [Cb | Cur];
+            false -> Cur ++ [Cb]
+        end,
+    erlang:put(pinchpi_autoloaders, NewList),
+    {ok, true, Ctx};
+dispatch_ctx(<<"spl_autoload_unregister">>, [Cb | _], Ctx) ->
+    Cur = get_autoloaders(),
+    NewList = lists:delete(Cb, Cur),
+    erlang:put(pinchpi_autoloaders, NewList),
+    {ok, length(NewList) < length(Cur), Ctx};
+dispatch_ctx(<<"spl_autoload_functions">>, [], Ctx) ->
+    {ok, list_to_php_array(get_autoloaders()), Ctx};
+dispatch_ctx(<<"spl_autoload_call">>, [Cls], Ctx) when is_binary(Cls) ->
+    {_, Ctx1} = pinchpi_object:try_autoload(Cls, Ctx),
+    {ok, undefined, Ctx1};
 dispatch_ctx(<<"get_declared_classes">>, [], Ctx) ->
     {ok, list_to_php_array(pinchpi_context:io_op(list_classes, Ctx)), Ctx};
 dispatch_ctx(<<"class_alias">>, [Orig, Alias | _], Ctx) when
@@ -247,20 +438,22 @@ dispatch_ctx(<<"class_alias">>, [Orig, Alias | _], Ctx) when
 dispatch_ctx(<<"function_exists">>, [Name], Ctx) when is_binary(Name) ->
     Exists = pinchpi_context:get_func(Ctx, Name) =/= error orelse has_builtin(Name),
     {ok, Exists, Ctx};
-dispatch_ctx(<<"interface_exists">>, [Name | _], Ctx) when is_binary(Name) ->
+dispatch_ctx(<<"interface_exists">>, [Name | Rest], Ctx) when is_binary(Name) ->
+    Ctx1 = maybe_autoload(autoload_opt(Rest), Name, Ctx),
     Exists =
-        case pinchpi_context:get_class(Ctx, Name) of
+        case pinchpi_context:get_class(Ctx1, Name) of
             {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'}} -> true;
             _ -> false
         end,
-    {ok, Exists, Ctx};
-dispatch_ctx(<<"trait_exists">>, [Name | _], Ctx) when is_binary(Name) ->
+    {ok, Exists, Ctx1};
+dispatch_ctx(<<"trait_exists">>, [Name | Rest], Ctx) when is_binary(Name) ->
+    Ctx1 = maybe_autoload(autoload_opt(Rest), Name, Ctx),
     Exists =
-        case pinchpi_context:get_class(Ctx, Name) of
+        case pinchpi_context:get_class(Ctx1, Name) of
             {ok, #{'__struct__' := 'Elixir.PinchPi.AST.TraitDef'}} -> true;
             _ -> false
         end,
-    {ok, Exists, Ctx};
+    {ok, Exists, Ctx1};
 dispatch_ctx(<<"get_parent_class">>, [Arg], Ctx) ->
     {ok, parent_class_of(Arg, Ctx), Ctx};
 dispatch_ctx(<<"method_exists">>, [ObjOrCls, Method], Ctx) when is_binary(Method) ->
@@ -395,8 +588,9 @@ dispatch_ctx(<<"get_defined_functions">>, Args, Ctx) ->
                 Ctx
         end,
     Internal = list_to_php_array(builtin_names()),
+    User = list_to_php_array(pinchpi_context:io_op(list_funcs, Ctx1)),
     Res = pinchpi_array:from_map(#{
-        <<"internal">> => Internal, <<"user">> => pinchpi_array:new()
+        <<"internal">> => Internal, <<"user">> => User
     }),
     {ok, Res, Ctx1};
 dispatch_ctx(<<"highlight_string">>, [Code], Ctx) when is_binary(Code) ->
@@ -531,12 +725,17 @@ dispatch_ctx(<<"get_class_vars">>, [ClsName], Ctx) when is_binary(ClsName) ->
                 pinchpi_array:new()
         end,
     {ok, Arr, Ctx};
-dispatch_ctx(<<"get_class_methods">>, [ClsOrObj], Ctx) ->
+dispatch_ctx(<<"get_class_methods">>, [ClsOrObj], Ctx0) ->
     ClsName =
         case ClsOrObj of
             #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
             B when is_binary(B) -> B;
             _ -> <<>>
+        end,
+    {_, Ctx} =
+        case ClsName =/= <<>> of
+            true -> pinchpi_object:try_autoload(ClsName, Ctx0);
+            false -> {false, Ctx0}
         end,
     Arr =
         case pinchpi_context:get_class(Ctx, ClsName) of
@@ -689,6 +888,8 @@ builtin_names() ->
         <<"stripslashes">>,
         <<"uniqid">>,
         <<"usleep">>,
+        <<"dirname">>,
+        <<"str_rot13">>,
         <<"chr">>,
         <<"ord">>,
         <<"substr_count">>,
@@ -727,6 +928,12 @@ builtin_names() ->
         <<"ob_flush">>,
         <<"ob_end_flush">>,
         <<"ob_get_level">>,
+        <<"ob_get_length">>,
+        <<"ob_get_flush">>,
+        <<"ob_list_handlers">>,
+        <<"ob_get_status">>,
+        <<"ob_implicit_flush">>,
+        <<"flush">>,
         <<"array_splice">>,
         <<"iterator_to_array">>,
         <<"array_pad">>,
@@ -766,6 +973,9 @@ builtin_names() ->
         <<"restore_error_handler">>,
         <<"gc_collect_cycles">>,
         <<"spl_autoload_register">>,
+        <<"spl_autoload_unregister">>,
+        <<"spl_autoload_functions">>,
+        <<"spl_autoload_call">>,
         <<"register_shutdown_function">>,
         <<"serialize">>,
         <<"unserialize">>,
@@ -991,6 +1201,7 @@ register_builtins(Ctx) ->
     Ctx2 = pinchpi_context:register_class(Ctx1g1, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
+        {<<"ErrorException">>, <<"Exception">>, []},
         {<<"Error">>, undefined, [<<"Throwable">>]},
         {<<"TypeError">>, <<"Error">>, []},
         {<<"ArgumentCountError">>, <<"TypeError">>, []},
@@ -1017,6 +1228,11 @@ register_builtins(Ctx) ->
         ExcDefs
     ),
     Consts = [
+        {<<"STDIN">>, pinchpi_struct:runtime(resource, #{type => stdin_stream, handle => stdin})},
+        {<<"STDOUT">>,
+            pinchpi_struct:runtime(resource, #{type => output_stream, handle => stdout})},
+        {<<"STDERR">>,
+            pinchpi_struct:runtime(resource, #{type => stderr_stream, handle => stderr})},
         {<<"PHP_INT_MAX">>, 9223372036854775807},
         {<<"PHP_INT_MIN">>, -9223372036854775808},
         {<<"PHP_INT_SIZE">>, 8},
@@ -1051,6 +1267,23 @@ register_builtins(Ctx) ->
         {<<"ENT_XML1">>, 16},
         {<<"ENT_XHTML">>, 32},
         {<<"ENT_HTML5">>, 48},
+        {<<"STR_PAD_RIGHT">>, 1},
+        {<<"STR_PAD_LEFT">>, 0},
+        {<<"STR_PAD_BOTH">>, 2},
+        {<<"PHP_OUTPUT_HANDLER_START">>, 1},
+        {<<"PHP_OUTPUT_HANDLER_WRITE">>, 0},
+        {<<"PHP_OUTPUT_HANDLER_CONT">>, 0},
+        {<<"PHP_OUTPUT_HANDLER_CLEAN">>, 2},
+        {<<"PHP_OUTPUT_HANDLER_FLUSH">>, 4},
+        {<<"PHP_OUTPUT_HANDLER_FINAL">>, 8},
+        {<<"PHP_OUTPUT_HANDLER_END">>, 8},
+        {<<"PHP_OUTPUT_HANDLER_CLEANABLE">>, 16},
+        {<<"PHP_OUTPUT_HANDLER_FLUSHABLE">>, 32},
+        {<<"PHP_OUTPUT_HANDLER_REMOVABLE">>, 64},
+        {<<"PHP_OUTPUT_HANDLER_STDFLAGS">>, 112},
+        {<<"PHP_OUTPUT_HANDLER_STARTED">>, 4096},
+        {<<"PHP_OUTPUT_HANDLER_DISABLED">>, 8192},
+        {<<"PHP_OUTPUT_HANDLER_PROCESSED">>, 16384},
         {<<"E_ALL">>, 32767},
         {<<"E_ERROR">>, 1},
         {<<"E_WARNING">>, 2},
@@ -1172,3 +1405,328 @@ do_sprintf(Fmt, Args, Ctx) ->
     catch
         error:{value_error, Msg} -> throw_lib_error(<<"ValueError">>, Msg, Ctx)
     end.
+
+ob_handler_name(undefined) ->
+    <<"default output handler">>;
+ob_handler_name(B) when is_binary(B) ->
+    B;
+ob_handler_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    case pinchpi_array:values(Arr) of
+        [Target, Method | _] when is_binary(Method) ->
+            Cls =
+                case Target of
+                    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
+                    C when is_binary(C) -> C;
+                    _ -> <<"Object">>
+                end,
+            <<Cls/binary, "::", Method/binary>>;
+        _ ->
+            <<"Array">>
+    end;
+ob_handler_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}) ->
+    <<Cls/binary, "::__invoke">>;
+ob_handler_name(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C) ->
+    Line = maps:get(line, C, 0),
+    File = maps:get(file, C, pinchpi_eval:current_file()),
+    <<"{closure:", File/binary, ":", (integer_to_binary(Line))/binary, "}">>;
+ob_handler_name(_) ->
+    <<"default output handler">>.
+
+ob_status_entry(
+    #{cb := Cb, chunk := Chunk, flags := UFlags, started := IsStart}, Level, Used
+) ->
+    Type =
+        case Cb of
+            undefined -> 0;
+            _ -> 1
+        end,
+    ProcFlags =
+        case IsStart of
+            false -> 4096 bor 16384;
+            true -> 0
+        end,
+    pinchpi_array:from_list([
+        {<<"name">>, ob_handler_name(Cb)},
+        {<<"type">>, Type},
+        {<<"flags">>, (UFlags band 112) bor Type bor ProcFlags},
+        {<<"level">>, Level},
+        {<<"chunk_size">>, Chunk},
+        {<<"buffer_size">>, 16384},
+        {<<"buffer_used">>, Used}
+    ]).
+
+ob_start_impl(Args, Ctx) ->
+    {Cb0, Chunk0, Flags0} =
+        case Args of
+            [] -> {undefined, 0, 112};
+            [C] -> {C, 0, 112};
+            [C, Ch] -> {C, Ch, 112};
+            [C, Ch, Fl | _] -> {C, Ch, Fl}
+        end,
+    case validate_ob_cb(Cb0, Ctx) of
+        {ok, Cb} ->
+            Chunk = max(0, to_int_val(Chunk0)),
+            UFlags = to_int_val(Flags0) band 112,
+            Stack =
+                case erlang:get(pinchpi_ob_stack) of
+                    L when is_list(L) -> L;
+                    _ -> []
+                end,
+            Entry = #{
+                prev => pinchpi_context:get_output(Ctx),
+                cb => Cb,
+                started => true,
+                chunk => Chunk,
+                flags => UFlags
+            },
+            erlang:put(pinchpi_ob_stack, [Entry | Stack]),
+            {ok, true, pinchpi_context:io_op({set_stdout, <<>>}, Ctx)};
+        {error, WarnMsg} ->
+            Line = pinchpi_eval:current_line(),
+            Ctx1 = pinchpi_eval:emit_php_error(2, WarnMsg, Line, Ctx),
+            Ctx2 = pinchpi_eval:emit_php_error(
+                8, <<"ob_start(): Failed to create buffer">>, Line, Ctx1
+            ),
+            {ok, false, Ctx2}
+    end.
+
+validate_ob_cb(undefined, _Ctx) ->
+    {ok, undefined};
+validate_ob_cb(B, Ctx) when is_binary(B) ->
+    case binary:split(B, <<"::">>) of
+        [Cls, Meth] ->
+            validate_ob_method(Cls, Meth, Ctx, B);
+        _ ->
+            case pinchpi_context:get_func(Ctx, B) =/= error orelse has_builtin(B) of
+                true ->
+                    {ok, B};
+                false ->
+                    {error,
+                        <<"ob_start(): function \"", B/binary,
+                            "\" not found or invalid function name">>}
+            end
+    end;
+validate_ob_cb(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = A, Ctx) ->
+    case pinchpi_array:values(A) of
+        [Target, Meth] when is_binary(Meth) ->
+            Cls =
+                case Target of
+                    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C} -> C;
+                    C when is_binary(C) -> C;
+                    _ -> undefined
+                end,
+            case Cls of
+                undefined ->
+                    {error,
+                        <<"ob_start(): first array member is not a valid class name or object">>};
+                _ ->
+                    validate_ob_method(Cls, Meth, Ctx, A)
+            end;
+        _ ->
+            {error, <<"ob_start(): array callback must have exactly two members">>}
+    end;
+validate_ob_cb(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} = C, _Ctx) ->
+    {ok, C};
+validate_ob_cb(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = O, Ctx) ->
+    validate_ob_method(Cls, <<"__invoke">>, Ctx, O);
+validate_ob_cb(_, _Ctx) ->
+    {error, <<"ob_start(): no array or string given">>}.
+
+validate_ob_method(Cls, Meth, Ctx, CbVal) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        error ->
+            {error, <<"ob_start(): class \"", Cls/binary, "\" not found">>};
+        {ok, _Def} ->
+            case pinchpi_object:find_method(Cls, Meth, Ctx) of
+                {ok, FnDef} ->
+                    IsStatic = lists:member(static, maps:get(modifiers, FnDef, [])),
+                    NeedStatic = is_binary(CbVal) orelse is_static_array_cb(CbVal),
+                    case NeedStatic andalso (not IsStatic) of
+                        true ->
+                            {error,
+                                <<"ob_start(): non-static method ", Cls/binary, "::", Meth/binary,
+                                    "() cannot be called statically">>};
+                        false ->
+                            {ok, CbVal}
+                    end;
+                error ->
+                    {error,
+                        <<"ob_start(): class ", Cls/binary, " does not have a method \"",
+                            Meth/binary, "\"">>}
+            end
+    end.
+
+is_static_array_cb(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    case pinchpi_array:values(Arr) of
+        [T, _] when is_binary(T) -> true;
+        _ -> false
+    end;
+is_static_array_cb(_) ->
+    false.
+
+ob_reentrancy_fatal(Fn, Ctx) ->
+    Msg = <<Fn/binary, "(): Cannot use output buffering in output buffering display handlers">>,
+    {ok, {fatal, Msg, pinchpi_eval:current_line()}, Ctx}.
+
+-spec maybe_chunk_flush(pinchpi_context:ctx()) -> pinchpi_context:ctx().
+maybe_chunk_flush(Ctx) ->
+    case {erlang:get(pinchpi_in_ob_handler), get_ob_stack()} of
+        {
+            undefined,
+            [#{prev := Prev, cb := Cb, started := IsStart, chunk := Chunk} = Entry | Rest]
+        } when Chunk > 0 ->
+            Cur = pinchpi_context:get_output(Ctx),
+            case byte_size(Cur) >= Chunk of
+                true ->
+                    Flags = ob_end_flags(IsStart, 0),
+                    case run_ob_cb(<<"echo">>, Cb, Cur, Flags, Ctx) of
+                        {{throw_with_out, ThrowSig, HandlerOut}, Ctx1} ->
+                            erlang:put(pinchpi_pending_signal, ThrowSig),
+                            NewEntry = Entry#{
+                                prev => <<Prev/binary, HandlerOut/binary>>,
+                                cb => undefined,
+                                started => false,
+                                disabled => true
+                            },
+                            erlang:put(pinchpi_ob_stack, [NewEntry | Rest]),
+                            pinchpi_context:io_op({set_stdout, <<>>}, Ctx1);
+                        {{throw, _} = ThrowSig, Ctx1} ->
+                            erlang:put(pinchpi_pending_signal, ThrowSig),
+                            NewEntry = Entry#{
+                                prev => <<Prev/binary, Cur/binary>>,
+                                cb => undefined,
+                                started => false,
+                                disabled => true
+                            },
+                            erlang:put(pinchpi_ob_stack, [NewEntry | Rest]),
+                            pinchpi_context:io_op({set_stdout, <<>>}, Ctx1);
+                        {{fatal, _, _} = FatalSig, Ctx1} ->
+                            erlang:put(pinchpi_pending_signal, FatalSig),
+                            Ctx1;
+                        {Out, Ctx1} ->
+                            NewEntry = Entry#{
+                                prev => <<Prev/binary, Out/binary>>, started => false
+                            },
+                            erlang:put(pinchpi_ob_stack, [NewEntry | Rest]),
+                            pinchpi_context:io_op({set_stdout, <<>>}, Ctx1)
+                    end;
+                false ->
+                    Ctx
+            end;
+        _ ->
+            Ctx
+    end.
+
+ob_end_flags(true, Base) -> Base bor 1;
+ob_end_flags(false, Base) -> Base.
+
+ob_notice(Msg, Ctx) ->
+    Ctx1 = pinchpi_eval:emit_php_error(8, Msg, pinchpi_eval:current_line(), Ctx),
+    {ok, false, Ctx1}.
+
+ob_flag_fail(Prefix, Cb, Ctx) ->
+    Name = ob_handler_name(Cb),
+    ob_notice(<<Prefix/binary, Name/binary, " (0)">>, Ctx).
+
+ob_do_end_flush(FnName, ReturnBool, Ctx) ->
+    case get_ob_stack() of
+        [#{prev := Prev, disabled := true} | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            erlang:put(pinchpi_ob_stack, Rest),
+            {ok, ob_ret(ReturnBool, Cur),
+                pinchpi_context:io_op({set_stdout, <<Prev/binary, Cur/binary>>}, Ctx)};
+        [#{prev := Prev, cb := Cb, started := IsStart, flags := UFlags} | Rest] ->
+            Cur = pinchpi_context:get_output(Ctx),
+            case (UFlags band 32) =/= 0 andalso (UFlags band 64) =/= 0 of
+                true ->
+                    ob_run_end_flush(Prev, Cb, IsStart, Cur, Rest, ReturnBool, Ctx);
+                false ->
+                    ob_end_flush_fail(FnName, ReturnBool, Cb, Cur, Ctx)
+            end;
+        _ ->
+            ob_notice(
+                <<FnName/binary,
+                    "(): Failed to delete and flush buffer. No buffer to delete or flush">>,
+                Ctx
+            )
+    end.
+
+ob_run_end_flush(Prev, Cb, IsStart, Cur, Rest, ReturnBool, Ctx) ->
+    Flags = ob_end_flags(IsStart, 8),
+    {Out, Ctx1} = run_ob_cb(Cb, Cur, Flags, Ctx),
+    erlang:put(pinchpi_ob_stack, Rest),
+    case Out of
+        {throw_with_out, ThrowSig, HandlerOutBin} ->
+            Ctx2 = pinchpi_context:io_op({set_stdout, <<Prev/binary, HandlerOutBin/binary>>}, Ctx1),
+            {ok, ThrowSig, Ctx2};
+        {throw, _} ->
+            Ctx2 = pinchpi_context:io_op({set_stdout, <<Prev/binary, Cur/binary>>}, Ctx1),
+            {ok, Out, Ctx2};
+        {fatal, _, _} ->
+            Ctx2 = pinchpi_context:io_op({set_stdout, Prev}, Ctx1),
+            {ok, Out, Ctx2};
+        _ ->
+            Ctx2 = pinchpi_context:io_op({set_stdout, <<Prev/binary, Out/binary>>}, Ctx1),
+            {ok, ob_ret(ReturnBool, Cur), Ctx2}
+    end.
+
+ob_end_flush_fail(FnName, false, Cb, Cur, Ctx) ->
+    ob_double_notice(
+        <<FnName/binary, "(): Failed to send buffer of ">>,
+        <<FnName/binary, "(): Failed to delete buffer of ">>,
+        Cb,
+        Cur,
+        Ctx
+    );
+ob_end_flush_fail(FnName, true, Cb, _Cur, Ctx) ->
+    ob_flag_fail(<<FnName/binary, "(): Failed to send buffer of ">>, Cb, Ctx).
+
+ob_ret(true, _Cur) -> true;
+ob_ret(false, Cur) -> Cur.
+
+get_ob_stack() ->
+    case erlang:get(pinchpi_ob_stack) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
+
+is_ob_clean_removable(UFlags) ->
+    (UFlags band 16) =/= 0 andalso (UFlags band 64) =/= 0.
+
+ob_double_notice(P1, P2, Cb, Cur, Ctx) ->
+    Name = ob_handler_name(Cb),
+    Line = pinchpi_eval:current_line(),
+    Ctx1 = pinchpi_eval:emit_php_error(8, <<P1/binary, Name/binary, " (0)">>, Line, Ctx),
+    Ctx2 = pinchpi_eval:emit_php_error(8, <<P2/binary, Name/binary, " (0)">>, Line, Ctx1),
+    {ok, Cur, Ctx2}.
+
+get_autoloaders() ->
+    case erlang:get(pinchpi_autoloaders) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
+
+autoload_opt([A | _]) -> to_bool(A);
+autoload_opt([]) -> true.
+
+to_int_val(I) when is_integer(I) -> I;
+to_int_val(F) when is_float(F) -> trunc(F);
+to_int_val(true) ->
+    1;
+to_int_val(false) ->
+    0;
+to_int_val(undefined) ->
+    0;
+to_int_val(B) when is_binary(B) ->
+    case string:to_integer(B) of
+        {N, _} when is_integer(N) -> N;
+        _ -> 0
+    end;
+to_int_val(_) ->
+    0.
+
+maybe_autoload(true, Name, Ctx) ->
+    {_, Ctx1} = pinchpi_object:try_autoload(Name, Ctx),
+    Ctx1;
+maybe_autoload(false, _Name, Ctx) ->
+    Ctx.

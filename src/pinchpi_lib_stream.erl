@@ -260,6 +260,8 @@ dispatch(<<"file_get_contents">>, [<<"php://input">> | _], Ctx) ->
         Bin when is_binary(Bin) -> {ok, Bin, Ctx};
         _ -> read_stdin_req(all, <<>>, Ctx)
     end;
+dispatch(<<"file_get_contents">>, [<<"php://stdin">> | _], Ctx) ->
+    read_stdin_req(all, <<>>, Ctx);
 dispatch(<<"file_put_contents">>, [<<"php://output">>, Data | _], Ctx) when is_binary(Data) ->
     {ok, byte_size(Data), pinchpi_context:write_output(Ctx, Data)};
 dispatch(<<"file_put_contents">>, [Path, Data | _], Ctx) when is_binary(Path), is_binary(Data) ->
@@ -356,7 +358,10 @@ read_stdin_req(Req, EofVal, Ctx) ->
 
 fopen_fail(Path, Ctx) ->
     Msg = <<"fopen(", Path/binary, "): Failed to open stream: No such file or directory">>,
-    case pinchpi_eval:emit_php_error_or_throw(2, Msg, 1, Ctx) of
+    stream_warn_fail(Msg, Ctx).
+
+stream_warn_fail(Msg, Ctx) ->
+    case pinchpi_eval:emit_php_error_or_throw(2, Msg, pinchpi_eval:current_line(), Ctx) of
         {{throw, _} = Sig, Ctx1} -> {ok, Sig, Ctx1};
         {ok, Ctx1} -> {ok, false, Ctx1}
     end.
@@ -454,7 +459,8 @@ read_sandbox_file(Path, Ctx) ->
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             read_file_result(pinchpi_fs:read_file(FsMod, NormPath, FsOpts), Ctx1);
         _ ->
-            {ok, false, Ctx}
+            Msg = <<"file_get_contents(): Failed to open stream: No such file or directory">>,
+            stream_warn_fail(Msg, Ctx)
     end.
 
 read_file_result({ok, Bin}, Ctx) -> {ok, Bin, Ctx};

@@ -84,6 +84,8 @@ dispatch(<<"ini_get">>, [<<"error_reporting">>]) ->
     {ok, integer_to_binary(Mask)};
 dispatch(<<"ini_get">>, [<<"include_path">>]) ->
     {ok, get_ini_var(<<"include_path">>, <<".">>)};
+dispatch(<<"ini_get">>, [<<"arg_separator.input">>]) ->
+    {ok, get_ini_var(<<"arg_separator.input">>, <<"&">>)};
 dispatch(<<"ini_get">>, [<<"variables_order">>]) ->
     Vo =
         case erlang:get(pinchpi_variables_order) of
@@ -554,17 +556,35 @@ ini_set_ctx(<<"error_reporting">>, Val, Ctx) ->
         end,
     erlang:put(pinchpi_error_reporting, to_int_val(Val)),
     {ok, Prev, Ctx};
+ini_set_ctx(<<"html_errors">>, Val, Ctx) ->
+    Prev =
+        case erlang:get(pinchpi_html_errors) of
+            true -> <<"1">>;
+            _ -> <<"0">>
+        end,
+    erlang:put(pinchpi_html_errors, pinchpi_eval:to_php_bool(Val)),
+    {ok, Prev, Ctx};
+ini_set_ctx(<<"display_errors">>, Val, Ctx) ->
+    Prev =
+        case erlang:get(pinchpi_display_errors) of
+            false -> <<"0">>;
+            _ -> <<"1">>
+        end,
+    erlang:put(pinchpi_display_errors, pinchpi_eval:to_php_bool(Val)),
+    {ok, Prev, Ctx};
 ini_set_ctx(Key, Val, Ctx) when
     Key =:= <<"default_charset">> orelse
         Key =:= <<"input_encoding">> orelse
         Key =:= <<"internal_encoding">> orelse
         Key =:= <<"output_encoding">> orelse
-        Key =:= <<"include_path">>
+        Key =:= <<"include_path">> orelse
+        Key =:= <<"arg_separator.input">>
 ->
     Def =
         case Key of
             <<"default_charset">> -> <<"UTF-8">>;
             <<"include_path">> -> <<".">>;
+            <<"arg_separator.input">> -> <<"&">>;
             _ -> <<>>
         end,
     Prev = get_ini_var(Key, Def),

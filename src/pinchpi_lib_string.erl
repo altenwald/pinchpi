@@ -149,6 +149,12 @@ dispatch(<<"uniqid">>, [Prefix, MoreEntropy]) when is_binary(Prefix) ->
 dispatch(<<"usleep">>, [Micros]) when is_integer(Micros) andalso Micros >= 0 ->
     timer:sleep(Micros div 1000),
     {ok, undefined};
+dispatch(<<"dirname">>, [Path]) when is_binary(Path) ->
+    {ok, php_dirname(Path, 1)};
+dispatch(<<"dirname">>, [Path, Levels]) when is_binary(Path) andalso is_integer(Levels) ->
+    {ok, php_dirname(Path, Levels)};
+dispatch(<<"str_rot13">>, [S]) when is_binary(S) ->
+    {ok, <<<<(rot13_byte(B))>> || <<B>> <= S>>};
 dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->
     {ok, sprintf(Fmt, Args)};
 dispatch(<<"chr">>, [Code]) when is_integer(Code) ->
@@ -161,12 +167,20 @@ dispatch(<<"substr_count">>, [Hay, Needle]) when
     is_binary(Hay) andalso is_binary(Needle) andalso Needle =/= <<>>
 ->
     {ok, length(binary:matches(Hay, Needle))};
-dispatch(<<"str_pad">>, [S, Len]) when is_binary(S) andalso is_integer(Len) ->
-    {ok, php_str_pad(S, Len, <<" ">>)};
-dispatch(<<"str_pad">>, [S, Len, Pad]) when
-    is_binary(S) andalso is_integer(Len) andalso is_binary(Pad) andalso Pad =/= <<>>
-->
-    {ok, php_str_pad(S, Len, Pad)};
+dispatch(<<"str_pad">>, [S, Len]) when is_integer(Len) ->
+    {ok, php_str_pad(to_bin(S), Len, <<" ">>, 1)};
+dispatch(<<"str_pad">>, [S, Len, Pad]) when is_integer(Len) ->
+    P = to_bin(Pad),
+    case P =/= <<>> of
+        true -> {ok, php_str_pad(to_bin(S), Len, P, 1)};
+        false -> error
+    end;
+dispatch(<<"str_pad">>, [S, Len, Pad, Type]) when is_integer(Len) andalso is_integer(Type) ->
+    P = to_bin(Pad),
+    case P =/= <<>> of
+        true -> {ok, php_str_pad(to_bin(S), Len, P, Type)};
+        false -> error
+    end;
 dispatch(<<"bin2hex">>, [Bin]) when is_binary(Bin) ->
     {ok, iolist_to_binary([io_lib:format("~2.16.0b", [B]) || <<B>> <= Bin])};
 dispatch(<<"htmlentities">>, [Str]) when is_binary(Str) ->
@@ -613,17 +627,34 @@ apply_str_replace([S | Ss], [], Subj) ->
         end,
     apply_str_replace(Ss, [], Subj1).
 
--spec php_str_pad(binary(), integer(), binary()) -> binary().
-php_str_pad(S, Len, Pad) ->
+-spec php_str_pad(binary(), integer(), binary(), integer()) -> binary().
+php_str_pad(S, Len, Pad, Type) ->
     Need = Len - byte_size(S),
     case Need =< 0 of
         true ->
             S;
         false ->
-            Reps = (Need div byte_size(Pad)) + 1,
-            Extra = binary:part(binary:copy(Pad, Reps), 0, Need),
-            <<S/binary, Extra/binary>>
+            case Type of
+                0 ->
+                    Left = pad_repeat(Pad, Need),
+                    <<Left/binary, S/binary>>;
+                2 ->
+                    LNeed = Need div 2,
+                    RNeed = Need - LNeed,
+                    Left = pad_repeat(Pad, LNeed),
+                    Right = pad_repeat(Pad, RNeed),
+                    <<Left/binary, S/binary, Right/binary>>;
+                _ ->
+                    Right = pad_repeat(Pad, Need),
+                    <<S/binary, Right/binary>>
+            end
     end.
+
+pad_repeat(_Pad, 0) ->
+    <<>>;
+pad_repeat(Pad, Need) ->
+    Reps = (Need div byte_size(Pad)) + 1,
+    binary:part(binary:copy(Pad, Reps), 0, Need).
 
 -spec php_strpos(binary(), binary(), integer()) -> integer() | false.
 php_strpos(_Hay, <<>>, Offset) when Offset >= 0 ->
@@ -860,6 +891,58 @@ cmp_prefix(A, B, N, CaseInsensitive) ->
         true -> cmp_bin(string:lowercase(PA0), string:lowercase(PB0));
         false -> cmp_bin(PA0, PB0)
     end.
+
+php_dirname(Path, Levels) when Levels =< 0 ->
+    Path;
+php_dirname(<<>>, _Levels) ->
+    <<>>;
+php_dirname(Path, Levels) ->
+    One = php_dirname_one(Path),
+    case Levels of
+        1 -> One;
+        _ -> php_dirname(One, Levels - 1)
+    end.
+
+php_dirname_one(Path) ->
+    Trimmed = strip_trailing_slashes(Path),
+    case Trimmed of
+        <<>> ->
+            <<"/">>;
+        _ ->
+            case last_slash_pos(Trimmed, byte_size(Trimmed) - 1) of
+                none ->
+                    <<".">>;
+                0 ->
+                    <<"/">>;
+                Pos ->
+                    Dir = strip_trailing_slashes(binary:part(Trimmed, 0, Pos)),
+                    case Dir of
+                        <<>> -> <<"/">>;
+                        _ -> Dir
+                    end
+            end
+    end.
+
+strip_trailing_slashes(<<>>) ->
+    <<>>;
+strip_trailing_slashes(Bin) ->
+    Last = byte_size(Bin) - 1,
+    case binary:at(Bin, Last) of
+        $/ -> strip_trailing_slashes(binary:part(Bin, 0, Last));
+        _ -> Bin
+    end.
+
+last_slash_pos(_Bin, Pos) when Pos < 0 ->
+    none;
+last_slash_pos(Bin, Pos) ->
+    case binary:at(Bin, Pos) of
+        $/ -> Pos;
+        _ -> last_slash_pos(Bin, Pos - 1)
+    end.
+
+rot13_byte(B) when B >= $a andalso B =< $z -> $a + ((B - $a + 13) rem 26);
+rot13_byte(B) when B >= $A andalso B =< $Z -> $A + ((B - $A + 13) rem 26);
+rot13_byte(B) -> B.
 
 -spec to_bin(term()) -> binary().
 to_bin(B) when is_binary(B) -> B;

@@ -266,7 +266,8 @@ get_const(#ctx{constants = Consts}, Name) ->
 
 -spec write_output(ctx(), binary()) -> ctx().
 write_output(#ctx{io_mod = IoMod, io_state = IoState} = Ctx, Bin) when is_binary(Bin) ->
-    Ctx#ctx{io_state = pinchpi_io:write_stdout(IoMod, Bin, IoState)}.
+    Ctx1 = Ctx#ctx{io_state = pinchpi_io:write_stdout(IoMod, Bin, IoState)},
+    pinchpi_lib:maybe_chunk_flush(Ctx1).
 
 -spec get_output(ctx()) -> binary().
 get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
@@ -277,7 +278,8 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | {read_stdin, term()}
     | get_stderr
     | get_env
-    | list_classes,
+    | list_classes
+    | list_funcs,
     ctx()
 ) ->
     term().
@@ -296,6 +298,11 @@ io_op(list_classes, #ctx{classes = Classes}) ->
     [
         maps:get(name, Def, K)
      || {K, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef'} = Def} <- maps:to_list(Classes)
+    ];
+io_op(list_funcs, #ctx{functions = Funcs}) ->
+    [
+        maps:get(name, Def, K)
+     || {K, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = Def} <- maps:to_list(Funcs)
     ].
 
 -spec resolve_include(ctx(), atom(), binary()) ->

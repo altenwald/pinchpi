@@ -269,6 +269,7 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
                     case Res of
                         {return, Val} -> {Val, Ctx5};
                         {throw, _} = Sig -> {Sig, Ctx5};
+                        {fatal, _, _} = Sig -> {Sig, Ctx5};
                         _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
                     end
             end
