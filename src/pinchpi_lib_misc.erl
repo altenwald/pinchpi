@@ -105,6 +105,22 @@ dispatch(<<"serialize">>, [Val]) ->
     {ok, php_serialize(Val)};
 dispatch(<<"unserialize">>, [Bin]) when is_binary(Bin) ->
     {ok, php_unserialize(Bin)};
+dispatch(<<"setlocale">>, [_Cat | Locales]) ->
+    Res =
+        case
+            lists:any(
+                fun(L) ->
+                    L =:= <<"C">> orelse L =:= <<"POSIX">> orelse L =:= <<"fr_FR.utf8">>
+                end,
+                Locales
+            )
+        of
+            true -> <<"C">>;
+            false -> false
+        end,
+    {ok, Res};
+dispatch(<<"mktime">>, Args) ->
+    {ok, eval_mktime(Args)};
 dispatch(<<"time">>, []) ->
     {ok, erlang:system_time(second)};
 dispatch(<<"is_numeric">>, [V]) ->
@@ -429,6 +445,17 @@ get_memory_limit_str() ->
         P when is_binary(P) -> P;
         _ -> <<"128M">>
     end.
+
+eval_mktime(Args) ->
+    {{CY, CM, CD}, {CH, CMin, CS}} = calendar:universal_time(),
+    IntArgs = [to_int_val(A) || A <- Args],
+    Padded = pad_mktime_args(IntArgs, [CH, CMin, CS, CM, CD, CY]),
+    {H, Min, S, M, D, Y} = list_to_tuple(Padded),
+    calendar:datetime_to_gregorian_seconds({{Y, M, D}, {H, Min, S}}) - 62167219200.
+
+pad_mktime_args([], Defaults) -> Defaults;
+pad_mktime_args([H | T], [_ | DT]) -> [H | pad_mktime_args(T, DT)];
+pad_mktime_args([H | _], []) -> [H].
 
 parse_memory_limit(<<"-1">>) ->
     unlimited;

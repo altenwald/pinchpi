@@ -91,9 +91,12 @@ read_call_stack() ->
 run_ob_cb(undefined, Buf, _Flags, Ctx) ->
     {Buf, Ctx};
 run_ob_cb(Cb, Buf, Flags, Ctx) ->
-    case pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx) of
+    Res = pinchpi_func:with_internal_call(fun() ->
+        pinchpi_func:invoke_callable(Cb, [{undefined, Buf}, {undefined, Flags}], Ctx)
+    end),
+    case Res of
         {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {Res, Ctx1} -> {pinchpi_eval:to_php_string(Res), Ctx1}
+        {Val, Ctx1} -> {pinchpi_eval:to_php_string(Val), Ctx1}
     end.
 
 -spec dispatch_ctx(binary(), [term()], pinchpi_context:ctx()) ->
@@ -385,13 +388,16 @@ dispatch_ctx(<<"debug_backtrace">>, _Args, Ctx) ->
     ],
     {ok, list_to_php_array(Frames), Ctx};
 dispatch_ctx(<<"debug_print_backtrace">>, _Args, Ctx) ->
-    Stack = read_call_stack(),
-    File = pinchpi_eval:current_file(),
-    Lines = [
-        io_lib:format("#~p ~s(~p): ~s()~n", [Idx, File, Line, Fn])
-     || {Idx, {Fn, Line}} <- lists:zip(lists:seq(0, length(Stack) - 1), Stack)
-    ],
-    {ok, undefined, pinchpi_context:write_output(Ctx, iolist_to_binary(Lines))};
+    OutBin =
+        case {read_call_stack(), pinchpi_func:get_call_args()} of
+            {[_ | Stack], [_ | Args]} ->
+                pinchpi_eval:format_trace_entries(Stack, Args, false);
+            {[_ | Stack], _} ->
+                pinchpi_eval:format_trace_entries(Stack, undefined, false);
+            _ ->
+                <<>>
+        end,
+    {ok, undefined, pinchpi_context:write_output(Ctx, OutBin)};
 dispatch_ctx(<<"getenv">>, [], Ctx) ->
     Env = pinchpi_context:io_op(get_env, Ctx),
     Arr = maps:fold(
@@ -929,6 +935,12 @@ register_builtins(Ctx) ->
         {<<"PHP_OS_FAMILY">>, <<"Darwin">>},
         {<<"ZEND_THREAD_SAFE">>, false},
         {<<"DIRECTORY_SEPARATOR">>, <<"/">>},
+        {<<"LC_ALL">>, 0},
+        {<<"LC_CTYPE">>, 1},
+        {<<"LC_NUMERIC">>, 2},
+        {<<"LC_TIME">>, 3},
+        {<<"LC_COLLATE">>, 4},
+        {<<"LC_MONETARY">>, 5},
         {<<"E_ALL">>, 32767},
         {<<"E_ERROR">>, 1},
         {<<"E_WARNING">>, 2},

@@ -32,10 +32,80 @@ parse(Tokens) ->
         {ok, lists:flatten(AST)}
     catch
         error:{pinchpi_syntax, Line, Msg} ->
-            {error, {syntax_error, Line, Msg}};
+            case check_bracket_balance(Tokens) of
+                {ok, BracketMsg} -> {error, {syntax_error, Line, BracketMsg}};
+                none -> {error, {syntax_error, Line, Msg}}
+            end;
         error:{pinchpi_compile, Line, Msg} ->
             {error, {compile_error, Line, Msg}}
     end.
+
+check_bracket_balance(Tokens) ->
+    check_bracket_balance(Tokens, [], 1).
+
+check_bracket_balance([], [], _LastLine) ->
+    none;
+check_bracket_balance([], [{Open, OpenLine} | _], LastLine) ->
+    OpenS = bracket_str(Open),
+    case LastLine > OpenLine of
+        true ->
+            LB = integer_to_binary(OpenLine),
+            {ok, <<"Unclosed '", OpenS/binary, "' on line ", LB/binary>>};
+        false ->
+            {ok, <<"Unclosed '", OpenS/binary, "'">>}
+    end;
+check_bracket_balance([Tok | Rest], Stack, _LastLine) ->
+    L = tok_line(Tok),
+    case bracket_kind(Tok) of
+        {open, Open} ->
+            check_bracket_balance(Rest, [{Open, L} | Stack], L);
+        {close, Close} ->
+            handle_close_bracket(Close, L, Rest, Stack);
+        none ->
+            check_bracket_balance(Rest, Stack, L)
+    end.
+
+handle_close_bracket(Close, _L, _Rest, []) ->
+    CloseS = bracket_str(Close),
+    {ok, <<"Unmatched '", CloseS/binary, "'">>};
+handle_close_bracket(Close, L, Rest, [{Open, OpenLine} | StackRest]) ->
+    case matches_bracket(Open, Close) of
+        true ->
+            check_bracket_balance(Rest, StackRest, L);
+        false ->
+            OpenS = bracket_str(Open),
+            CloseS = bracket_str(Close),
+            case L =:= OpenLine of
+                true ->
+                    {ok, <<"Unclosed '", OpenS/binary, "' does not match '", CloseS/binary, "'">>};
+                false ->
+                    LB = integer_to_binary(OpenLine),
+                    {ok,
+                        <<"Unclosed '", OpenS/binary, "' on line ", LB/binary, " does not match '",
+                            CloseS/binary, "'">>}
+            end
+    end.
+
+bracket_kind({'(', _}) -> {open, '('};
+bracket_kind({'[', _}) -> {open, '['};
+bracket_kind({'{', _}) -> {open, '{'};
+bracket_kind({t_curly_open, _}) -> {open, '{'};
+bracket_kind({')', _}) -> {close, ')'};
+bracket_kind({']', _}) -> {close, ']'};
+bracket_kind({'}', _}) -> {close, '}'};
+bracket_kind(_) -> none.
+
+matches_bracket('(', ')') -> true;
+matches_bracket('[', ']') -> true;
+matches_bracket('{', '}') -> true;
+matches_bracket(_, _) -> false.
+
+bracket_str('(') -> <<"(">>;
+bracket_str('[') -> <<"[">>;
+bracket_str('{') -> <<"{">>;
+bracket_str(')') -> <<")">>;
+bracket_str(']') -> <<"]">>;
+bracket_str('}') -> <<"}">>.
 
 %% Delegations used by pinchpi_parser_expr
 parse_class_members(T) -> pinchpi_parser_decl:parse_class_members(T).

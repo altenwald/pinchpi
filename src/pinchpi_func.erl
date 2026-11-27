@@ -9,6 +9,10 @@
     eval_args_for_params/4,
     first_throw/1,
     with_call_stack/3,
+    with_call_stack/4,
+    with_internal_call/1,
+    get_call_stack/0,
+    get_call_args/0,
     invoke_body/5
 ]).
 
@@ -74,7 +78,9 @@ call(<<"settype">>, [VarArg, TypeArg], Ctx) ->
     end);
 call(<<"array_walk">>, [ArrArg, CbArg], Ctx) ->
     eval_no_throw([ArrArg, CbArg], Ctx, fun([{_, Arr}, {_, Cb}], Ctx1) ->
-        walk_array_items(pinchpi_array:to_list(Arr), Cb, Ctx1)
+        with_call_stack(<<"array_walk">>, pinchpi_eval:current_line(), [Arr, Cb], fun() ->
+            walk_array_items(pinchpi_array:to_list(Arr), Cb, Ctx1)
+        end)
     end);
 call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
     eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
@@ -136,7 +142,10 @@ call(CalleeNode, ArgNodes, Ctx) ->
 walk_array_items([], _Cb, Ctx) ->
     {true, Ctx};
 walk_array_items([{K, V} | Rest], Cb, Ctx) ->
-    case invoke_callable(Cb, [{undefined, V}, {undefined, K}], Ctx) of
+    Res = with_internal_call(fun() ->
+        invoke_callable(Cb, [{undefined, V}, {undefined, K}], Ctx)
+    end),
+    case Res of
         {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
         {_, Ctx1} -> walk_array_items(Rest, Cb, Ctx1)
     end.
@@ -495,21 +504,29 @@ bind_typed_param(Name, Idx, Type, Val, Rest, Pos, Named, Ctx) ->
             Given = php_given_type(Val),
             File = pinchpi_eval:current_file(),
             CallLine = integer_to_binary(pinchpi_eval:current_line()),
-            {Prefix, DefSuffix} =
-                case get_call_stack() of
-                    [{Fn, DefL} | _] ->
+            IsInternal =
+                case get_call_args() of
+                    [{<<"[internal function]">>, _} | _] -> true;
+                    _ -> false
+                end,
+            {Prefix, LocInfo} =
+                case {get_call_stack(), IsInternal} of
+                    {[{Fn, _DefL} | _], true} ->
+                        {<<Fn/binary, "(): ">>, <<>>};
+                    {[{Fn, DefL} | _], false} ->
                         {
                             <<Fn/binary, "(): ">>,
-                            <<" and defined in ", File/binary, ":",
+                            <<", called in ", File/binary, " on line ", CallLine/binary,
+                                " and defined in ", File/binary, ":",
                                 (integer_to_binary(DefL))/binary>>
                         };
-                    [] ->
-                        {<<>>, <<>>}
+                    {[], _} ->
+                        {<<>>, <<", called in ", File/binary, " on line ", CallLine/binary>>}
                 end,
             Msg =
                 <<Prefix/binary, "Argument #", (integer_to_binary(Idx))/binary, " ($", Name/binary,
-                    ") must be of type ", Type/binary, ", ", Given/binary, " given, called in ",
-                    File/binary, " on line ", CallLine/binary, DefSuffix/binary>>,
+                    ") must be of type ", Type/binary, ", ", Given/binary, " given",
+                    LocInfo/binary>>,
             throw_func_error(<<"TypeError">>, Msg, Ctx)
     end.
 
@@ -527,18 +544,22 @@ php_given_type(_) -> <<"mixed">>.
     {{throw, term()}, pinchpi_context:ctx()}.
 throw_func_error(Cls, Msg, Ctx) ->
     erlang:put(pinchpi_last_trace, get_call_stack()),
+    erlang:put(pinchpi_last_trace_args, get_call_args()),
     Arg = pinchpi_struct:ast(arg, #{
         value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
     }),
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
+    ErrLine =
+        case get_call_stack() of
+            [{_, DefL} | _] when DefL > 1 -> DefL;
+            _ -> pinchpi_eval:current_line()
+        end,
     _ =
         case ErrObj of
             #{properties := Ref} ->
                 case pinchpi_context:read_heap(Ctx1, Ref) of
                     {ok, Props} when is_map(Props) ->
-                        pinchpi_context:write_heap(
-                            Ctx1, Ref, Props#{<<"line">> => pinchpi_eval:current_line()}
-                        );
+                        pinchpi_context:write_heap(Ctx1, Ref, Props#{<<"line">> => ErrLine});
                     _ ->
                         ok
                 end;
@@ -548,7 +569,8 @@ throw_func_error(Cls, Msg, Ctx) ->
     {{throw, ErrObj}, Ctx1}.
 
 call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx) ->
-    with_call_stack(Name, DefLine, fun() ->
+    PlainArgs = [V || {_, V} <- EvalArgs],
+    with_call_stack(Name, DefLine, PlainArgs, fun() ->
         PrevInRef = erlang:put(pinchpi_in_ref_func, ByRef),
         try
             invoke_body(Params, #{}, Body, EvalArgs, Ctx)
@@ -559,7 +581,7 @@ call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx) ->
 
 call_builtin(Name, EvalArgs, Ctx) ->
     {PosArgs, _Named} = split_args(EvalArgs),
-    with_call_stack(Name, 1, fun() ->
+    with_call_stack(Name, pinchpi_eval:current_line(), PosArgs, fun() ->
         case pinchpi_lib:call(Name, PosArgs, Ctx) of
             {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx1} ->
                 Val =
@@ -577,16 +599,46 @@ call_builtin(Name, EvalArgs, Ctx) ->
 
 -spec with_call_stack(binary(), integer(), fun(() -> T)) -> T.
 with_call_stack(Name, Line, Fun) ->
+    with_call_stack(Name, Line, [], Fun).
+
+-spec with_call_stack(binary(), integer(), [term()], fun(() -> T)) -> T.
+with_call_stack(Name, Line, Args, Fun) ->
     PrevStack = get_call_stack(),
+    PrevArgs = get_call_args(),
+    FrameFile =
+        case erlang:erase(pinchpi_next_call_internal) of
+            true -> <<"[internal function]">>;
+            _ -> pinchpi_eval:current_file()
+        end,
     erlang:put(pinchpi_call_stack, [{Name, Line} | PrevStack]),
+    erlang:put(pinchpi_call_args, [{FrameFile, Args} | PrevArgs]),
     try
         Fun()
     after
-        erlang:put(pinchpi_call_stack, PrevStack)
+        erlang:put(pinchpi_call_stack, PrevStack),
+        erlang:put(pinchpi_call_args, PrevArgs)
+    end.
+
+-spec with_internal_call(fun(() -> T)) -> T.
+with_internal_call(Fun) ->
+    Prev = erlang:put(pinchpi_next_call_internal, true),
+    try
+        Fun()
+    after
+        case Prev of
+            undefined -> erlang:erase(pinchpi_next_call_internal);
+            _ -> erlang:put(pinchpi_next_call_internal, Prev)
+        end
     end.
 
 get_call_stack() ->
     case erlang:get(pinchpi_call_stack) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
+
+get_call_args() ->
+    case erlang:get(pinchpi_call_args) of
         L when is_list(L) -> L;
         _ -> []
     end.

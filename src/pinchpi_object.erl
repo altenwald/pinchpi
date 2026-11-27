@@ -445,7 +445,9 @@ run_checked_method(
     Ctx1 = pinchpi_context:set_current_class(Ctx, OwnerClass),
     {Res, Ctx2} =
         try
-            pinchpi_func:with_call_stack(MethodName, 1, fun() ->
+            FullMethod = <<OwnerClass/binary, "::", MethodName/binary>>,
+            PlainArgs = [V || {_, V} <- EvalArgs],
+            pinchpi_func:with_call_stack(FullMethod, 1, PlainArgs, fun() ->
                 pinchpi_func:invoke_body(Params, Env, Body, EvalArgs, Ctx1)
             end)
         after

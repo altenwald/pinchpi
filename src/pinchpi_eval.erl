@@ -11,6 +11,7 @@
     emit_php_error_or_throw/4,
     current_line/0,
     current_file/0,
+    format_trace_entries/3,
     eval_pass_by_ref_arg/5
 ]).
 
@@ -66,7 +67,10 @@ run_validated(AST, Opts) ->
         erlang:erase(pinchpi_called_class),
         erlang:erase(pinchpi_current_method),
         erlang:erase(pinchpi_call_stack),
+        erlang:erase(pinchpi_call_args),
         erlang:erase(pinchpi_last_trace),
+        erlang:erase(pinchpi_last_trace_args),
+        erlang:erase(pinchpi_next_call_internal),
         erlang:erase(pinchpi_error_reporting),
         erlang:erase(pinchpi_memory_limit),
         erlang:erase(pinchpi_memory_limit_str),
@@ -148,6 +152,8 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr} = Nod
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
+    erlang:put(pinchpi_last_trace, pinchpi_func:get_call_stack()),
+    erlang:put(pinchpi_last_trace_args, pinchpi_func:get_call_args()),
     {{throw, Val}, Ctx1};
 eval_node(
     #{
@@ -602,8 +608,13 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := class_c}, Ctx)
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) ->
     FnName =
         case erlang:get(pinchpi_call_stack) of
-            [{Fn, _} | _] -> Fn;
-            _ -> <<>>
+            [{Fn, _} | _] ->
+                case binary:split(Fn, <<"::">>) of
+                    [_, Method] -> Method;
+                    _ -> Fn
+                end;
+            _ ->
+                <<>>
         end,
     {FnName, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := method_c}, Ctx) ->
@@ -2343,16 +2354,77 @@ format_uncaught_throw({throw, ErrVal}, Out, Ctx) ->
     format_uncaught({throw, ErrVal}, Out, Ctx).
 
 format_trace(Stack) when is_list(Stack), Stack =/= [] ->
-    File = current_file(),
-    Indexed = lists:enumerate(0, Stack),
-    Lines = [
-        io_lib:format("#~p ~s(~p): ~s()~n", [I, File, L, Fn])
-     || {I, {Fn, L}} <- Indexed
-    ],
-    MainLine = io_lib:format("#~p {main}~n", [length(Stack)]),
-    iolist_to_binary([Lines, MainLine]);
+    format_trace_entries(Stack, erlang:get(pinchpi_last_trace_args), true);
 format_trace(_) ->
     <<"#0 {main}\n">>.
+
+-spec format_trace_entries(
+    [{binary(), integer()}],
+    [{binary(), [term()]}] | undefined,
+    boolean()
+) -> binary().
+format_trace_entries([], _ArgsList, true) ->
+    <<"#0 {main}\n">>;
+format_trace_entries([], _ArgsList, false) ->
+    <<>>;
+format_trace_entries(Stack, ArgsList, IncludeMain) ->
+    DefFile = current_file(),
+    AlignedArgs =
+        case is_list(ArgsList) andalso length(ArgsList) =:= length(Stack) of
+            true -> ArgsList;
+            false -> [{DefFile, []} || _ <- Stack]
+        end,
+    Pairs = lists:zip(Stack, AlignedArgs),
+    Indexed = lists:enumerate(0, Pairs),
+    Lines = [
+        format_trace_line(I, Fn, L, F, Args)
+     || {I, {{Fn, L}, {F, Args}}} <- Indexed
+    ],
+    Tail =
+        case IncludeMain of
+            true -> io_lib:format("#~p {main}~n", [length(Stack)]);
+            false -> <<>>
+        end,
+    iolist_to_binary([Lines, Tail]).
+
+format_trace_line(I, Fn, _L, <<"[internal function]">>, Args) ->
+    ArgsBin = format_trace_args(Args),
+    io_lib:format("#~p [internal function]: ~s(~s)~n", [I, Fn, ArgsBin]);
+format_trace_line(I, Fn, L, F, Args) ->
+    ArgsBin = format_trace_args(Args),
+    io_lib:format("#~p ~s(~p): ~s(~s)~n", [I, F, L, Fn, ArgsBin]).
+
+format_trace_args([]) ->
+    <<>>;
+format_trace_args(Args) ->
+    iolist_to_binary(lists:join(<<", ">>, [format_trace_arg(A) || A <- Args])).
+
+format_trace_arg(undefined) ->
+    <<"null">>;
+format_trace_arg(true) ->
+    <<"true">>;
+format_trace_arg(false) ->
+    <<"false">>;
+format_trace_arg(V) when is_integer(V) ->
+    integer_to_binary(V);
+format_trace_arg(V) when is_float(V) ->
+    to_php_string(V);
+format_trace_arg(B) when is_binary(B) ->
+    case byte_size(B) > 15 of
+        true ->
+            Prefix = binary:part(B, 0, 15),
+            <<"'", Prefix/binary, "...'">>;
+        false ->
+            <<"'", B/binary, "'">>
+    end;
+format_trace_arg(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) ->
+    <<"Array">>;
+format_trace_arg(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}) ->
+    <<"Object(", Cls/binary, ")">>;
+format_trace_arg(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}) ->
+    <<"Object(Closure)">>;
+format_trace_arg(_) ->
+    <<"mixed">>.
 
 -spec eval_quiet(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
@@ -2400,7 +2472,7 @@ emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
                 Args = [
                     {undefined, Level},
                     {undefined, Msg},
-                    {undefined, <<"/eval">>},
+                    {undefined, current_file()},
                     {undefined, Line}
                 ],
                 case pinchpi_func:invoke_callable(Handler, Args, Ctx) of
@@ -2462,18 +2534,23 @@ eval_include(Kind, RawPath, Ctx) ->
             throw_php_error(<<"Error">>, Msg, Ctx);
         error ->
             Line = current_line(),
-            Msg1 = <<"include(): Failed to open stream: No such file or directory">>,
-            case emit_php_error_or_throw(2, Msg1, Line, Ctx) of
-                {{throw, _} = Sig, Ctx1} ->
-                    {Sig, Ctx1};
-                {ok, Ctx1} ->
-                    Msg2 =
-                        <<"include(): Failed opening '", RawPath/binary,
-                            "' for inclusion (include_path='.')">>,
-                    case emit_php_error_or_throw(2, Msg2, Line, Ctx1) of
-                        {{throw, _} = Sig2, Ctx2} -> {Sig2, Ctx2};
-                        {ok, Ctx2} -> {false, Ctx2}
-                    end
+            pinchpi_func:with_call_stack(<<"include">>, Line, [], fun() ->
+                emit_include_warnings(RawPath, Line, Ctx)
+            end)
+    end.
+
+emit_include_warnings(RawPath, Line, Ctx) ->
+    Msg1 = <<"include(): Failed to open stream: No such file or directory">>,
+    case emit_php_error_or_throw(2, Msg1, Line, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ok, Ctx1} ->
+            Msg2 =
+                <<"include(): Failed opening '", RawPath/binary,
+                    "' for inclusion (include_path='.')">>,
+            case emit_php_error_or_throw(2, Msg2, Line, Ctx1) of
+                {{throw, _} = Sig2, Ctx2} -> {Sig2, Ctx2};
+                {ok, Ctx2} -> {false, Ctx2}
             end
     end.
 

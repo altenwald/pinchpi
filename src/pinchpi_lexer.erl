@@ -170,6 +170,8 @@ scan_scripting(<<"(", Rest/binary>>, #lex{line = Line} = Lex) ->
         {ok, Type, Rem} -> scan(Rem, emit({t_cast, Line, Type}, Lex));
         error -> scan(Rest, emit({'(', Line}, Lex))
     end;
+scan_scripting(<<C>>, #lex{line = Line} = Lex) when C >= $0 andalso C =< $9 ->
+    scan(<<>>, emit({t_lnumber, Line, C - $0}, Lex));
 scan_scripting(<<C, D, _/binary>> = Bin, #lex{line = Line} = Lex) when
     (C >= $0 andalso C =< $9) orelse (C =:= $. andalso D >= $0 andalso D =< $9)
 ->
