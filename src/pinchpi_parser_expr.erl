@@ -356,6 +356,14 @@ parse_static_after(Class, L, [{t_variable, _, VName}, {'(', _} | Rest1]) ->
 parse_static_after(Class, L, [{t_variable, _, VName} | Rest]) ->
     Member = <<"$", VName/binary>>,
     {pinchpi_struct:ast(static_access, #{class => Class, member => Member, line => L}), Rest};
+parse_static_after(Class, L, [{'$', _}, {'{', _} | Rest]) ->
+    {Inner, Rest1} = parse_expr(Rest),
+    Rest2 = expect('}', Rest1),
+    Dollar = pinchpi_struct:ast(literal, #{value => <<"$">>, kind => string, line => L}),
+    MemberExpr = pinchpi_struct:ast(binary_op, #{
+        op => '.', left => Dollar, right => Inner, line => L
+    }),
+    {pinchpi_struct:ast(static_access, #{class => Class, member => MemberExpr, line => L}), Rest2};
 parse_static_after(Class, L, [{'{', _} | Rest]) ->
     {MemberExpr, Rest1} = parse_expr(Rest),
     Rest2 = expect('}', Rest1),
@@ -597,6 +605,8 @@ parse_array_tail(_EndTok, Tokens, _Acc) ->
     pinchpi_parser_rd:syntax_error(Tokens).
 
 -spec parse_array_item([token()]) -> {ast(), [token()]}.
+parse_array_item([{',', L} | _] = Tokens) ->
+    {pinchpi_struct:ast(array_item, #{value => undefined, line => L}), Tokens};
 parse_array_item([{t_ellipsis, L} | Rest]) ->
     {Expr, Rest1} = parse_expr(Rest),
     {pinchpi_struct:ast(array_item, #{value => Expr, unpack => true, line => L}), Rest1};
@@ -652,6 +662,9 @@ parse_member_name([{t_variable, L, Name} | Rest]) ->
     {pinchpi_struct:ast(variable, #{name => Name, line => L}), Rest};
 parse_member_name([{'{', _} | Rest]) ->
     parse_braced_expr(Rest);
+parse_member_name([{'$', L}, {'{', _} | Rest]) ->
+    {Expr, Rest1} = parse_braced_expr(Rest),
+    {pinchpi_struct:ast(variable, #{name => Expr, line => L}), Rest1};
 parse_member_name([{Kw, _} | Rest]) ->
     case keyword_name(Kw) of
         {ok, Bin} -> {Bin, Rest};

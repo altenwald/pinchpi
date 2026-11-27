@@ -257,20 +257,7 @@ eval_node(
     {Key, Ctx2} = eval_node(Idx, Ctx1),
     case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Array') of
         true ->
-            case pinchpi_array:find(Arr, Key) of
-                {ok, Val} ->
-                    {deref_val(Val, Ctx2), Ctx2};
-                error ->
-                    KMsg =
-                        case is_integer(Key) of
-                            true -> integer_to_binary(Key);
-                            false -> <<"\"", (to_php_string(Key))/binary, "\"">>
-                        end,
-                    Ctx3 = emit_php_error(
-                        2, <<"Undefined array key ", KMsg/binary>>, Line, Ctx2
-                    ),
-                    {undefined, Ctx3}
-            end;
+            lookup_array_key(Arr, Key, Line, Ctx2);
         false ->
             case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Object') of
                 true ->
@@ -499,8 +486,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GlobalStmt', vars := Vars}, Ctx)
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.UnsetStmt', vars := Vars}, Ctx) ->
     Ctx1 = lists:foldl(
         fun
-            (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, Acc) ->
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, Acc) when is_binary(N) ->
                 pinchpi_context:unset_var(Acc, N);
+            (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NExpr}, Acc) ->
+                {NVal, Acc1} = eval_node(NExpr, Acc),
+                pinchpi_context:unset_var(Acc1, to_php_string(NVal));
             (
                 #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx},
                 Acc
@@ -605,9 +595,14 @@ eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Target, expr := Expr},
     Ctx
 ) ->
-    case eval_node(Expr, Ctx) of
-        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {Val, Ctx1} -> assign_target(Target, Val, Ctx1)
+    case resolve_assign_target(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ResTarget, Ctx1} ->
+            case eval_node(Expr, Ctx1) of
+                {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {Val, Ctx2} -> assign_target(ResTarget, Val, Ctx2)
+            end
     end;
 eval_node(
     #{
@@ -1562,6 +1557,8 @@ assign_target(
         end,
     {GlobArr1, Ctx2} = update_array_elem(GlobArr0, InnerIdx, Val, Ctx1),
     {Val, pinchpi_context:set_var(Ctx2, {global, KeyBin}, GlobArr1)};
+assign_target({resolved_prop, Obj, PropName}, Val, Ctx) ->
+    pinchpi_object:set_prop(Obj, PropName, Val, Ctx);
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr},
     Val,
@@ -1636,7 +1633,14 @@ deref_val(V, _Ctx) ->
 destructure_items([], Idx, _Arr, Ctx) ->
     {Idx, Ctx};
 destructure_items(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', key := KeyNode, value := Target} | Rest],
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := undefined} | Rest], Idx, Arr, Ctx
+) ->
+    destructure_items(Rest, Idx + 1, Arr, Ctx);
+destructure_items(
+    [
+        #{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', key := KeyNode, value := Target} = Item
+        | Rest
+    ],
     Idx,
     Arr,
     Ctx
@@ -1644,24 +1648,49 @@ destructure_items(
     KeyNode =/= undefined
 ->
     {Key, Ctx1} = eval_node(KeyNode, Ctx),
-    ItemVal = get_array_elem(Arr, Key),
-    {_, Ctx2} = assign_target(Target, ItemVal, Ctx1),
-    destructure_items(Rest, Idx, Arr, Ctx2);
+    destructure_step(Target, Arr, Key, Idx, maps:get(line, Item, current_line()), Rest, Ctx1);
 destructure_items(
-    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := Target} | Rest], Idx, Arr, Ctx
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := Target} = Item | Rest],
+    Idx,
+    Arr,
+    Ctx
 ) ->
-    ItemVal = get_array_elem(Arr, Idx),
-    {_, Ctx1} = assign_target(Target, ItemVal, Ctx),
-    destructure_items(Rest, Idx + 1, Arr, Ctx1).
+    destructure_step(Target, Arr, Idx, Idx + 1, maps:get(line, Item, current_line()), Rest, Ctx).
 
--spec get_array_elem(term(), term()) -> term().
-get_array_elem(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key) ->
-    pinchpi_array:get(Arr, Key);
-get_array_elem(_, _) ->
-    undefined.
+destructure_step(Target, Arr, Key, NextIdx, Line, Rest, Ctx) ->
+    {ItemVal, Ctx1} = get_destructure_elem(Arr, Key, Line, Ctx),
+    {_, Ctx2} = assign_target(Target, ItemVal, Ctx1),
+    destructure_items(Rest, NextIdx, Arr, Ctx2).
+
+get_destructure_elem(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key, Line, Ctx) ->
+    lookup_array_key(Arr, Key, Line, Ctx);
+get_destructure_elem(Other, _Key, Line, Ctx) ->
+    Type = php_type_name(Other),
+    {undefined, emit_php_error(2, <<"Cannot use ", Type/binary, " as array">>, Line, Ctx)}.
+
+lookup_array_key(Arr, Key, Line, Ctx) ->
+    case pinchpi_array:find(Arr, Key) of
+        {ok, Val} -> {deref_val(Val, Ctx), Ctx};
+        error -> {undefined, warn_undef_array_key(Key, Line, Ctx)}
+    end.
+
+warn_undef_array_key(Key, Line, Ctx) ->
+    KMsg =
+        case is_integer(Key) of
+            true -> integer_to_binary(Key);
+            false -> <<"\"", (to_php_string(Key))/binary, "\"">>
+        end,
+    emit_php_error(2, <<"Undefined array key ", KMsg/binary>>, Line, Ctx).
 
 -spec eval_or_empty_array(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
+eval_or_empty_array({resolved_prop, Obj, PropName}, Ctx) ->
+    with_quiet(fun() ->
+        case pinchpi_object:get_prop(Obj, PropName, false, Ctx) of
+            {undefined, Ctx1} -> {pinchpi_array:new(), Ctx1};
+            {Val, Ctx1} -> {Val, Ctx1}
+        end
+    end);
 eval_or_empty_array(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
     case pinchpi_context:get_var(Ctx, Name) of
         undefined -> {pinchpi_array:new(), Ctx};
@@ -2203,17 +2232,20 @@ eval_quiet(
     {Key, Ctx2} = eval_node(Idx, Ctx1),
     {eval_index_get(Arr, Key), Ctx2};
 eval_quiet(#{'__struct__' := 'Elixir.PinchPi.AST.PropAccess'} = Node, Ctx) ->
+    with_quiet(fun() -> eval_node(Node, Ctx) end);
+eval_quiet(Node, Ctx) ->
+    eval_node(Node, Ctx).
+
+with_quiet(Fun) ->
     Prev = erlang:put(pinchpi_quiet, true),
     try
-        eval_node(Node, Ctx)
+        Fun()
     after
         case Prev of
             undefined -> erlang:erase(pinchpi_quiet);
             _ -> erlang:put(pinchpi_quiet, Prev)
         end
-    end;
-eval_quiet(Node, Ctx) ->
-    eval_node(Node, Ctx).
+    end.
 
 -spec emit_php_error(integer(), binary(), pos_integer(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
@@ -2555,10 +2587,93 @@ parse_php_leading_num(Bin) ->
             error
     end.
 
-eval_quiet_or_var(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
+eval_quiet_or_var(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) when
+    is_binary(Name)
+->
     {pinchpi_context:get_var(Ctx, Name), Ctx};
+eval_quiet_or_var(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NameExpr}, Ctx) ->
+    {NameVal, Ctx1} = eval_node(NameExpr, Ctx),
+    {pinchpi_context:get_var(Ctx1, to_php_string(NameVal)), Ctx1};
 eval_quiet_or_var(Expr, Ctx) ->
     eval_node(Expr, Ctx).
+
+resolve_assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NameExpr} = Node, Ctx
+) when is_map(NameExpr) ->
+    case eval_node(NameExpr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {NameVal, Ctx1} -> {Node#{name => to_php_string(NameVal)}, Ctx1}
+    end;
+resolve_assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := undefined} =
+        Node,
+    Ctx
+) ->
+    case resolve_assign_target(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {ResTarget, Ctx1} -> {Node#{target => ResTarget}, Ctx1}
+    end;
+resolve_assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx} = Node,
+    Ctx
+) ->
+    case resolve_assign_target(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ResTarget, Ctx1} ->
+            case eval_node(Idx, Ctx1) of
+                {{throw, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {Key, Ctx2} ->
+                    KeyLit = pinchpi_struct:ast(literal, #{value => Key, kind => raw}),
+                    {Node#{target => ResTarget, index => KeyLit}, Ctx2}
+            end
+    end;
+resolve_assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}, Ctx
+) ->
+    case eval_node(Target, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Obj, Ctx1} ->
+            {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
+            {{resolved_prop, Obj, PropName}, Ctx2}
+    end;
+resolve_assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', member := MemberExpr} = Node,
+    Ctx
+) when is_map(MemberExpr) ->
+    case eval_node(MemberExpr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {MemberVal, Ctx1} -> {Node#{member => to_php_string(MemberVal)}, Ctx1}
+    end;
+resolve_assign_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayLit', items := Items} = Node, Ctx
+) ->
+    case resolve_list_targets(Items, [], Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {ResItems, Ctx1} -> {Node#{items => ResItems}, Ctx1}
+    end;
+resolve_assign_target(Target, Ctx) ->
+    {Target, Ctx}.
+
+resolve_list_targets([], Acc, Ctx) ->
+    {lists:reverse(Acc), Ctx};
+resolve_list_targets(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := undefined} = Item | Rest],
+    Acc,
+    Ctx
+) ->
+    resolve_list_targets(Rest, [Item | Acc], Ctx);
+resolve_list_targets(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', value := V} = Item | Rest], Acc, Ctx
+) ->
+    case resolve_assign_target(V, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {ResV, Ctx1} -> resolve_list_targets(Rest, [Item#{value => ResV} | Acc], Ctx1)
+    end;
+resolve_list_targets([Item | Rest], Acc, Ctx) ->
+    resolve_list_targets(Rest, [Item | Acc], Ctx).
 
 maybe_warn_non_numeric(Val, Line, Ctx) when is_binary(Val) ->
     case parse_php_num_strict(Val) of
@@ -2922,7 +3037,7 @@ found_val_or_undef({ok, V}) -> V;
 found_val_or_undef(error) -> undefined.
 
 -spec assign_non_object_index(
-    pinchpi_struct:struct_map(),
+    pinchpi_struct:struct_map() | {resolved_prop, term(), binary()},
     term(),
     pinchpi_struct:struct_map() | undefined,
     term(),
