@@ -1272,7 +1272,8 @@ register_builtins(Ctx) ->
         {<<"InvalidArgumentException">>, <<"LogicException">>, []},
         {<<"OutOfBoundsException">>, <<"RuntimeException">>, []},
         {<<"RangeException">>, <<"RuntimeException">>, []},
-        {<<"BadMethodCallException">>, <<"LogicException">>, []}
+        {<<"BadMethodCallException">>, <<"LogicException">>, []},
+        {<<"ReflectionException">>, <<"Exception">>, []}
     ],
     Ctx3 = lists:foldl(
         fun({N, Ext, Impl}, Acc) ->

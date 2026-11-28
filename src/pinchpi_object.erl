@@ -17,6 +17,8 @@
     run_destructors/1,
     maybe_destruct/2,
     isset_prop/3,
+    check_instance_prop_access/3,
+    offset_get_by_ref/2,
     validate_class_inheritance/3
 ]).
 
@@ -68,18 +70,23 @@ instantiate_class_def(CanonName, ClassDef, ArgNodes, Ctx) ->
         properties => Ref,
         id => maps:get(id, Ref)
     }),
-    case find_method(CanonName, <<"__destruct">>, Ctx0) of
-        {ok, _} ->
-            PrevD =
-                case erlang:get(pinchpi_destructors) of
-                    L when is_list(L) -> L;
-                    _ -> []
-                end,
-            erlang:put(pinchpi_destructors, [Obj | PrevD]);
-        error ->
-            ok
-    end,
-    run_constructor(ClassDef, Obj, ArgNodes, Ctx0).
+    case run_constructor(ClassDef, Obj, ArgNodes, Ctx0) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, CtxErr};
+        {Obj1, Ctx1} ->
+            case find_method(CanonName, <<"__destruct">>, Ctx1) of
+                {ok, _} ->
+                    PrevD =
+                        case erlang:get(pinchpi_destructors) of
+                            L when is_list(L) -> L;
+                            _ -> []
+                        end,
+                    erlang:put(pinchpi_destructors, [Obj1 | PrevD]);
+                error ->
+                    ok
+            end,
+            {Obj1, Ctx1}
+    end.
 
 find_abstract_hook(CanonName, #{members := Members}) ->
     AbsHooks = [
@@ -112,8 +119,30 @@ get_prop(
         Obj,
     Prop,
     _Nullsafe,
-    Ctx
+    Ctx0
 ) ->
+    case check_instance_prop_access(ClassName, Prop, Ctx0) of
+        {error_vis, VisStr, Owner} ->
+            case find_method(ClassName, <<"__get">>, Ctx0) of
+                {ok, _} ->
+                    invoke_magic_get(ClassName, Obj, Prop, Ctx0);
+                error ->
+                    throw_obj_error(
+                        <<"Cannot access ", VisStr/binary, " property ", Owner/binary, "::$",
+                            Prop/binary>>,
+                        Ctx0
+                    )
+            end;
+        {ok, Ctx} ->
+            get_prop_checked(ClassName, Obj, Props, Prop, Ctx)
+    end;
+get_prop(_, _Prop, _Nullsafe, Ctx) ->
+    {undefined, Ctx}.
+
+invoke_magic_get(ClassName, Obj, Prop, Ctx) ->
+    invoke_magic_prop(ClassName, <<"__get">>, Obj, [{undefined, Prop}], undefined, Ctx).
+
+get_prop_checked(ClassName, Obj, Props, Prop, Ctx) ->
     PropDef = find_prop_def(ClassName, Prop, Ctx),
     case find_prop_hook(<<"get">>, PropDef) of
         {ok, Params, Body} ->
@@ -126,18 +155,14 @@ get_prop(
                 error ->
                     case find_method(ClassName, <<"__get">>, Ctx) of
                         {ok, _} ->
-                            invoke_magic_prop(
-                                ClassName, <<"__get">>, Obj, [{undefined, Prop}], undefined, Ctx
-                            );
+                            invoke_magic_get(ClassName, Obj, Prop, Ctx);
                         error ->
                             Msg = <<"Undefined property: ", ClassName/binary, "::$", Prop/binary>>,
                             Line = pinchpi_eval:current_line(),
                             {undefined, pinchpi_eval:emit_php_error(2, Msg, Line, Ctx)}
                     end
             end
-    end;
-get_prop(_, _Prop, _Nullsafe, Ctx) ->
-    {undefined, Ctx}.
+    end.
 
 -spec set_prop(term(), binary(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
@@ -145,8 +170,27 @@ set_prop(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Ref} = Obj,
     Prop,
     Val,
-    Ctx
+    Ctx0
 ) when is_map(Ref) ->
+    case check_instance_prop_access(ClassName, Prop, Ctx0) of
+        {error_vis, VisStr, Owner} ->
+            case find_method(ClassName, <<"__set">>, Ctx0) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
+                    invoke_magic_set(ClassName, Obj, P, B, Prop, Val, Ctx0);
+                _ ->
+                    throw_obj_error(
+                        <<"Cannot access ", VisStr/binary, " property ", Owner/binary, "::$",
+                            Prop/binary>>,
+                        Ctx0
+                    )
+            end;
+        {ok, Ctx} ->
+            set_prop_checked(ClassName, Obj, Ref, Prop, Val, Ctx)
+    end;
+set_prop(_, _Prop, Val, Ctx) ->
+    {Val, Ctx}.
+
+set_prop_checked(ClassName, Obj, Ref, Prop, Val, Ctx) ->
     PropDef = find_prop_def(ClassName, Prop, Ctx),
     PropMap = read_props(Ref, Ctx),
     case
@@ -171,9 +215,7 @@ set_prop(
                 error ->
                     set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx)
             end
-    end;
-set_prop(_, _Prop, Val, Ctx) ->
-    {Val, Ctx}.
+    end.
 
 -spec call_method(
     term(), binary(), [pinchpi_struct:struct_map()], boolean(), pinchpi_context:ctx()
@@ -718,15 +760,34 @@ invoke_reflection(
             build_refl_attrs(Attrs, Args, Ctx);
         <<"getMethod">> ->
             [MName | _] = Args,
-            new_instance(<<"ReflectionMethod">>, raw_arg_nodes([TargetCls, MName]), Ctx);
+            new_refl_member(<<"ReflectionMethod">>, TargetCls, MName, Ctx);
         <<"getProperty">> ->
             [PName | _] = Args,
-            new_instance(<<"ReflectionProperty">>, raw_arg_nodes([TargetCls, PName]), Ctx);
+            new_refl_member(<<"ReflectionProperty">>, TargetCls, PName, Ctx);
+        <<"implementsInterface">> ->
+            [Iface | _] = Args,
+            Clean = string:trim(Iface, leading, [$\\]),
+            {_, Ctx1} = try_autoload(Clean, Ctx),
+            case pinchpi_context:get_class(Ctx1, Clean) of
+                {ok, #{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'}} ->
+                    {is_subclass_or_impl(TargetCls, Clean, Ctx1), Ctx1};
+                _ ->
+                    Msg = <<"Interface \"", Clean/binary, "\" does not exist">>,
+                    pinchpi_eval:throw_php_error(<<"ReflectionException">>, Msg, Ctx1)
+            end;
         _ ->
             {undefined, Ctx}
     end;
 invoke_reflection(_, _, _, Ctx) ->
     {undefined, Ctx}.
+
+new_refl_member(ReflCls, TargetCls, MemberName, Ctx) ->
+    Pair =
+        case binary:split(MemberName, <<"::">>) of
+            [C, M] -> [C, M];
+            _ -> [TargetCls, MemberName]
+        end,
+    new_instance(ReflCls, raw_arg_nodes(Pair), Ctx).
 
 -spec build_refl_attrs([pinchpi_struct:struct_map()], [term()], pinchpi_context:ctx()) ->
     {pinchpi_array:php_array(), pinchpi_context:ctx()}.
@@ -1123,6 +1184,12 @@ invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
             end
     end.
 
+invoke_magic_set(ClassName, Obj, P, B, Prop, Val, Ctx) ->
+    {_, Ctx1} = run_prop_hook(
+        ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
+    ),
+    {Val, Ctx1}.
+
 -spec set_normal_prop(
     binary(),
     pinchpi_struct:struct_map(),
@@ -1142,10 +1209,7 @@ set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
         {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
             erlang:put(GuardKey, true),
             try
-                {_, Ctx1} = run_prop_hook(
-                    ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
-                ),
-                {Val, Ctx1}
+                invoke_magic_set(ClassName, Obj, P, B, Prop, Val, Ctx)
             after
                 erlang:erase(GuardKey)
             end;
@@ -1521,6 +1585,50 @@ is_prop_visible(Cls, PropName, Ctx) ->
             true
     end.
 
+-spec check_instance_prop_access(binary(), binary(), pinchpi_context:ctx()) ->
+    {ok, pinchpi_context:ctx()} | {error_vis, binary(), binary()}.
+check_instance_prop_access(Cls, PropName, Ctx) ->
+    CurCls = pinchpi_context:get_current_class(Ctx),
+    OwnerRes =
+        case is_binary(CurCls) of
+            true ->
+                case find_prop_def_owner(CurCls, PropName, Ctx) of
+                    {ok, CurCls, #{visibility := private} = PDef} -> {ok, CurCls, PDef};
+                    _ -> find_prop_def_owner(Cls, PropName, Ctx)
+                end;
+            false ->
+                find_prop_def_owner(Cls, PropName, Ctx)
+        end,
+    case OwnerRes of
+        {ok, Owner, #{visibility := Vis} = Def} ->
+            case check_visibility(Vis, Owner, CurCls, Ctx) of
+                ok ->
+                    case maps:get(static, Def, false) of
+                        true ->
+                            Msg =
+                                <<"Accessing static property ", Owner/binary, "::$",
+                                    PropName/binary, " as non static">>,
+                            Ctx1 = pinchpi_eval:emit_php_error(
+                                8, Msg, pinchpi_eval:current_line(), Ctx
+                            ),
+                            {ok, Ctx1};
+                        false ->
+                            {ok, Ctx}
+                    end;
+                {error, VisStr} ->
+                    {error_vis, VisStr, Owner}
+            end;
+        error ->
+            {ok, Ctx}
+    end.
+
+-spec offset_get_by_ref(binary(), pinchpi_context:ctx()) -> boolean().
+offset_get_by_ref(ClassName, Ctx) ->
+    case find_method(ClassName, <<"offsetGet">>, Ctx) of
+        {ok, #{by_ref := true}} -> true;
+        _ -> false
+    end.
+
 find_prop_def_owner(Cls, PropName, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
         {ok, #{name := Canon, members := Ms} = Def} ->
@@ -1593,27 +1701,72 @@ has_obj_id(_, _) ->
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
 ) -> {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
-run_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
-    case find_method(ClassName, <<"__construct">>, Ctx) of
-        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := Params, body := Body}} ->
-            {EvalArgs, Ctx1} = pinchpi_func:eval_args_for_params(
-                <<ClassName/binary, "::__construct">>, Params, ArgNodes, Ctx
-            ),
-            case pinchpi_func:first_throw(EvalArgs) of
-                {ok, Sig} ->
-                    {Sig, Ctx1};
+run_constructor(#{name := ClassName} = ClassDef, Obj, ArgNodes, Ctx) when
+    ClassName =:= <<"ReflectionClass">> orelse
+        ClassName =:= <<"ReflectionMethod">> orelse
+        ClassName =:= <<"ReflectionProperty">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    case EvalArgs of
+        [{_, Target} | _] when is_binary(Target) ->
+            Clean = string:trim(Target, leading, [$\\]),
+            {_, Ctx2} = try_autoload(Clean, Ctx1),
+            case pinchpi_context:get_class(Ctx2, Clean) of
+                {ok, _} ->
+                    run_std_constructor(ClassDef, Obj, ArgNodes, Ctx2);
                 error ->
-                    Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
-                    with_current_method(
-                        <<ClassName/binary, "::__construct">>,
-                        fun() ->
-                            {_, Ctx3} = run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx2),
-                            {Obj, Ctx3}
-                        end
-                    )
+                    Msg = <<"Class \"", Clean/binary, "\" does not exist">>,
+                    pinchpi_eval:throw_php_error(<<"ReflectionException">>, Msg, Ctx2)
+            end;
+        _ ->
+            run_std_constructor(ClassDef, Obj, ArgNodes, Ctx1)
+    end;
+run_constructor(ClassDef, Obj, ArgNodes, Ctx) ->
+    run_std_constructor(ClassDef, Obj, ArgNodes, Ctx).
+
+run_std_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
+    case find_method_owner(ClassName, <<"__construct">>, Ctx) of
+        {ok,
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                params := Params,
+                body := Body,
+                visibility := Vis
+            },
+            OwnerClass} ->
+            PrevClass = pinchpi_context:get_current_class(Ctx),
+            case check_visibility(Vis, OwnerClass, PrevClass, Ctx) of
+                ok ->
+                    {EvalArgs, Ctx1} = pinchpi_func:eval_args_for_params(
+                        <<ClassName/binary, "::__construct">>, Params, ArgNodes, Ctx
+                    ),
+                    case pinchpi_func:first_throw(EvalArgs) of
+                        {ok, Sig} ->
+                            {Sig, Ctx1};
+                        error ->
+                            Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
+                            run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx2)
+                    end;
+                {error, VisStr} ->
+                    Msg =
+                        <<"Call to ", VisStr/binary, " ", OwnerClass/binary, "::__construct()",
+                            (scope_suffix(PrevClass))/binary>>,
+                    throw_obj_error(Msg, Ctx)
             end;
         error ->
             {Obj, Ctx}
+    end.
+
+run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) ->
+    with_current_method(
+        <<OwnerClass/binary, "::__construct">>,
+        fun() -> invoke_ctor_body(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) end
+    ).
+
+invoke_ctor_body(ClassName, Obj, Params, Body, EvalArgs, Ctx) ->
+    case run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {_, Ctx1} -> {Obj, Ctx1}
     end.
 
 -spec promote_params(
@@ -2153,6 +2306,19 @@ parent_of_current(Fallback, Ctx) ->
 -spec try_autoload(binary(), pinchpi_context:ctx()) -> {boolean(), pinchpi_context:ctx()}.
 try_autoload(ClassName, Ctx) when is_binary(ClassName) ->
     CleanName = string:trim(ClassName, leading, [$\\]),
+    case is_valid_autoload_name(CleanName) of
+        false ->
+            {false, Ctx};
+        true ->
+            try_autoload_valid(CleanName, Ctx)
+    end.
+
+is_valid_autoload_name(<<>>) ->
+    false;
+is_valid_autoload_name(Name) ->
+    binary:match(Name, [<<"/">>, <<".">>, <<0>>]) =:= nomatch.
+
+try_autoload_valid(CleanName, Ctx) ->
     case pinchpi_context:get_class(Ctx, CleanName) of
         {ok, _} ->
             {true, Ctx};

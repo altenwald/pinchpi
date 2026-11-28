@@ -171,6 +171,8 @@ drop_until_label([_ | Rest], Label) ->
     {term(), pinchpi_context:ctx()}.
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InlineHtml', text := Text}, Ctx) ->
     {undefined, pinchpi_context:write_output(Ctx, Text)};
+eval_node({resolved_prop, Obj, PropName}, Ctx) ->
+    pinchpi_object:get_prop(Obj, PropName, false, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.EchoStmt', exprs := Exprs}, Ctx) ->
     eval_echo_list(Exprs, Ctx);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.GotoStmt', label := Label}, Ctx) ->
@@ -987,13 +989,41 @@ unset_prop_access(Target, Prop, Ctx) ->
     {Obj, Ctx1} = eval_quiet(Target, Ctx),
     {PropName, Ctx2} = resolve_member_name(Prop, Ctx1),
     case Obj of
-        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Props} ->
-            update_obj_prop_map(
-                Props,
-                PropName,
-                fun(Map, ActualKey) -> {ok, maps:remove(ActualKey, Map)} end,
-                Ctx2
-            );
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Props} ->
+            case pinchpi_object:check_instance_prop_access(Cls, PropName, Ctx2) of
+                {error_vis, VisStr, Owner} ->
+                    case pinchpi_object:find_method(Cls, <<"__unset">>, Ctx2) of
+                        {ok, _} ->
+                            {_, Ctx3} = pinchpi_object:call_method(
+                                Obj,
+                                <<"__unset">>,
+                                [
+                                    pinchpi_struct:ast(arg, #{
+                                        value => pinchpi_struct:ast(literal, #{
+                                            value => PropName, kind => string
+                                        })
+                                    })
+                                ],
+                                false,
+                                Ctx2
+                            ),
+                            Ctx3;
+                        error ->
+                            throw_php_error(
+                                <<"Error">>,
+                                <<"Cannot access ", VisStr/binary, " property ", Owner/binary,
+                                    "::$", PropName/binary>>,
+                                Ctx2
+                            )
+                    end;
+                {ok, Ctx3} ->
+                    update_obj_prop_map(
+                        Props,
+                        PropName,
+                        fun(Map, ActualKey) -> {ok, maps:remove(ActualKey, Map)} end,
+                        Ctx3
+                    )
+            end;
         _ ->
             Ctx2
     end.
@@ -2099,9 +2129,11 @@ matches_catch_types(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = ErrVal,
 matches_catch_types(_NonObjErrVal, _Types, _Ctx) ->
     true.
 
--spec to_php_string_ctx(term(), pinchpi_context:ctx()) -> {binary(), pinchpi_context:ctx()}.
+-spec to_php_string_ctx(term(), pinchpi_context:ctx()) ->
+    {binary() | {throw, term()}, pinchpi_context:ctx()}.
 to_php_string_ctx(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, Ctx) ->
     case pinchpi_object:to_string(Obj, Ctx) of
+        {ok, {throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
         {ok, Bin, Ctx1} -> {to_php_string(Bin), Ctx1};
         error -> {<<>>, Ctx}
     end;
@@ -2120,14 +2152,33 @@ run_finally(FinBody, Res, Ctx) ->
 
 -spec eval_unary(atom(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
+eval_unary(
+    Op, #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target} = Expr, Ctx
+) when
+    Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
+->
+    {Container, Ctx0} = eval_quiet_or_var(Target, Ctx),
+    case Container of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} ->
+            case pinchpi_object:offset_get_by_ref(Cls, Ctx0) of
+                false ->
+                    {Val, Ctx1} = eval_quiet_or_var(Expr, Ctx),
+                    Line = maps:get(line, Expr, current_line()),
+                    Msg =
+                        <<"Indirect modification of overloaded element of ", Cls/binary,
+                            " has no effect">>,
+                    Ctx2 = emit_php_error(8, Msg, Line, Ctx1),
+                    {Val, Ctx2};
+                true ->
+                    eval_unary_std(Op, Expr, Ctx)
+            end;
+        _ ->
+            eval_unary_std(Op, Expr, Ctx)
+    end;
 eval_unary(Op, Expr, Ctx) when
     Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
 ->
-    {Val, Ctx1} = eval_quiet_or_var(Expr, Ctx),
-    Line = maps:get(line, Expr, 1),
-    {New, Ret, Ctx2} = eval_inc_dec_val(Op, Val, Line, Ctx1),
-    {_, Ctx3} = assign_target(Expr, New, Ctx2),
-    {Ret, Ctx3};
+    eval_unary_std(Op, Expr, Ctx);
 eval_unary(clone, Expr, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     pinchpi_object:clone_instance(Val, Ctx1);
@@ -2183,6 +2234,19 @@ eval_unary(Op, Expr, Ctx) ->
             '+' -> to_php_arith_num(Val)
         end,
     {Res, Ctx1}.
+
+eval_unary_std(Op, Expr, Ctx) ->
+    case eval_quiet_or_var(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Val, Ctx1} ->
+            Line = maps:get(line, Expr, 1),
+            {New, Ret, Ctx2} = eval_inc_dec_val(Op, Val, Line, Ctx1),
+            case assign_target(Expr, New, Ctx2) of
+                {{throw, _} = Sig, Ctx3} -> {Sig, Ctx3};
+                {_, Ctx3} -> {Ret, Ctx3}
+            end
+    end.
 
 -spec record_yield({auto, term()} | {kv, term(), term()}) -> ok.
 record_yield(Item) ->
@@ -3272,8 +3336,12 @@ eval_echo_list([Expr | Rest], Ctx) ->
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {Val, NextCtx} ->
-            {Str, FinalCtx} = to_php_string_ctx(Val, NextCtx),
-            eval_echo_list(Rest, pinchpi_context:write_output(FinalCtx, Str))
+            case to_php_string_ctx(Val, NextCtx) of
+                {{throw, _} = Sig, FinalCtx} ->
+                    {Sig, FinalCtx};
+                {Str, FinalCtx} when is_binary(Str) ->
+                    eval_echo_list(Rest, pinchpi_context:write_output(FinalCtx, Str))
+            end
     end.
 
 -spec eval_checked_binop(atom(), term(), term(), pinchpi_context:ctx()) ->
@@ -3936,7 +4004,33 @@ assign_non_object_index(_Target, CurTarget, _IdxExpr, _Val, Ctx) when
     is_integer(CurTarget) orelse is_float(CurTarget) orelse is_boolean(CurTarget)
 ->
     throw_php_error(<<"Error">>, <<"Cannot use a scalar value as an array">>, Ctx);
+assign_non_object_index(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := ObjTarget} = Target,
+    CurTarget,
+    IdxExpr,
+    Val,
+    Ctx
+) ->
+    {Obj, Ctx0} = eval_quiet(ObjTarget, Ctx),
+    case Obj of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} ->
+            case pinchpi_object:offset_get_by_ref(Cls, Ctx0) of
+                false ->
+                    Msg =
+                        <<"Indirect modification of overloaded element of ", Cls/binary,
+                            " has no effect">>,
+                    Ctx1 = emit_php_error(8, Msg, current_line(), Ctx0),
+                    {Val, Ctx1};
+                true ->
+                    assign_non_object_index_std(Target, CurTarget, IdxExpr, Val, Ctx)
+            end;
+        _ ->
+            assign_non_object_index_std(Target, CurTarget, IdxExpr, Val, Ctx)
+    end;
 assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) ->
+    assign_non_object_index_std(Target, CurTarget, IdxExpr, Val, Ctx).
+
+assign_non_object_index_std(Target, CurTarget, IdxExpr, Val, Ctx) ->
     Arr0 =
         case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Array') of
             true -> CurTarget;

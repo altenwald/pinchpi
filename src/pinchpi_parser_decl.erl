@@ -394,7 +394,23 @@ parse_member_after_mods([{t_function, Line} | Rest], Mods) ->
     IsStatic = maps:get(static, Mods, false),
     IsFinal = maps:get(final, Mods, false),
     parse_function_def(Rest, Line, #{visibility => Vis, static => IsStatic, is_final => IsFinal});
-parse_member_after_mods([{t_const, _} | Rest], Mods) ->
+parse_member_after_mods([{t_const, Line} | Rest], Mods) ->
+    case maps:get(static, Mods, false) of
+        true ->
+            pinchpi_parser_rd:compile_error(
+                Line, <<"Cannot use the static modifier on a class constant">>
+            );
+        false ->
+            ok
+    end,
+    case maps:get(abstract, Mods, false) of
+        true ->
+            pinchpi_parser_rd:compile_error(
+                Line, <<"Cannot use the abstract modifier on a class constant">>
+            );
+        false ->
+            ok
+    end,
     %% PHP 8.3 typed class constants: `const int FOO = 1;` vs `const FOO = 1;`
     Rest1 =
         case Rest of
