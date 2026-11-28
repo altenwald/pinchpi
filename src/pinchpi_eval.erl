@@ -50,9 +50,19 @@ run_validated(AST, Opts) ->
     Ctx01 = emit_startup_warnings(Opts, Ctx00),
     Ctx0 = emit_parser_warnings(Ctx01),
     try
-        {Result, Ctx1} = eval_stmts(AST, Ctx0),
-        Ctx1a = run_header_callback(Result, Ctx1),
-        Ctx1b = pinchpi_object:run_destructors(Ctx1a),
+        {Result0, Ctx1} = eval_stmts(AST, Ctx0),
+        Ctx1a = run_header_callback(Result0, Ctx1),
+        {Result, Ctx1b} =
+            case pinchpi_object:run_destructors(Ctx1a) of
+                {{throw, _} = DtorSig, DtorCtx} when
+                    element(1, Result0) =/= throw andalso element(1, Result0) =/= fatal
+                ->
+                    {DtorSig, DtorCtx};
+                {{throw, _}, DtorCtx} ->
+                    {Result0, DtorCtx};
+                DtorCtx ->
+                    {Result0, DtorCtx}
+            end,
         {Output, Ctx2} = format_uncaught_ctx(Result, Ctx1b),
         Ctx3 = flush_ob_stack(Ctx2),
         FinalOut0 =
@@ -619,6 +629,14 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := Name, value := ValExpr}, Ctx) ->
     {Val, Ctx1} = eval_node(ValExpr, Ctx),
     {undefined, pinchpi_context:define_const(Ctx1, Name, Val)};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := array, expr := Expr}, Ctx) ->
+    {Val, Ctx1} = eval_node(Expr, Ctx),
+    case Val of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} ->
+            {pinchpi_object:object_to_php_array(Val, Ctx1), Ctx1};
+        _ ->
+            {eval_cast(array, Val), Ctx1}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := Type, expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     {eval_cast(Type, Val), Ctx1};
@@ -940,10 +958,55 @@ register_checked_class(Name, _Ext, ClassDef, Ctx0) ->
 finish_class_reg(Name, ClassDef, Ctx) ->
     case pinchpi_object:validate_class_inheritance(Name, ClassDef, Ctx) of
         ok ->
-            {undefined, pinchpi_context:register_class(Ctx, Name, ClassDef)};
+            Ctx1 = warn_magic_method_visibility(Name, ClassDef, Ctx),
+            {undefined, pinchpi_context:register_class(Ctx1, Name, ClassDef)};
         {fatal, _, _} = Fatal ->
             {Fatal, Ctx}
     end.
+
+warn_magic_method_visibility(Cls, #{members := Members}, Ctx) ->
+    lists:foldl(
+        fun
+            (
+                #{
+                    '__struct__' := 'Elixir.PinchPi.AST.FunctionDef',
+                    name := MName,
+                    visibility := Vis,
+                    line := L
+                },
+                Acc
+            ) when Vis =/= public ->
+                case is_public_magic_method(string:lowercase(MName)) of
+                    true ->
+                        Msg =
+                            <<"The magic method ", Cls/binary, "::", MName/binary,
+                                "() must have public visibility">>,
+                        emit_php_error(2, Msg, L, Acc);
+                    false ->
+                        Acc
+                end;
+            (_, Acc) ->
+                Acc
+        end,
+        Ctx,
+        Members
+    );
+warn_magic_method_visibility(_Cls, _, Ctx) ->
+    Ctx.
+
+is_public_magic_method(<<"__call">>) -> true;
+is_public_magic_method(<<"__callstatic">>) -> true;
+is_public_magic_method(<<"__get">>) -> true;
+is_public_magic_method(<<"__set">>) -> true;
+is_public_magic_method(<<"__isset">>) -> true;
+is_public_magic_method(<<"__unset">>) -> true;
+is_public_magic_method(<<"__tostring">>) -> true;
+is_public_magic_method(<<"__invoke">>) -> true;
+is_public_magic_method(<<"__debuginfo">>) -> true;
+is_public_magic_method(<<"__set_state">>) -> true;
+is_public_magic_method(<<"__serialize">>) -> true;
+is_public_magic_method(<<"__unserialize">>) -> true;
+is_public_magic_method(_) -> false.
 
 autoload_implements(Name, [Iface | Rest], Ctx) ->
     {_, Next} = pinchpi_object:try_autoload(Iface, Ctx),

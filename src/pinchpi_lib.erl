@@ -162,6 +162,10 @@ run_ob_cb(Caller, Cb, Buf, Flags, Ctx) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 dispatch_ctx(<<"var_dump">>, Args, Ctx) ->
     pinchpi_lib_misc:var_dump(Args, Ctx);
+dispatch_ctx(<<"serialize">>, [Val], Ctx) ->
+    pinchpi_lib_misc:serialize_ctx(Val, Ctx);
+dispatch_ctx(<<"unserialize">>, [Bin], Ctx) ->
+    pinchpi_lib_misc:unserialize_ctx(Bin, Ctx);
 dispatch_ctx(Name, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj | Rest], Ctx) when
     Name =:= <<"trim">> orelse Name =:= <<"ltrim">> orelse Name =:= <<"rtrim">>
 ->

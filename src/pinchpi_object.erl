@@ -19,6 +19,7 @@
     isset_prop/3,
     check_instance_prop_access/3,
     offset_get_by_ref/2,
+    object_to_php_array/2,
     validate_class_inheritance/3
 ]).
 
@@ -1289,16 +1290,19 @@ static_access(RawClassName, <<"class">>, Ctx) when is_binary(RawClassName) ->
         error -> {ClassName, Ctx}
     end;
 static_access(ClassExpr, <<"class">>, Ctx) ->
-    {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
-    case Target of
-        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} ->
+    case pinchpi_eval:eval_expr(ClassExpr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName}, Ctx1} ->
             {ClassName, Ctx1};
-        Bin when is_binary(Bin) ->
+        {Bin, Ctx1} when is_binary(Bin) ->
             static_access(Bin, <<"class">>, Ctx1)
     end;
 static_access(ClassExpr, Member, Ctx) when is_map(ClassExpr) ->
-    {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
-    static_access(extract_class_name(Target), Member, Ctx1);
+    case pinchpi_eval:eval_expr(ClassExpr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Target, Ctx1} -> static_access(extract_class_name(Target), Member, Ctx1)
+    end;
 static_access(RawClassName, <<"$", PropName/binary>>, Ctx0) when is_binary(RawClassName) ->
     ClassName = resolve_class_ref(RawClassName, Ctx0),
     {_, Ctx} = try_autoload(ClassName, Ctx0),
@@ -1514,25 +1518,36 @@ instance_of(_, _, _) ->
 
 %% Internal helpers
 
--spec run_destructors(pinchpi_context:ctx()) -> pinchpi_context:ctx().
+-spec run_destructors(pinchpi_context:ctx()) ->
+    pinchpi_context:ctx() | {{throw, term()}, pinchpi_context:ctx()}.
 run_destructors(Ctx) ->
     case erlang:erase(pinchpi_destructors) of
         Objs when is_list(Objs) ->
-            lists:foldl(
-                fun(Obj, AccCtx) ->
-                    case call_method(Obj, <<"__destruct">>, [], false, AccCtx) of
-                        {{throw, _}, NextCtx} ->
-                            emit_shutdown_dtor_warn(Obj, NextCtx);
-                        {_, NextCtx} ->
-                            NextCtx
-                    end
-                end,
-                Ctx,
-                Objs
-            );
+            run_dtor_list(Objs, Ctx);
         _ ->
             Ctx
     end.
+
+run_dtor_list([], Ctx) ->
+    Ctx;
+run_dtor_list([Obj | Rest], Ctx) ->
+    case call_method(Obj, <<"__destruct">>, [], false, Ctx) of
+        {{throw, _} = Sig, NextCtx} ->
+            case is_dtor_vis_err(Obj, NextCtx) of
+                true -> run_dtor_list(Rest, emit_shutdown_dtor_warn(Obj, NextCtx));
+                false -> {Sig, NextCtx}
+            end;
+        {_, NextCtx} ->
+            run_dtor_list(Rest, NextCtx)
+    end.
+
+is_dtor_vis_err(#{class := Cls}, Ctx) ->
+    case find_method_owner(Cls, <<"__destruct">>, Ctx) of
+        {ok, #{visibility := Vis}, _Owner} when Vis =/= public -> true;
+        _ -> false
+    end;
+is_dtor_vis_err(_, _) ->
+    false.
 
 emit_shutdown_dtor_warn(#{class := Cls}, Ctx) ->
     case find_method_owner(Cls, <<"__destruct">>, Ctx) of
@@ -2241,11 +2256,95 @@ resolve_write_prop_key(Prop, PropMap, Ctx) ->
         CurCls when is_binary(CurCls) ->
             PrivKey = priv_prop_key(CurCls, Prop),
             case maps:is_key(PrivKey, PropMap) of
-                true -> PrivKey;
-                false -> Prop
+                true ->
+                    PrivKey;
+                false ->
+                    case find_prop_def_owner(CurCls, Prop, Ctx) of
+                        {ok, CurCls, #{visibility := private}} -> PrivKey;
+                        _ -> Prop
+                    end
             end;
         undefined ->
             Prop
+    end.
+
+-spec object_to_php_array(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    pinchpi_array:php_array().
+object_to_php_array(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Props}, Ctx
+) ->
+    PropMap = read_props(Props, Ctx),
+    VisMap = collect_prop_vis_map(Cls, Ctx),
+    Order = collect_prop_order(Cls, Ctx),
+    OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
+    Raw = [
+        {maps:get(K, OrderMap, 1000000), K, deref_prop_val(V, Ctx)}
+     || {K, V} <- maps:to_list(PropMap),
+        is_cast_visible_key(K)
+    ],
+    Sorted = lists:sort(fun({O1, K1, _}, {O2, K2, _}) -> {O1, K1} =< {O2, K2} end, Raw),
+    lists:foldl(
+        fun({_, K, V}, Arr) -> pinchpi_array:put(Arr, format_cast_prop_key(K, VisMap), V) end,
+        pinchpi_array:new(),
+        Sorted
+    ).
+
+is_cast_visible_key(<<"__priv:", _/binary>>) -> true;
+is_cast_visible_key(<<"__", _/binary>>) -> false;
+is_cast_visible_key(_) -> true.
+
+format_cast_prop_key(<<"__priv:", Rest/binary>>, _VisMap) ->
+    case binary:split(Rest, <<":">>) of
+        [Owner, Name] -> <<0, Owner/binary, 0, Name/binary>>;
+        _ -> Rest
+    end;
+format_cast_prop_key(K, VisMap) ->
+    case maps:get(K, VisMap, public) of
+        protected -> <<0, "*", 0, K/binary>>;
+        _ -> K
+    end.
+
+collect_prop_order(Cls, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Ms} = Def} ->
+            ParentOrder =
+                case maps:get(extends, Def, undefined) of
+                    P when is_binary(P) -> collect_prop_order(P, Ctx);
+                    _ -> []
+                end,
+            Own = [
+                case maps:get(visibility, M, public) of
+                    private -> priv_prop_key(Cls, N);
+                    _ -> N
+                end
+             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Ms,
+                not maps:get(static, M, false)
+            ],
+            ParentOrder ++ Own;
+        error ->
+            []
+    end.
+
+collect_prop_vis_map(Cls, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Ms} = Def} ->
+            ParentVis =
+                case maps:get(extends, Def, undefined) of
+                    P when is_binary(P) -> collect_prop_vis_map(P, Ctx);
+                    _ -> #{}
+                end,
+            lists:foldl(
+                fun
+                    (#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M, Acc) ->
+                        Acc#{N => maps:get(visibility, M, public)};
+                    (_, Acc) ->
+                        Acc
+                end,
+                ParentVis,
+                Ms
+            );
+        error ->
+            #{}
     end.
 
 -spec build_trace() -> pinchpi_struct:struct_map().
