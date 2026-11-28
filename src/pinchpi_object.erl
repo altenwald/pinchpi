@@ -1560,10 +1560,10 @@ is_dtor_vis_err(_, _) ->
 
 emit_shutdown_dtor_warn(#{class := Cls}, Ctx) ->
     case find_method_owner(Cls, <<"__destruct">>, Ctx) of
-        {ok, #{visibility := Vis}, Owner} when Vis =/= public ->
+        {ok, #{visibility := Vis}, _Owner} when Vis =/= public ->
             VisBin = atom_to_binary(Vis, utf8),
             Msg =
-                <<"Call to ", VisBin/binary, " ", Owner/binary,
+                <<"Call to ", VisBin/binary, " ", Cls/binary,
                     "::__destruct() from global scope during shutdown ignored">>,
             PrevFile = erlang:put(pinchpi_current_file, <<"Unknown">>),
             try

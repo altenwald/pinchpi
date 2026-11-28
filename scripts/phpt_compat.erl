@@ -1007,6 +1007,7 @@ parse_sections([<<"--", Rest/binary>> | T], CurKey, Buf, Acc) ->
             Acc1 =
                 case CurKey of
                     undefined -> Acc;
+                    <<"FILE">> -> Acc#{CurKey => iolist_to_binary([[L, "\n"] || L <- lists:reverse(Buf)])};
                     _ -> Acc#{CurKey => iolist_to_binary(lists:join(<<"\n">>, lists:reverse(Buf)))}
                 end,
             parse_sections(T, Key, [], Acc1);
