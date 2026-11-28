@@ -1385,7 +1385,9 @@ php_var_export(F) when is_float(F) ->
 php_var_export(N) when is_integer(N) ->
     integer_to_binary(N);
 php_var_export(B) when is_binary(B) ->
-    Esc = binary:replace(B, <<"'">>, <<"\\'">>, [global]),
+    Esc0 = binary:replace(B, <<"\\">>, <<"\\\\">>, [global]),
+    Esc1 = binary:replace(Esc0, <<"'">>, <<"\\'">>, [global]),
+    Esc = binary:replace(Esc1, <<0>>, <<"' . \"\\0\" . '">>, [global]),
     <<"'", Esc/binary, "'">>;
 php_var_export(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
     Items = [

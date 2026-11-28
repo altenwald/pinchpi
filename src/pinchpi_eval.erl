@@ -973,17 +973,30 @@ warn_magic_method_visibility(Cls, #{members := Members}, Ctx) ->
                     name := MName,
                     visibility := Vis,
                     line := L
-                },
+                } = M,
                 Acc
-            ) when Vis =/= public ->
-                case is_public_magic_method(string:lowercase(MName)) of
+            ) ->
+                Acc1 =
+                    case Vis =/= public andalso is_public_magic_method(string:lowercase(MName)) of
+                        true ->
+                            Msg =
+                                <<"The magic method ", Cls/binary, "::", MName/binary,
+                                    "() must have public visibility">>,
+                            emit_php_error(2, Msg, L, Acc);
+                        false ->
+                            Acc
+                    end,
+                IsFinalPriv =
+                    maps:get(is_final, M, false) andalso Vis =:= private andalso
+                        string:lowercase(MName) =/= <<"__construct">>,
+                case IsFinalPriv of
                     true ->
-                        Msg =
-                            <<"The magic method ", Cls/binary, "::", MName/binary,
-                                "() must have public visibility">>,
-                        emit_php_error(2, Msg, L, Acc);
+                        FMsg =
+                            <<"Private methods cannot be final as they are never ",
+                                "overridden by other classes">>,
+                        emit_php_error(2, FMsg, L, Acc1);
                     false ->
-                        Acc
+                        Acc1
                 end;
             (_, Acc) ->
                 Acc

@@ -503,7 +503,9 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
                         Ctx
                     );
                 {error, VisStr} ->
-                    throw_method_vis_err(VisStr, OwnerClass, MethodName, PrevClass, Ctx)
+                    throw_method_vis_err(
+                        VisStr, ClassName, OwnerClass, MethodName, PrevClass, Ctx
+                    )
             end;
         {ok,
             #{
@@ -539,7 +541,9 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
                             )
                     end;
                 {error, VisStr} ->
-                    throw_method_vis_err(VisStr, OwnerClass, MethodName, PrevClass, Ctx)
+                    throw_method_vis_err(
+                        VisStr, ClassName, OwnerClass, MethodName, PrevClass, Ctx
+                    )
             end;
         error ->
             case pinchpi_context:get_class(Ctx, ClassName) of
@@ -588,7 +592,12 @@ throw_obj_error(Msg, Ctx) ->
 scope_suffix(undefined) -> <<" from global scope">>;
 scope_suffix(Cls) when is_binary(Cls) -> <<" from scope ", Cls/binary>>.
 
-throw_method_vis_err(VisStr, OwnerClass, MethodName, PrevClass, Ctx) ->
+throw_method_vis_err(VisStr, ClassName, _OwnerClass, <<"__destruct">>, PrevClass, Ctx) ->
+    ScopeSuffix = scope_suffix(PrevClass),
+    Msg =
+        <<"Call to ", VisStr/binary, " ", ClassName/binary, "::__destruct()", ScopeSuffix/binary>>,
+    throw_obj_error(Msg, Ctx);
+throw_method_vis_err(VisStr, _ClassName, OwnerClass, MethodName, PrevClass, Ctx) ->
     ScopeSuffix = scope_suffix(PrevClass),
     Msg =
         <<"Call to ", VisStr/binary, " method ", OwnerClass/binary, "::", MethodName/binary, "()",
