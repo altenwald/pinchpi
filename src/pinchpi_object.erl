@@ -1201,7 +1201,7 @@ invoke_magic_set(ClassName, Obj, P, B, Prop, Val, Ctx) ->
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
 set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
-    Key = resolve_write_prop_key(Prop, PropMap, Ctx),
+    Key = resolve_write_prop_key(ClassName, Prop, PropMap, Ctx),
     GuardKey = {pinchpi_magic_guard, maps:get(id, Obj, 0), <<"__set">>, Prop},
     UseMagic =
         (not maps:is_key(Key, PropMap)) andalso
@@ -2250,8 +2250,8 @@ find_prop_value(Prop, PropMap, Ctx) ->
             maps:find(Prop, PropMap)
     end.
 
--spec resolve_write_prop_key(binary(), map(), pinchpi_context:ctx()) -> binary().
-resolve_write_prop_key(Prop, PropMap, Ctx) ->
+-spec resolve_write_prop_key(binary(), binary(), map(), pinchpi_context:ctx()) -> binary().
+resolve_write_prop_key(ObjCls, Prop, PropMap, Ctx) ->
     case pinchpi_context:get_current_class(Ctx) of
         CurCls when is_binary(CurCls) ->
             PrivKey = priv_prop_key(CurCls, Prop),
@@ -2259,7 +2259,10 @@ resolve_write_prop_key(Prop, PropMap, Ctx) ->
                 true ->
                     PrivKey;
                 false ->
-                    case find_prop_def_owner(CurCls, Prop, Ctx) of
+                    case
+                        is_subclass_or_impl(ObjCls, CurCls, Ctx) andalso
+                            find_prop_def_owner(CurCls, Prop, Ctx)
+                    of
                         {ok, CurCls, #{visibility := private}} -> PrivKey;
                         _ -> Prop
                     end
