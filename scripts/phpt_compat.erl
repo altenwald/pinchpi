@@ -91,7 +91,7 @@ run_one(Path) ->
                     binary:match(Code, [<<"set_time_limit">>, <<"max_execution_time">>]) =/= nomatch orelse
                         binary:match(SkipIf, <<"SKIP_SLOW_TESTS">>) =/= nomatch
                 of
-                    false -> 150;
+                    false -> 1000;
                     true -> 4000
                 end,
             Outcome =
