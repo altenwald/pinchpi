@@ -424,6 +424,13 @@ dispatch_ctx(<<"is_callable">>, [Fn | _], Ctx) ->
                 false
         end,
     {ok, Ok, Ctx};
+dispatch_ctx(
+    <<"printf">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj | Args], Ctx
+) ->
+    case coerce_obj_fmt(<<"printf">>, Obj, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {ok, Sig, Ctx1};
+        {Fmt, Ctx1} -> do_printf(Fmt, Args, Ctx1)
+    end;
 dispatch_ctx(<<"printf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     do_printf(Fmt, Args, Ctx);
 dispatch_ctx(<<"vprintf">>, [Fmt, Args], Ctx) when is_binary(Fmt) ->
@@ -432,6 +439,13 @@ dispatch_ctx(<<"fprintf">>, [Fp, Fmt | Args], Ctx) when is_binary(Fmt) ->
     case do_sprintf(Fmt, Args, Ctx) of
         {ok, Bin} -> pinchpi_lib_stream:dispatch(<<"fwrite">>, [Fp, Bin], Ctx);
         {throw, _} = Err -> {ok, Err, Ctx}
+    end;
+dispatch_ctx(
+    <<"sprintf">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj | Args], Ctx
+) ->
+    case coerce_obj_fmt(<<"sprintf">>, Obj, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {ok, Sig, Ctx1};
+        {Fmt, Ctx1} -> do_sprintf_ctx(Fmt, Args, Ctx1)
     end;
 dispatch_ctx(<<"sprintf">>, [Fmt | Args], Ctx) when is_binary(Fmt) ->
     do_sprintf_ctx(Fmt, Args, Ctx);
@@ -1444,16 +1458,71 @@ handler_op(get, Kind) ->
     end.
 
 do_printf(Fmt, Args, Ctx) ->
-    case do_sprintf(Fmt, Args, Ctx) of
-        {ok, Bin} -> {ok, byte_size(Bin), pinchpi_context:write_output(Ctx, Bin)};
-        {throw, _} = Err -> {ok, Err, Ctx}
+    case coerce_obj_args(Args, Ctx, []) of
+        {{throw, _} = Sig, Ctx1} ->
+            {ok, Sig, Ctx1};
+        {Args1, Ctx1} ->
+            case do_sprintf(Fmt, Args1, Ctx1) of
+                {ok, Bin} -> {ok, byte_size(Bin), pinchpi_context:write_output(Ctx1, Bin)};
+                {throw, _} = Err -> {ok, Err, Ctx1}
+            end
     end.
 
 do_sprintf_ctx(Fmt, Args, Ctx) ->
-    case do_sprintf(Fmt, Args, Ctx) of
-        {ok, Bin} -> {ok, Bin, Ctx};
-        {throw, _} = Err -> {ok, Err, Ctx}
+    case coerce_obj_args(Args, Ctx, []) of
+        {{throw, _} = Sig, Ctx1} ->
+            {ok, Sig, Ctx1};
+        {Args1, Ctx1} ->
+            case do_sprintf(Fmt, Args1, Ctx1) of
+                {ok, Bin} -> {ok, Bin, Ctx1};
+                {throw, _} = Err -> {ok, Err, Ctx1}
+            end
     end.
+
+coerce_obj_fmt(
+    FnName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj, Ctx
+) ->
+    ErrMsg =
+        <<FnName/binary, "(): Argument #1 ($format) must be of type string, ", Cls/binary,
+            " given">>,
+    coerce_obj_str(Obj, <<"TypeError">>, ErrMsg, Ctx).
+
+coerce_obj_args([], Ctx, Acc) ->
+    {lists:reverse(Acc), Ctx};
+coerce_obj_args(
+    [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj | Rest], Ctx, Acc
+) ->
+    ErrMsg = <<"Object of class ", Cls/binary, " could not be converted to string">>,
+    case coerce_obj_str(Obj, <<"Error">>, ErrMsg, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Str, Ctx1} -> coerce_obj_args(Rest, Ctx1, [Str | Acc])
+    end;
+coerce_obj_args([A | Rest], Ctx, Acc) ->
+    coerce_obj_args(Rest, Ctx, [A | Acc]).
+
+coerce_obj_str(#{class := Cls} = Obj, ErrCls, NoStrMsg, Ctx) ->
+    case pinchpi_object:to_string(Obj, Ctx) of
+        {ok, {throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ok, Str, Ctx1} when is_binary(Str) ->
+            {Str, Ctx1};
+        {ok, Other, Ctx1} ->
+            T = obj_val_type(Other),
+            Msg =
+                <<Cls/binary, "::__toString(): Return value must be of type string, ", T/binary,
+                    " returned">>,
+            {throw_lib_error(<<"TypeError">>, Msg, Ctx1), Ctx1};
+        error ->
+            {throw_lib_error(ErrCls, NoStrMsg, Ctx), Ctx}
+    end.
+
+obj_val_type(V) when is_integer(V) -> <<"int">>;
+obj_val_type(V) when is_float(V) -> <<"float">>;
+obj_val_type(V) when is_boolean(V) -> <<"bool">>;
+obj_val_type(undefined) -> <<"null">>;
+obj_val_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"array">>;
+obj_val_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := C}) -> C;
+obj_val_type(_) -> <<"mixed">>.
 
 return_or_output(Out, Ret, Ctx) ->
     case to_bool(Ret) of

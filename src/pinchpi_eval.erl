@@ -267,6 +267,7 @@ eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target, expr := Expr, line := Line},
     Ctx
 ) ->
+    erlang:put(pinchpi_current_line, Line),
     case eval_assign_ref_expr(Expr, Line, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -2017,16 +2018,19 @@ assign_target(
             assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx1)
     end;
 assign_target(
-    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member},
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := Member} = Node,
     Val,
     Ctx
 ) when is_binary(Member) ->
+    set_node_line(Node),
     pinchpi_object:set_static(Class, Member, Val, Ctx);
 assign_target(
-    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := MemberExpr},
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Class, member := MemberExpr} =
+        Node,
     Val,
     Ctx
 ) ->
+    set_node_line(Node),
     {MemberVal, Ctx1} = eval_node(MemberExpr, Ctx),
     pinchpi_object:set_static(Class, to_php_string(MemberVal), Val, Ctx1);
 assign_target(
