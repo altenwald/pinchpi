@@ -548,9 +548,9 @@ dispatch_ctx(<<"is_subclass_of">>, [ObjOrCls, Cls | _], Ctx) when is_binary(Cls)
         end,
     {ok, Ok, Ctx};
 dispatch_ctx(<<"call_user_func">>, [Fn | Args], Ctx) ->
-    invoke_user_func(Fn, Args, Ctx);
+    invoke_user_func(<<"call_user_func">>, Fn, Args, Ctx);
 dispatch_ctx(<<"call_user_func_array">>, [Fn, Arr], Ctx) ->
-    invoke_user_func(Fn, pinchpi_array:values(Arr), Ctx);
+    invoke_user_func(<<"call_user_func_array">>, Fn, pinchpi_array:values(Arr), Ctx);
 dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
     PrevFile = pinchpi_eval:current_file(),
     LineBin = integer_to_binary(pinchpi_eval:current_line()),
@@ -1132,11 +1132,75 @@ resolve_frame_args([{pinchpi_by_ref, Ref} | ARest], [], Ctx) ->
 resolve_frame_args([Arg | ARest], [], Ctx) ->
     [Arg | resolve_frame_args(ARest, [], Ctx)].
 
--spec invoke_user_func(term(), [term()], pinchpi_context:ctx()) ->
+-spec invoke_user_func(binary(), term(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()}.
-invoke_user_func(Fn, Args, Ctx) ->
-    {Res, Ctx1} = pinchpi_func:invoke_callable(Fn, [{undefined, A} || A <- Args], Ctx),
-    {ok, Res, Ctx1}.
+invoke_user_func(Caller, Fn, Args, Ctx) ->
+    case check_callback_valid(Caller, Fn, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {ok, Sig, Ctx1};
+        {ok, Ctx1} ->
+            {Res, Ctx2} = pinchpi_func:invoke_callable(Fn, [{undefined, A} || A <- Args], Ctx1),
+            {ok, Res, Ctx2}
+    end.
+
+check_callback_valid(Caller, Fn, Ctx) when is_binary(Fn) ->
+    case binary:split(Fn, <<"::">>) of
+        [Cls, Method] -> check_static_cb(Caller, Cls, Method, Ctx);
+        [_] -> {ok, Ctx}
+    end;
+check_callback_valid(Caller, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Ctx) ->
+    case pinchpi_array:values(Arr) of
+        [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Method] when
+            is_binary(Method)
+        ->
+            check_method_cb(Caller, Cls, Method, Ctx);
+        [Cls, Method] when is_binary(Cls) andalso is_binary(Method) ->
+            check_static_cb(Caller, Cls, Method, Ctx);
+        _ ->
+            {ok, Ctx}
+    end;
+check_callback_valid(_, _, Ctx) ->
+    {ok, Ctx}.
+
+check_static_cb(Caller, Cls, Method, Ctx) ->
+    case binary:split(Method, <<"::">>) of
+        [BaseCls, MName] ->
+            check_method_cb(Caller, BaseCls, MName, Ctx);
+        [_] ->
+            {_, Ctx1} = pinchpi_object:try_autoload(Cls, Ctx),
+            case pinchpi_context:get_class(Ctx1, Cls) of
+                error ->
+                    Msg =
+                        <<Caller/binary, "(): Argument #1 ($callback) must be a valid callback, ",
+                            "class \"", Cls/binary, "\" not found">>,
+                    {throw_lib_error(<<"TypeError">>, Msg, Ctx1), Ctx1};
+                {ok, _} ->
+                    check_method_cb(Caller, Cls, Method, Ctx1)
+            end
+    end.
+
+check_method_cb(Caller, Cls, Method, Ctx) ->
+    case pinchpi_object:find_method(Cls, Method, Ctx) of
+        {ok, #{body := undefined}} ->
+            Msg =
+                <<Caller/binary, "(): Argument #1 ($callback) must be a valid callback, ",
+                    "cannot call abstract method ", Cls/binary, "::", Method/binary, "()">>,
+            {throw_lib_error(<<"TypeError">>, Msg, Ctx), Ctx};
+        {ok, #{visibility := Vis}} when Vis =/= public ->
+            CurCls = pinchpi_context:get_current_class(Ctx),
+            case pinchpi_object:check_visibility(Vis, Cls, CurCls, Ctx) of
+                ok ->
+                    {ok, Ctx};
+                {error, VisStr} ->
+                    Msg =
+                        <<Caller/binary, "(): Argument #1 ($callback) must be a valid callback, ",
+                            "cannot access ", VisStr/binary, " method ", Cls/binary, "::",
+                            Method/binary, "()">>,
+                    {throw_lib_error(<<"TypeError">>, Msg, Ctx), Ctx}
+            end;
+        _ ->
+            {ok, Ctx}
+    end.
 
 -spec parent_class_of(term(), pinchpi_context:ctx()) -> binary() | false.
 parent_class_of(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Ctx) ->

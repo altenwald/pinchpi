@@ -10,7 +10,9 @@ validate(AST) ->
         ok
     catch
         error:{pinchpi_compile, Line, Msg} ->
-            {error, {compile_error, Line, Msg}}
+            {error, {compile_error, Line, Msg}};
+        error:{pinchpi_syntax, Line, Msg} ->
+            {error, {syntax_error, Line, Msg}}
     end.
 
 validate_list(Nodes, Mode) when is_list(Nodes) ->
@@ -87,6 +89,13 @@ validate_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', nullsafe := true, line := L}, ref_read
 ) ->
     fail(L, <<"Cannot take reference of a nullsafe chain">>);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', member := M, line := L}, ref_read
+) when is_binary(M) ->
+    case M of
+        <<"$", _/binary>> -> ok;
+        _ -> fail_syntax(L, <<"syntax error, unexpected token \";\"">>)
+    end;
 validate_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', name := Name, members := Members} = Def,
     _Mode
@@ -196,6 +205,13 @@ validate_write_target(
         end,
         Items
     );
+validate_write_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', member := M, line := L}, _Kind
+) when is_binary(M) ->
+    case M of
+        <<"$", _/binary>> -> ok;
+        _ -> fail_syntax(L, <<"syntax error, unexpected token \"=\"">>)
+    end;
 validate_write_target(Node, _Kind) ->
     validate_node(Node, write).
 
@@ -293,6 +309,9 @@ validate_interface_members(Iface, [_ | Rest]) ->
 
 fail(Line, Msg) ->
     erlang:error({pinchpi_compile, Line, Msg}).
+
+fail_syntax(Line, Msg) ->
+    erlang:error({pinchpi_syntax, Line, Msg}).
 
 fail_nullsafe(L, ref) ->
     fail(L, <<"Cannot take reference of a nullsafe chain">>);

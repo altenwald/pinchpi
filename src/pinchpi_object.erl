@@ -18,6 +18,7 @@
     maybe_destruct/2,
     isset_prop/3,
     check_instance_prop_access/3,
+    check_visibility/4,
     offset_get_by_ref/2,
     object_to_php_array/2,
     validate_class_inheritance/3
@@ -174,6 +175,17 @@ set_prop(
     Ctx0
 ) when is_map(Ref) ->
     case check_instance_prop_access(ClassName, Prop, Ctx0) of
+        {error_vis, <<"private">>, Owner} when Owner =/= ClassName ->
+            PropMap0 = read_props(Ref, Ctx0),
+            case maps:is_key(priv_prop_key(Owner, Prop), PropMap0) of
+                false ->
+                    set_prop_checked(ClassName, Obj, Ref, Prop, Val, Ctx0);
+                true ->
+                    throw_obj_error(
+                        <<"Cannot access private property ", Owner/binary, "::$", Prop/binary>>,
+                        Ctx0
+                    )
+            end;
         {error_vis, VisStr, Owner} ->
             case find_method(ClassName, <<"__set">>, Ctx0) of
                 {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
@@ -1624,6 +1636,10 @@ check_instance_prop_access(Cls, PropName, Ctx) ->
                 find_prop_def_owner(Cls, PropName, Ctx)
         end,
     case OwnerRes of
+        {ok, Owner, #{visibility := private}} when
+            is_binary(CurCls) andalso Owner =/= Cls andalso CurCls =/= Owner
+        ->
+            {ok, Ctx};
         {ok, Owner, #{visibility := Vis} = Def} ->
             case check_visibility(Vis, Owner, CurCls, Ctx) of
                 ok ->

@@ -349,7 +349,12 @@ format_dump_prop(<<"__priv:", Rest/binary>>, V, _VisMap, _Cls) ->
 format_dump_prop(<<"__", _/binary>>, _V, _VisMap, _Cls) ->
     false;
 format_dump_prop(K, V, VisMap, Cls) ->
-    {true, {format_obj_key(K, maps:get(K, VisMap, public), Cls), V}}.
+    Vis =
+        case maps:get(K, VisMap, public) of
+            protected -> protected;
+            _ -> public
+        end,
+    {true, {format_obj_key(K, Vis, Cls), V}}.
 
 -spec format_entries(
     iodata(),

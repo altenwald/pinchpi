@@ -140,6 +140,7 @@ eval_expr(Node, Ctx) ->
 eval_stmts([], Ctx) ->
     {undefined, Ctx};
 eval_stmts([Stmt | Rest], Ctx) ->
+    set_node_line(Stmt),
     case eval_node(Stmt, Ctx) of
         {{return, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -161,10 +162,15 @@ eval_stmts([Stmt | Rest], Ctx) ->
                 undefined -> {Val, Ctx1};
                 Sig -> {Sig, Ctx1}
             end;
-        {_Val, Ctx1} ->
+        {Val, Ctx1} ->
             case erlang:erase(pinchpi_pending_signal) of
-                undefined -> eval_stmts(Rest, Ctx1);
-                Sig -> {Sig, Ctx1}
+                undefined ->
+                    case pinchpi_object:maybe_destruct(Val, Ctx1) of
+                        {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                        Ctx2 -> eval_stmts(Rest, Ctx2)
+                    end;
+                Sig ->
+                    {Sig, Ctx1}
             end
     end.
 
@@ -1461,13 +1467,24 @@ eval_foreach_agg(Obj, Cls, KeyNode, ValNode, RefTarget, Body, Ctx) ->
                     pinchpi_object:instance_of(IterObj, <<"IteratorAggregate">>, Ctx1)
             of
                 true ->
-                    eval_foreach(IterObj, KeyNode, ValNode, RefTarget, Body, Ctx1);
+                    case eval_foreach(IterObj, KeyNode, ValNode, RefTarget, Body, Ctx1) of
+                        {{throw, _} = Sig, Ctx2} ->
+                            {Sig, pinchpi_object:maybe_destruct(IterObj, Ctx2)};
+                        {Res, Ctx2} ->
+                            destruct_with_result(Res, IterObj, Ctx2)
+                    end;
                 false ->
                     Msg =
                         <<"Objects returned by ", Cls/binary,
                             "::getIterator() must be traversable or implement interface Iterator">>,
                     throw_php_error(<<"Exception">>, Msg, Ctx1)
             end
+    end.
+
+destruct_with_result(Res, Obj, Ctx) ->
+    case pinchpi_object:maybe_destruct(Obj, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        Ctx1 -> {Res, Ctx1}
     end.
 
 eval_foreach_iter(Obj, KeyNode, ValNode, RefTarget, Body, Ctx) ->
@@ -1948,10 +1965,7 @@ assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := NameExpr}
 assign_target(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Val, Ctx) ->
     Old = pinchpi_context:get_var(Ctx, Name),
     Ctx1 = pinchpi_context:set_var(Ctx, Name, Val),
-    case pinchpi_object:maybe_destruct(Old, Ctx1) of
-        {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
-        Ctx2 -> {Val, Ctx2}
-    end;
+    destruct_with_result(Val, Old, Ctx1);
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', nullsafe := true, line := L}, _Val, Ctx
 ) ->
