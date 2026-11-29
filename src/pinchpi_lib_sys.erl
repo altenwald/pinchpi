@@ -3,7 +3,7 @@
 -export([dispatch/2]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
-dispatch(<<"version_compare">>, [V1, V2 | Rest]) when is_binary(V1) andalso is_binary(V2) ->
+dispatch(<<"version_compare">>, [V1, V2 | Rest]) when is_binary(V1), is_binary(V2) ->
     Cmp = cmp_versions(V1, V2),
     case Rest of
         [Op | _] when is_binary(Op) -> {ok, match_ver_op(Op, Cmp)};
@@ -79,7 +79,7 @@ dispatch(<<"filter_var">>, [Val | Rest]) ->
     {ok, do_filter_var(Val, Filter)};
 dispatch(<<"pack">>, [Fmt | Args]) when is_binary(Fmt) ->
     {ok, do_pack(Fmt, Args, <<>>)};
-dispatch(<<"unpack">>, [Fmt, Data | _]) when is_binary(Fmt) andalso is_binary(Data) ->
+dispatch(<<"unpack">>, [Fmt, Data | _]) when is_binary(Fmt), is_binary(Data) ->
     {ok, do_unpack(Fmt, Data)};
 dispatch(<<"php_uname">>, Rest) ->
     Mode =
@@ -94,7 +94,7 @@ dispatch(<<"getmypid">>, []) ->
     {ok, erlang:phash2(self(), 60000) + 1000};
 dispatch(<<"zend_version">>, []) ->
     {ok, <<"4.4.0">>};
-dispatch(<<"sleep">>, [Sec]) when is_integer(Sec) andalso Sec >= 0 ->
+dispatch(<<"sleep">>, [Sec]) when is_integer(Sec), Sec >= 0 ->
     timer:sleep(min(Sec, 5) * 1000),
     {ok, 0};
 dispatch(<<"ignore_user_abort">>, _) ->
@@ -106,10 +106,74 @@ dispatch(<<"get_html_translation_table">>, _) ->
     T1 = pinchpi_array:put(T0, <<"&">>, <<"&amp;">>),
     T2 = pinchpi_array:put(T1, <<"<">>, <<"&lt;">>),
     {ok, pinchpi_array:put(T2, <<">">>, <<"&gt;">>)};
-dispatch(<<"sscanf">>, [Str, Fmt]) when is_binary(Str) andalso is_binary(Fmt) ->
+dispatch(<<"sscanf">>, [Str, Fmt]) when is_binary(Str), is_binary(Fmt) ->
     {ok, do_sscanf(Str, Fmt)};
+dispatch(<<"header">>, [Header | Rest]) when is_binary(Header) ->
+    Replace =
+        case Rest of
+            [false | _] -> false;
+            _ -> true
+        end,
+    Code =
+        case Rest of
+            [_, C | _] when is_integer(C), C > 0 -> C;
+            _ -> undefined
+        end,
+    Headers = get_http_headers(),
+    Headers1 =
+        case Replace of
+            true ->
+                Key = header_key(Header),
+                [H || H <- Headers, header_key(H) =/= Key] ++ [Header];
+            false ->
+                Headers ++ [Header]
+        end,
+    erlang:put(pinchpi_http_headers, Headers1),
+    case Code of
+        undefined -> ok;
+        _ -> erlang:put(pinchpi_http_status, Code)
+    end,
+    {ok, undefined};
+dispatch(<<"header_remove">>, []) ->
+    erlang:put(pinchpi_http_headers, []),
+    {ok, undefined};
+dispatch(<<"header_remove">>, [Name]) when is_binary(Name) ->
+    Key = string:lowercase(Name),
+    erlang:put(pinchpi_http_headers, [H || H <- get_http_headers(), header_key(H) =/= Key]),
+    {ok, undefined};
+dispatch(<<"headers_sent">>, _) ->
+    {ok, false};
+dispatch(<<"headers_list">>, []) ->
+    Arr = lists:foldl(
+        fun(H, Acc) -> pinchpi_array:append(Acc, H) end, pinchpi_array:new(), get_http_headers()
+    ),
+    {ok, Arr};
+dispatch(<<"http_response_code">>, []) ->
+    {ok, get_http_status()};
+dispatch(<<"http_response_code">>, [Code]) when is_integer(Code) ->
+    Prev = get_http_status(),
+    erlang:put(pinchpi_http_status, Code),
+    {ok, Prev};
 dispatch(_, _) ->
     error.
+
+get_http_headers() ->
+    case erlang:get(pinchpi_http_headers) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
+
+get_http_status() ->
+    case erlang:get(pinchpi_http_status) of
+        C when is_integer(C) -> C;
+        _ -> 200
+    end.
+
+header_key(Header) ->
+    case binary:split(Header, <<":">>) of
+        [Name | _] -> string:lowercase(string:trim(Name));
+        _ -> string:lowercase(Header)
+    end.
 
 cmp_versions(V1, V2) ->
     cmp_ver_parts(split_ver(V1), split_ver(V2)).

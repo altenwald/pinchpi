@@ -149,10 +149,10 @@ dispatch(<<"uniqid">>, [Prefix, MoreEntropy]) when is_binary(Prefix) ->
 dispatch(<<"usleep">>, [Micros]) when is_integer(Micros) andalso Micros >= 0 ->
     timer:sleep(Micros div 1000),
     {ok, undefined};
-dispatch(<<"dirname">>, [Path]) when is_binary(Path) ->
-    {ok, php_dirname(Path, 1)};
-dispatch(<<"dirname">>, [Path, Levels]) when is_binary(Path) andalso is_integer(Levels) ->
-    {ok, php_dirname(Path, Levels)};
+dispatch(<<"dirname">>, [Path]) ->
+    {ok, php_dirname(to_bin(Path), 1)};
+dispatch(<<"dirname">>, [Path, Levels]) when is_integer(Levels) ->
+    {ok, php_dirname(to_bin(Path), Levels)};
 dispatch(<<"str_rot13">>, [S]) when is_binary(S) ->
     {ok, <<<<(rot13_byte(B))>> || <<B>> <= S>>};
 dispatch(<<"sprintf">>, [Fmt | Args]) when is_binary(Fmt) ->

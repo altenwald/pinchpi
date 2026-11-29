@@ -172,7 +172,7 @@ parse_atom_or_name([{'$', L} | Rest]) ->
 parse_atom_or_name([{t_line, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => L, kind => int, line => L}), Rest};
 parse_atom_or_name([{t_file, L} | Rest]) ->
-    {pinchpi_struct:ast(literal, #{value => <<"/eval">>, kind => string, line => L}), Rest};
+    {pinchpi_struct:ast(literal, #{value => <<>>, kind => file_c, line => L}), Rest};
 parse_atom_or_name([{t_dir, L} | Rest]) ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => dir_c, line => L}), Rest};
 parse_atom_or_name([{t_func_c, L} | Rest]) ->
@@ -185,6 +185,12 @@ parse_atom_or_name([{Tag, L} | Rest]) when
     Tag =:= t_ns_c orelse Tag =:= t_trait_c
 ->
     {pinchpi_struct:ast(literal, #{value => <<>>, kind => string, line => L}), Rest};
+parse_atom_or_name([{t_exit, L}, {'(', _} | Rest]) ->
+    {Args, Rest1} = parse_arg_list(Rest),
+    Rest2 = expect(')', Rest1),
+    {pinchpi_struct:ast(call, #{name => <<"exit">>, args => Args, line => L}), Rest2};
+parse_atom_or_name([{t_exit, L} | Rest]) ->
+    {pinchpi_struct:ast(call, #{name => <<"exit">>, args => [], line => L}), Rest};
 parse_atom_or_name([{t_static, L}, {t_paamayim_nekudotayim, _} | Rest]) ->
     parse_static_after(<<"static">>, L, Rest);
 parse_atom_or_name([Tok | _] = Tokens) when
@@ -774,6 +780,8 @@ ident_or_const(Name, Line) ->
         <<"true">> -> pinchpi_struct:ast(literal, #{value => true, kind => bool, line => Line});
         <<"false">> -> pinchpi_struct:ast(literal, #{value => false, kind => bool, line => Line});
         <<"null">> -> pinchpi_struct:ast(literal, #{value => null, kind => null, line => Line});
+        <<"exit">> -> pinchpi_struct:ast(call, #{name => <<"exit">>, args => [], line => Line});
+        <<"die">> -> pinchpi_struct:ast(call, #{name => <<"exit">>, args => [], line => Line});
         _ -> pinchpi_struct:ast(literal, #{value => Name, kind => const, line => Line})
     end.
 

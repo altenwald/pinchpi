@@ -45,7 +45,7 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
     end.
 
 run_validated(AST, Opts) ->
-    erlang:put(pinchpi_current_file, maps:get(file, Opts, <<"/eval">>)),
+    erlang:put(pinchpi_current_file, maps:get(file, Opts, maps:get(filename, Opts, <<"/eval">>))),
     erlang:put(pinchpi_obj_id_counter, 0),
     erlang:put(pinchpi_free_obj_ids, []),
     init_ini_opts(Opts),
@@ -81,6 +81,8 @@ run_validated(AST, Opts) ->
         [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
         erlang:erase(pinchpi_current_file),
+        erlang:erase(pinchpi_http_headers),
+        erlang:erase(pinchpi_http_status),
         erlang:erase(pinchpi_destructors),
         erlang:erase(pinchpi_extensions),
         erlang:erase(pinchpi_ob_stack),
@@ -754,6 +756,8 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := func_c}, Ctx) 
     {FnName, Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := method_c}, Ctx) ->
     {current_method_or_fn(), Ctx};
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := file_c}, Ctx) ->
+    {current_file(), Ctx};
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := dir_c}, Ctx) ->
     Dir =
         case current_file() of
@@ -3171,7 +3175,7 @@ eval_include(Kind, RawPath, Ctx) ->
             {true, Ctx1};
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
-                {ok, Bin} -> eval_included_in_stack(Kind, Bin, Ctx1);
+                {ok, Bin} -> eval_included_in_stack(Kind, NormPath, Bin, Ctx1);
                 {error, _} -> {false, Ctx1}
             end;
         error ->
@@ -3181,14 +3185,20 @@ eval_include(Kind, RawPath, Ctx) ->
             end
     end.
 
-eval_included_in_stack(Kind, Bin, Ctx) ->
+eval_included_in_stack(Kind, FilePath, Bin, Ctx) ->
     Line = current_line(),
-    pinchpi_func:with_call_stack(
-        atom_to_binary(Kind),
-        Line,
-        [],
-        fun() -> eval_included_bin(Bin, Ctx) end
-    ).
+    PrevFile = erlang:get(pinchpi_current_file),
+    erlang:put(pinchpi_current_file, FilePath),
+    try
+        pinchpi_func:with_call_stack(
+            atom_to_binary(Kind),
+            Line,
+            [],
+            fun() -> eval_included_bin(Bin, Ctx) end
+        )
+    after
+        erlang:put(pinchpi_current_file, PrevFile)
+    end.
 
 try_local_include(Kind, RawPath, Ctx) ->
     case pinchpi_lib_stream:is_local_test_file(RawPath) of
@@ -3218,7 +3228,7 @@ read_local_include(Kind, DiskPath, Ctx) ->
                     _ -> #{}
                 end,
             erlang:put(pinchpi_local_included, PrevMap#{DiskPath => true}),
-            {Res, Ctx1} = eval_included_in_stack(Kind, Bin, Ctx),
+            {Res, Ctx1} = eval_included_in_stack(Kind, DiskPath, Bin, Ctx),
             {ok, Res, Ctx1};
         {error, _} ->
             error
