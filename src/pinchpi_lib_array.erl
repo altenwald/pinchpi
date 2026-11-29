@@ -1,6 +1,8 @@
 -module(pinchpi_lib_array).
 
--export([dispatch/3, array_splice_mut/1, mutate_array/2, usort_with/3]).
+-export([
+    dispatch/3, array_splice_mut/1, mutate_array/2, usort_with/3, uasort_with/3, uksort_with/3
+]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -197,6 +199,48 @@ dispatch(<<"array_reduce">>, [Arr, Fn], Ctx) ->
     reduce_arr(pinchpi_array:values(Arr), Fn, undefined, Ctx);
 dispatch(<<"array_reduce">>, [Arr, Fn, Init], Ctx) ->
     reduce_arr(pinchpi_array:values(Arr), Fn, Init, Ctx);
+dispatch(<<"sizeof">>, Args, Ctx) ->
+    dispatch(<<"count">>, Args, Ctx);
+dispatch(<<"array_fill_keys">>, [KeysArr, Val], Ctx) ->
+    Res = lists:foldl(
+        fun(K, Acc) -> pinchpi_array:put(Acc, to_arr_key(K), Val) end,
+        pinchpi_array:new(),
+        pinchpi_array:values(KeysArr)
+    ),
+    {ok, Res, Ctx};
+dispatch(<<"array_intersect_key">>, [First | Rest], Ctx) ->
+    {ok, filter_by_other_keys(First, Rest, true, false), Ctx};
+dispatch(<<"array_diff_key">>, [First | Rest], Ctx) ->
+    {ok, filter_by_other_keys(First, Rest, false, false), Ctx};
+dispatch(<<"array_intersect_assoc">>, [First | Rest], Ctx) ->
+    {ok, filter_by_other_keys(First, Rest, true, true), Ctx};
+dispatch(<<"array_diff_assoc">>, [First | Rest], Ctx) ->
+    {ok, filter_by_other_keys(First, Rest, false, true), Ctx};
+dispatch(<<"array_replace">>, [Base | Rest], Ctx) ->
+    {ok, do_array_replace(Base, Rest, false), Ctx};
+dispatch(<<"array_replace_recursive">>, [Base | Rest], Ctx) ->
+    {ok, do_array_replace(Base, Rest, true), Ctx};
+dispatch(<<"array_column">>, [Arr, ColKey | Rest], Ctx) ->
+    IdxKey =
+        case Rest of
+            [IK | _] -> IK;
+            _ -> undefined
+        end,
+    {ok, do_array_column(Arr, ColKey, IdxKey), Ctx};
+dispatch(<<"array_change_key_case">>, [Arr | Rest], Ctx) ->
+    Case =
+        case Rest of
+            [1 | _] -> upper;
+            _ -> lower
+        end,
+    {ok, do_change_key_case(Arr, Case), Ctx};
+dispatch(<<"array_rand">>, [Arr | Rest], Ctx) ->
+    Num =
+        case Rest of
+            [N | _] when is_integer(N) -> N;
+            _ -> 1
+        end,
+    {ok, do_array_rand(Arr, Num), Ctx};
 dispatch(_, _, _) ->
     error.
 
@@ -311,6 +355,21 @@ mutate_array(<<"prev">>, [Arr]) when is_map(Arr) ->
     Vals = pinchpi_array:values(Arr),
     NewPos = maps:get(pos, Arr, 0) - 1,
     {nth_or(Vals, NewPos, false), Arr#{pos => NewPos}};
+mutate_array(<<"shuffle">>, [Arr]) when is_map(Arr) ->
+    Vals = [V || {_, V} <- lists:sort([{rand:uniform(), V} || V <- pinchpi_array:values(Arr)])],
+    {true, from_values(Vals)};
+mutate_array(<<"natsort">>, [Arr]) when is_map(Arr) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    Sorted = lists:sort(
+        fun({_, A}, {_, B}) ->
+            pinchpi_lib_string:dispatch(<<"strnatcasecmp">>, [to_arr_key(A), to_arr_key(B)]) =:=
+                {ok, -1}
+        end,
+        Pairs
+    ),
+    {true, put_pairs(Sorted)};
+mutate_array(<<"natcasesort">>, [Arr]) when is_map(Arr) ->
+    mutate_array(<<"natsort">>, [Arr]);
 mutate_array(_, [Arr | _]) ->
     {false, Arr};
 mutate_array(_, _) ->
@@ -346,29 +405,43 @@ reduce_arr([V | Rest], Fn, Acc, Ctx) ->
 -spec usort_with(pinchpi_array:php_array(), term(), pinchpi_context:ctx()) ->
     {pinchpi_array:php_array(), pinchpi_context:ctx()}.
 usort_with(Arr, Cmp, Ctx) ->
-    {Sorted, Ctx1} = ins_sort(pinchpi_array:values(Arr), Cmp, [], Ctx),
-    {from_values(Sorted), Ctx1}.
+    Items = pinchpi_array:values(Arr),
+    Pairs = lists:zip(lists:seq(1, length(Items)), Items),
+    sort_pairs_mode(Pairs, Cmp, val, fun(Sorted) -> from_values([V || {_, V} <- Sorted]) end, Ctx).
 
--spec ins_sort([term()], term(), [term()], pinchpi_context:ctx()) ->
-    {[term()], pinchpi_context:ctx()}.
-ins_sort([], _Cmp, Acc, Ctx) ->
-    {Acc, Ctx};
-ins_sort([X | Xs], Cmp, Acc, Ctx) ->
-    {Acc1, Ctx1} = insert_cmp(X, Acc, Cmp, Ctx),
-    ins_sort(Xs, Cmp, Acc1, Ctx1).
+-spec uasort_with(pinchpi_array:php_array(), term(), pinchpi_context:ctx()) ->
+    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+uasort_with(Arr, Cmp, Ctx) ->
+    sort_pairs_mode(pinchpi_array:to_list(Arr), Cmp, val, fun put_pairs/1, Ctx).
 
--spec insert_cmp(term(), [term()], term(), pinchpi_context:ctx()) ->
-    {[term()], pinchpi_context:ctx()}.
-insert_cmp(X, [], _Cmp, Ctx) ->
-    {[X], Ctx};
-insert_cmp(X, [Y | Ys], Cmp, Ctx) ->
-    {Res, Ctx1} = invoke_pair(Cmp, X, Y, Ctx),
+-spec uksort_with(pinchpi_array:php_array(), term(), pinchpi_context:ctx()) ->
+    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+uksort_with(Arr, Cmp, Ctx) ->
+    sort_pairs_mode(pinchpi_array:to_list(Arr), Cmp, key, fun put_pairs/1, Ctx).
+
+sort_pairs_mode(Pairs, Cmp, Mode, BuildFun, Ctx) ->
+    {Sorted, Ctx1} = lists:foldl(
+        fun(P, {Acc, C0}) -> insert_pair_cmp(P, Acc, Cmp, Mode, C0) end,
+        {[], Ctx},
+        Pairs
+    ),
+    {BuildFun(Sorted), Ctx1}.
+
+insert_pair_cmp(P, [], _Cmp, _Mode, Ctx) ->
+    {[P], Ctx};
+insert_pair_cmp({K1, V1} = P, [{K2, V2} = Q | Qs], Cmp, Mode, Ctx) ->
+    {A, B} =
+        case Mode of
+            val -> {V1, V2};
+            key -> {K1, K2}
+        end,
+    {Res, Ctx1} = invoke_pair(Cmp, A, B, Ctx),
     case Res =< 0 of
         true ->
-            {[X, Y | Ys], Ctx1};
+            {[P, Q | Qs], Ctx1};
         false ->
-            {Tail, Ctx2} = insert_cmp(X, Ys, Cmp, Ctx1),
-            {[Y | Tail], Ctx2}
+            {Tail, Ctx2} = insert_pair_cmp(P, Qs, Cmp, Mode, Ctx1),
+            {[Q | Tail], Ctx2}
     end.
 
 -spec invoke_pair(term(), term(), term(), pinchpi_context:ctx()) ->
@@ -501,3 +574,116 @@ is_truthy(0) -> false;
 is_truthy(<<>>) -> false;
 is_truthy(undefined) -> false;
 is_truthy(_) -> true.
+
+to_arr_key(K) when is_integer(K) orelse is_binary(K) -> K;
+to_arr_key(true) -> 1;
+to_arr_key(false) -> 0;
+to_arr_key(undefined) -> <<>>;
+to_arr_key(K) -> pinchpi_eval:to_php_string(K).
+
+filter_by_other_keys(First, Others, KeepIfPresent, CheckVal) ->
+    Pairs = pinchpi_array:to_list(First),
+    lists:foldl(
+        fun({K, V}, Acc) ->
+            Match =
+                case KeepIfPresent of
+                    true -> lists:all(fun(O) -> has_kv(O, K, V, CheckVal) end, Others);
+                    false -> not lists:any(fun(O) -> has_kv(O, K, V, CheckVal) end, Others)
+                end,
+            case Match of
+                true -> pinchpi_array:put(Acc, K, V);
+                false -> Acc
+            end
+        end,
+        pinchpi_array:new(),
+        Pairs
+    ).
+
+has_kv(Arr, K, V, CheckVal) ->
+    case pinchpi_array:find(Arr, K) of
+        {ok, V2} when CheckVal -> V2 =:= V;
+        {ok, _} -> true;
+        error -> false
+    end.
+
+do_array_replace(Base, Rest, Recursive) ->
+    lists:foldl(fun(Overlay, Acc) -> replace_one(Acc, Overlay, Recursive) end, Base, Rest).
+
+replace_one(Base, Overlay, Recursive) ->
+    lists:foldl(
+        fun({K, V}, Acc) ->
+            NewVal =
+                case
+                    Recursive andalso
+                        pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Array')
+                of
+                    true ->
+                        case pinchpi_array:find(Acc, K) of
+                            {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = OldV} ->
+                                replace_one(OldV, V, true);
+                            _ ->
+                                V
+                        end;
+                    false ->
+                        V
+                end,
+            pinchpi_array:put(Acc, K, NewVal)
+        end,
+        Base,
+        pinchpi_array:to_list(Overlay)
+    ).
+
+do_array_column(Arr, ColKey, IdxKey) ->
+    lists:foldl(
+        fun({_K, Row}, Acc) ->
+            case extract_col_val(Row, ColKey) of
+                {ok, Val} -> put_col_val(Row, Val, IdxKey, Acc);
+                error -> Acc
+            end
+        end,
+        pinchpi_array:new(),
+        pinchpi_array:to_list(Arr)
+    ).
+
+put_col_val(_Row, Val, undefined, Acc) ->
+    pinchpi_array:append(Acc, Val);
+put_col_val(Row, Val, IdxKey, Acc) ->
+    case extract_col_val(Row, IdxKey) of
+        {ok, KeyVal} -> pinchpi_array:put(Acc, to_arr_key(KeyVal), Val);
+        error -> pinchpi_array:append(Acc, Val)
+    end.
+
+extract_col_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Row, undefined) ->
+    {ok, Row};
+extract_col_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Row, Key) ->
+    pinchpi_array:find(Row, Key);
+extract_col_val(_, _) ->
+    error.
+
+do_change_key_case(Arr, Case) ->
+    lists:foldl(
+        fun({K, V}, Acc) ->
+            K1 =
+                case {K, Case} of
+                    {B, lower} when is_binary(B) -> string:lowercase(B);
+                    {B, upper} when is_binary(B) -> string:uppercase(B);
+                    _ -> K
+                end,
+            pinchpi_array:put(Acc, K1, V)
+        end,
+        pinchpi_array:new(),
+        pinchpi_array:to_list(Arr)
+    ).
+
+do_array_rand(Arr, Num) ->
+    Keys = [K || {K, _} <- pinchpi_array:to_list(Arr)],
+    case Keys of
+        [] ->
+            undefined;
+        _ when Num =:= 1 ->
+            lists:nth(rand:uniform(length(Keys)), Keys);
+        _ ->
+            Shuffled = [K || {_, K} <- lists:sort([{rand:uniform(), K} || K <- Keys])],
+            Picked = lists:sublist(Shuffled, min(Num, length(Keys))),
+            lists:foldl(fun(K, A) -> pinchpi_array:append(A, K) end, pinchpi_array:new(), Picked)
+    end.

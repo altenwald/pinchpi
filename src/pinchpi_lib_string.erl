@@ -199,6 +199,175 @@ dispatch(<<"html_entity_decode">>, [Str, Flags, Enc]) when
     is_binary(Str) andalso is_integer(Flags) andalso is_binary(Enc)
 ->
     {ok, do_html_decode(Str, Flags, Enc)};
+dispatch(<<"htmlspecialchars">>, [Str | Rest]) when is_binary(Str) ->
+    {ok, do_htmlspecialchars(Str, opt_int_arg(Rest, 11))};
+dispatch(<<"htmlspecialchars_decode">>, [Str | Rest]) when is_binary(Str) ->
+    {ok, do_htmlspecialchars_decode(Str, opt_int_arg(Rest, 11))};
+dispatch(<<"strip_tags">>, [Str | Rest]) when is_binary(Str) ->
+    Allowed =
+        case Rest of
+            [A | _] when is_binary(A) -> A;
+            _ -> undefined
+        end,
+    {ok, do_strip_tags(Str, Allowed)};
+dispatch(<<"base64_encode">>, [Str]) when is_binary(Str) ->
+    {ok, base64:encode(Str)};
+dispatch(<<"base64_decode">>, [Str | _]) when is_binary(Str) ->
+    try
+        {ok, base64:decode(Str)}
+    catch
+        _:_ -> {ok, false}
+    end;
+dispatch(<<"quoted_printable_encode">>, [Str]) when is_binary(Str) ->
+    {ok, do_qp_encode(Str)};
+dispatch(<<"quoted_printable_decode">>, [Str]) when is_binary(Str) ->
+    {ok, do_qp_decode(Str, <<>>)};
+dispatch(<<"chop">>, [Str | Rest]) ->
+    dispatch(<<"rtrim">>, [Str | Rest]);
+dispatch(<<"stristr">>, [Hay, Needle | Rest]) when is_binary(Hay) andalso is_binary(Needle) ->
+    Before =
+        case Rest of
+            [true | _] -> true;
+            _ -> false
+        end,
+    {ok, php_stristr(Hay, Needle, Before)};
+dispatch(<<"str_ireplace">>, [Search, Replace, Subject | _]) ->
+    {ok, php_str_ireplace(Search, Replace, Subject)};
+dispatch(<<"strripos">>, [Hay, Needle | Rest]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strripos(Hay, Needle, opt_int_arg(Rest, 0))};
+dispatch(<<"strspn">>, [Str, Mask | Rest]) when is_binary(Str) andalso is_binary(Mask) ->
+    {Off, Len} = opt_off_len(Rest, byte_size(Str)),
+    {ok, do_strspn(Str, Mask, Off, Len, true)};
+dispatch(<<"strcspn">>, [Str, Mask | Rest]) when is_binary(Str) andalso is_binary(Mask) ->
+    {Off, Len} = opt_off_len(Rest, byte_size(Str)),
+    {ok, do_strspn(Str, Mask, Off, Len, false)};
+dispatch(<<"strpbrk">>, [Hay, CharList]) when is_binary(Hay) andalso is_binary(CharList) ->
+    {ok, do_strpbrk(Hay, CharList)};
+dispatch(<<"substr_replace">>, [Str, Rep, Offset | Rest]) when
+    is_binary(Str) andalso is_binary(Rep) andalso is_integer(Offset)
+->
+    Len =
+        case Rest of
+            [L | _] when is_integer(L) -> L;
+            _ -> undefined
+        end,
+    {ok, do_substr_replace(Str, Rep, Offset, Len)};
+dispatch(<<"substr_compare">>, [Main, Str, Offset | Rest]) when
+    is_binary(Main) andalso is_binary(Str) andalso is_integer(Offset)
+->
+    {Len, CaseInsens} =
+        case Rest of
+            [L, true | _] when is_integer(L) -> {L, true};
+            [L, _ | _] when is_integer(L) -> {L, false};
+            [L | _] when is_integer(L) -> {L, false};
+            _ -> {undefined, false}
+        end,
+    {ok, do_substr_compare(Main, Str, Offset, Len, CaseInsens)};
+dispatch(<<"strnatcasecmp">>, [A, B]) when is_binary(A) andalso is_binary(B) ->
+    {ok, nat_cmp(string:lowercase(A), string:lowercase(B))};
+dispatch(<<"ucwords">>, [Str | Rest]) when is_binary(Str) ->
+    Seps =
+        case Rest of
+            [S | _] when is_binary(S) -> binary_to_list(S);
+            _ -> " \t\r\n\f\v"
+        end,
+    {ok, do_ucwords(Str, Seps, true, <<>>)};
+dispatch(<<"chunk_split">>, [Str | Rest]) when is_binary(Str) ->
+    {ChunkLen, End} =
+        case Rest of
+            [CL, E | _] when is_integer(CL) andalso is_binary(E) -> {CL, E};
+            [CL | _] when is_integer(CL) -> {CL, <<"\r\n">>};
+            _ -> {76, <<"\r\n">>}
+        end,
+    {ok, do_chunk_split(Str, max(1, ChunkLen), End, <<>>)};
+dispatch(<<"wordwrap">>, [Str | Rest]) when is_binary(Str) ->
+    {Width, Break, Cut} =
+        case Rest of
+            [W, B, true | _] when is_integer(W) andalso is_binary(B) -> {W, B, true};
+            [W, B, _ | _] when is_integer(W) andalso is_binary(B) -> {W, B, false};
+            [W, B | _] when is_integer(W) andalso is_binary(B) -> {W, B, false};
+            [W | _] when is_integer(W) -> {W, <<"\n">>, false};
+            _ -> {75, <<"\n">>, false}
+        end,
+    {ok, do_wordwrap(Str, max(1, Width), Break, Cut)};
+dispatch(<<"number_format">>, [Num | Rest]) when is_number(Num) ->
+    {Dec, DecPt, ThouSep} =
+        case Rest of
+            [D, DP, Thou | _] when is_integer(D) andalso is_binary(DP) andalso is_binary(Thou) ->
+                {D, DP, Thou};
+            [D | _] when is_integer(D) -> {D, <<".">>, <<",">>};
+            _ ->
+                {0, <<".">>, <<",">>}
+        end,
+    {ok, do_number_format(float(Num), max(0, Dec), DecPt, ThouSep)};
+dispatch(<<"addcslashes">>, [Str, Chars]) when is_binary(Str) andalso is_binary(Chars) ->
+    {ok, esc_char_set(Str, binary_to_list(Chars))};
+dispatch(<<"stripcslashes">>, [Str]) when is_binary(Str) ->
+    {ok, do_stripcslashes(Str, <<>>)};
+dispatch(<<"escapeshellarg">>, [Str]) when is_binary(Str) ->
+    Esc = binary:replace(Str, <<"'">>, <<"'\\''">>, [global]),
+    {ok, <<"'", Esc/binary, "'">>};
+dispatch(<<"escapeshellcmd">>, [Str]) when is_binary(Str) ->
+    {ok, esc_char_set(Str, "#&;`|*?~<>^()[]{}$\\,\x0A\xFF")};
+dispatch(<<"http_build_query">>, [Data | Rest]) ->
+    Prefix =
+        case Rest of
+            [P | _] when is_binary(P) -> P;
+            _ -> <<>>
+        end,
+    Sep =
+        case Rest of
+            [_, S | _] when is_binary(S) -> S;
+            _ -> <<"&">>
+        end,
+    {ok, do_http_build_query(Data, Prefix, Sep)};
+dispatch(<<"basename">>, [Path | Rest]) when is_binary(Path) ->
+    Suffix =
+        case Rest of
+            [S | _] when is_binary(S) -> S;
+            _ -> <<>>
+        end,
+    {ok, do_basename(Path, Suffix)};
+dispatch(<<"pathinfo">>, [Path | Rest]) when is_binary(Path) ->
+    {ok, do_pathinfo(Path, opt_int_arg(Rest, 15))};
+dispatch(<<"ctype_digit">>, [V]) ->
+    {ok, check_ctype(V, fun(C) -> C >= $0 andalso C =< $9 end)};
+dispatch(<<"ctype_upper">>, [V]) ->
+    {ok, check_ctype(V, fun(C) -> C >= $A andalso C =< $Z end)};
+dispatch(<<"ctype_alnum">>, [V]) ->
+    {ok, check_ctype(V, fun is_alnum/1)};
+dispatch(<<"ctype_print">>, [V]) ->
+    {ok, check_ctype(V, fun(C) -> C >= 32 andalso C =< 126 end)};
+dispatch(<<"mb_internal_encoding">>, []) ->
+    Enc =
+        case erlang:get(pinchpi_mb_encoding) of
+            E when is_binary(E) -> E;
+            _ -> <<"UTF-8">>
+        end,
+    {ok, Enc};
+dispatch(<<"mb_internal_encoding">>, [Enc]) when is_binary(Enc) ->
+    erlang:put(pinchpi_mb_encoding, Enc),
+    {ok, true};
+dispatch(<<"mb_convert_encoding">>, [Str, _To | _]) when is_binary(Str) ->
+    {ok, Str};
+dispatch(<<"mb_check_encoding">>, [Str | _]) when is_binary(Str) ->
+    {ok, unicode:characters_to_binary(Str, utf8) =:= Str};
+dispatch(<<"mb_check_encoding">>, _) ->
+    {ok, true};
+dispatch(<<"mb_strtolower">>, [Str | _]) when is_binary(Str) ->
+    {ok, string:lowercase(Str)};
+dispatch(<<"mb_stripos">>, [Hay, Needle | Rest]) when is_binary(Hay) andalso is_binary(Needle) ->
+    {ok, php_strpos(string:lowercase(Hay), string:lowercase(Needle), opt_int_arg(Rest, 0))};
+dispatch(<<"mb_detect_encoding">>, [Str | _]) when is_binary(Str) ->
+    {ok, <<"UTF-8">>};
+dispatch(<<"mb_list_encodings">>, []) ->
+    {ok, pinchpi_array:append(pinchpi_array:new(), <<"UTF-8">>)};
+dispatch(<<"mb_substitute_character">>, []) ->
+    {ok, 63};
+dispatch(<<"mb_substitute_character">>, [_]) ->
+    {ok, true};
+dispatch(<<"mb_scrub">>, [Str | _]) when is_binary(Str) ->
+    {ok, Str};
 dispatch(_, _) ->
     error.
 
@@ -951,3 +1120,472 @@ to_bin(F) when is_float(F) -> pinchpi_lib_misc:format_php_float(F);
 to_bin(true) -> <<"1">>;
 to_bin(false) -> <<>>;
 to_bin(undefined) -> <<>>.
+
+opt_int_arg([N | _], _Def) when is_integer(N) -> N;
+opt_int_arg(_, Def) -> Def.
+
+do_htmlspecialchars(Str, Flags) ->
+    S1 = binary:replace(Str, <<"&">>, <<"&amp;">>, [global]),
+    S2 = binary:replace(S1, <<"<">>, <<"&lt;">>, [global]),
+    S3 = binary:replace(S2, <<">">>, <<"&gt;">>, [global]),
+    S4 =
+        case (Flags band 3) =/= 0 of
+            true -> binary:replace(S3, <<"\"">>, <<"&quot;">>, [global]);
+            false -> S3
+        end,
+    case (Flags band 1) =/= 0 of
+        true -> binary:replace(S4, <<"'">>, <<"&#039;">>, [global]);
+        false -> S4
+    end.
+
+do_htmlspecialchars_decode(Str, Flags) ->
+    S1 =
+        case (Flags band 1) =/= 0 of
+            true ->
+                Tmp = binary:replace(Str, <<"&#039;">>, <<"'">>, [global]),
+                binary:replace(Tmp, <<"&#39;">>, <<"'">>, [global]);
+            false ->
+                Str
+        end,
+    S2 =
+        case (Flags band 3) =/= 0 of
+            true -> binary:replace(S1, <<"&quot;">>, <<"\"">>, [global]);
+            false -> S1
+        end,
+    S3 = binary:replace(S2, <<"&lt;">>, <<"<">>, [global]),
+    S4 = binary:replace(S3, <<"&gt;">>, <<">">>, [global]),
+    binary:replace(S4, <<"&amp;">>, <<"&">>, [global]).
+
+do_strip_tags(Str, undefined) ->
+    iolist_to_binary(re:replace(Str, <<"<[^>]*>">>, <<>>, [global, {return, binary}]));
+do_strip_tags(Str, Allowed) ->
+    AllowedSet =
+        case re:run(Allowed, <<"<([a-zA-Z0-9]+)>">>, [global, {capture, all_but_first, binary}]) of
+            {match, Tags} -> [string:lowercase(T) || [T] <- Tags];
+            nomatch -> []
+        end,
+    strip_tags_loop(Str, AllowedSet, <<>>).
+
+strip_tags_loop(<<>>, _Allowed, Acc) ->
+    Acc;
+strip_tags_loop(<<"<", Rest/binary>>, Allowed, Acc) ->
+    case binary:split(Rest, <<">">>) of
+        [TagBody, After] ->
+            TagName = extract_tag_name(TagBody),
+            case lists:member(TagName, Allowed) of
+                true -> strip_tags_loop(After, Allowed, <<Acc/binary, "<", TagBody/binary, ">">>);
+                false -> strip_tags_loop(After, Allowed, Acc)
+            end;
+        [_] ->
+            Acc
+    end;
+strip_tags_loop(<<C, Rest/binary>>, Allowed, Acc) ->
+    strip_tags_loop(Rest, Allowed, <<Acc/binary, C>>).
+
+extract_tag_name(TagBody) ->
+    Trimmed = string:trim(TagBody, leading, "/ \t\r\n"),
+    case re:run(Trimmed, <<"^([a-zA-Z0-9]+)">>, [{capture, all_but_first, binary}]) of
+        {match, [T]} -> string:lowercase(T);
+        nomatch -> <<>>
+    end.
+
+do_qp_encode(Str) ->
+    iolist_to_binary([qp_byte(B) || <<B>> <= Str]).
+
+qp_byte(B) when (B >= 33 andalso B =< 60) orelse (B >= 62 andalso B =< 126) -> B;
+qp_byte($\s) -> $\s;
+qp_byte($\t) -> $\t;
+qp_byte($\r) -> $\r;
+qp_byte($\n) -> $\n;
+qp_byte(B) -> io_lib:format("=~2.16.0B", [B]).
+
+do_qp_decode(<<>>, Acc) ->
+    Acc;
+do_qp_decode(<<"=\r\n", Rest/binary>>, Acc) ->
+    do_qp_decode(Rest, Acc);
+do_qp_decode(<<"=\n", Rest/binary>>, Acc) ->
+    do_qp_decode(Rest, Acc);
+do_qp_decode(<<"=", A, B, Rest/binary>>, Acc) ->
+    try list_to_integer([A, B], 16) of
+        Byte -> do_qp_decode(Rest, <<Acc/binary, Byte>>)
+    catch
+        _:_ -> do_qp_decode(Rest, <<Acc/binary, $=, A, B>>)
+    end;
+do_qp_decode(<<C, Rest/binary>>, Acc) ->
+    do_qp_decode(Rest, <<Acc/binary, C>>).
+
+php_stristr(Hay, Needle, Before) ->
+    case binary:match(string:lowercase(Hay), string:lowercase(Needle)) of
+        {Pos, _} when Before -> binary:part(Hay, 0, Pos);
+        {Pos, _} -> binary:part(Hay, Pos, byte_size(Hay) - Pos);
+        nomatch -> false
+    end.
+
+php_str_ireplace(Search, Replace, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr) ->
+    Pairs = pinchpi_array:to_list(Arr),
+    lists:foldl(
+        fun({K, V}, Acc) -> pinchpi_array:put(Acc, K, php_str_ireplace(Search, Replace, V)) end,
+        pinchpi_array:new(),
+        Pairs
+    );
+php_str_ireplace(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = SArr, Replace, Subj) ->
+    Ss = pinchpi_array:values(SArr),
+    Rs =
+        case Replace of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} -> pinchpi_array:values(Replace);
+            _ -> lists:duplicate(length(Ss), Replace)
+        end,
+    ireplace_list(Ss, Rs, Subj);
+php_str_ireplace(Search, Replace, Subj) when
+    is_binary(Search) andalso is_binary(Replace) andalso is_binary(Subj)
+->
+    case Search of
+        <<>> -> Subj;
+        _ -> ireplace_one(Subj, Search, string:lowercase(Search), Replace, <<>>)
+    end;
+php_str_ireplace(_, _, Subj) ->
+    Subj.
+
+ireplace_list([], _Rs, Subj) ->
+    Subj;
+ireplace_list([S | SRest], Rs, Subj) ->
+    {R, RRest} =
+        case Rs of
+            [H | T] -> {H, T};
+            [] -> {<<>>, []}
+        end,
+    ireplace_list(SRest, RRest, php_str_ireplace(S, R, Subj)).
+
+ireplace_one(Subj, Search, LowSearch, Replace, Acc) ->
+    LowSubj = string:lowercase(Subj),
+    SLen = byte_size(Search),
+    case binary:match(LowSubj, LowSearch) of
+        {Pos, _} ->
+            Pre = binary:part(Subj, 0, Pos),
+            Rest = binary:part(Subj, Pos + SLen, byte_size(Subj) - Pos - SLen),
+            ireplace_one(
+                Rest, Search, LowSearch, Replace, <<Acc/binary, Pre/binary, Replace/binary>>
+            );
+        nomatch ->
+            <<Acc/binary, Subj/binary>>
+    end.
+
+php_strripos(_Hay, <<>>, _Offset) ->
+    false;
+php_strripos(Hay, Needle, Offset) ->
+    LowHay = string:lowercase(Hay),
+    LowNeedle = string:lowercase(Needle),
+    Len = byte_size(LowHay),
+    Start =
+        case Offset >= 0 of
+            true -> min(Offset, Len);
+            false -> max(0, Len + Offset)
+        end,
+    Sub = binary:part(LowHay, Start, Len - Start),
+    case binary:matches(Sub, LowNeedle) of
+        [] ->
+            false;
+        Matches ->
+            {Pos, _} = lists:last(Matches),
+            Start + Pos
+    end.
+
+opt_off_len([Off, Len | _], Total) when is_integer(Off) andalso is_integer(Len) ->
+    S = norm_off(Off, Total),
+    L =
+        case Len >= 0 of
+            true -> min(Len, max(0, Total - S));
+            false -> max(0, Total - S + Len)
+        end,
+    {S, L};
+opt_off_len([Off | _], Total) when is_integer(Off) ->
+    S = norm_off(Off, Total),
+    {S, max(0, Total - S)};
+opt_off_len(_, Total) ->
+    {0, Total}.
+
+norm_off(Off, Total) when Off >= 0 -> min(Off, Total);
+norm_off(Off, Total) -> max(0, Total + Off).
+
+do_strspn(_Str, _Mask, _Off, Len, _WantIn) when Len =< 0 ->
+    0;
+do_strspn(Str, Mask, Off, Len, WantIn) ->
+    Sub = binary:part(Str, Off, Len),
+    count_span(Sub, binary_to_list(Mask), WantIn, 0).
+
+count_span(<<>>, _Mask, _WantIn, Acc) ->
+    Acc;
+count_span(<<C, Rest/binary>>, Mask, WantIn, Acc) ->
+    case lists:member(C, Mask) =:= WantIn of
+        true -> count_span(Rest, Mask, WantIn, Acc + 1);
+        false -> Acc
+    end.
+
+do_strpbrk(<<>>, _CharList) ->
+    false;
+do_strpbrk(<<C, Rest/binary>> = Bin, CharList) ->
+    case binary:match(CharList, <<C>>) of
+        nomatch -> do_strpbrk(Rest, CharList);
+        _ -> Bin
+    end.
+
+do_substr_replace(Str, Rep, Offset, Len) ->
+    Total = byte_size(Str),
+    Start = norm_off(Offset, Total),
+    ReplLen =
+        case Len of
+            undefined -> Total - Start;
+            L when L >= 0 -> min(L, Total - Start);
+            L -> max(0, Total - Start + L)
+        end,
+    Pre = binary:part(Str, 0, Start),
+    Post = binary:part(Str, Start + ReplLen, Total - Start - ReplLen),
+    <<Pre/binary, Rep/binary, Post/binary>>.
+
+do_substr_compare(Main, Str, Offset, Len, CaseInsens) ->
+    Total = byte_size(Main),
+    Start = norm_off(Offset, Total),
+    Sub0 = binary:part(Main, Start, Total - Start),
+    Sub =
+        case Len of
+            L when is_integer(L) andalso L >= 0 andalso L < byte_size(Sub0) ->
+                binary:part(Sub0, 0, L);
+            _ ->
+                Sub0
+        end,
+    {A, B} =
+        case CaseInsens of
+            true -> {string:lowercase(Sub), string:lowercase(Str)};
+            false -> {Sub, Str}
+        end,
+    cmp_lt_gt(A, B).
+
+cmp_lt_gt(A, B) when A < B -> -1;
+cmp_lt_gt(A, B) when A > B -> 1;
+cmp_lt_gt(_, _) -> 0.
+
+nat_cmp(A, B) ->
+    cmp_nat_parts(nat_parts(A), nat_parts(B)).
+
+nat_parts(Bin) ->
+    case re:run(Bin, <<"([0-9]+|[^0-9]+)">>, [global, {capture, all_but_first, binary}]) of
+        {match, Ms} -> [to_nat_tok(M) || [M] <- Ms];
+        nomatch -> []
+    end.
+
+to_nat_tok(<<C, _/binary>> = B) when C >= $0 andalso C =< $9 ->
+    {num, binary_to_integer(B), B};
+to_nat_tok(B) ->
+    {str, B}.
+
+cmp_nat_parts([], []) -> 0;
+cmp_nat_parts([], _) -> -1;
+cmp_nat_parts(_, []) -> 1;
+cmp_nat_parts([{num, N1, _} | _], [{num, N2, _} | _]) when N1 =/= N2 -> cmp_lt_gt(N1, N2);
+cmp_nat_parts([{_, S1} | _], [{_, S2} | _]) when S1 =/= S2 -> cmp_lt_gt(S1, S2);
+cmp_nat_parts([{num, _, B1} | _], [{num, _, B2} | _]) when B1 =/= B2 -> cmp_lt_gt(B1, B2);
+cmp_nat_parts([_ | R1], [_ | R2]) -> cmp_nat_parts(R1, R2).
+
+do_ucwords(<<>>, _Seps, _PrevSep, Acc) ->
+    Acc;
+do_ucwords(<<C, Rest/binary>>, Seps, PrevSep, Acc) ->
+    IsSep = lists:member(C, Seps),
+    Out =
+        case PrevSep andalso (not IsSep) of
+            true -> string:uppercase(<<C>>);
+            false -> <<C>>
+        end,
+    do_ucwords(Rest, Seps, IsSep, <<Acc/binary, Out/binary>>).
+
+do_chunk_split(<<>>, _Len, _End, Acc) ->
+    Acc;
+do_chunk_split(Bin, Len, End, Acc) when byte_size(Bin) =< Len ->
+    <<Acc/binary, Bin/binary, End/binary>>;
+do_chunk_split(Bin, Len, End, Acc) ->
+    Chunk = binary:part(Bin, 0, Len),
+    Rest = binary:part(Bin, Len, byte_size(Bin) - Len),
+    do_chunk_split(Rest, Len, End, <<Acc/binary, Chunk/binary, End/binary>>).
+
+do_wordwrap(Str, Width, Break, Cut) ->
+    Lines = binary:split(Str, <<"\n">>, [global]),
+    Wrapped = [wrap_line(L, Width, Break, Cut) || L <- Lines],
+    iolist_to_binary(lists:join(Break, Wrapped)).
+
+wrap_line(Line, Width, _Break, _Cut) when byte_size(Line) =< Width ->
+    Line;
+wrap_line(Line, Width, Break, Cut) ->
+    Words = binary:split(Line, <<" ">>, [global]),
+    wrap_words(Words, Width, Break, Cut, <<>>, []).
+
+wrap_words([], _Width, _Break, _Cut, Cur, Acc) ->
+    iolist_to_binary(lists:reverse([Cur | Acc]));
+wrap_words([W | Rest], Width, Break, true, Cur, Acc) when byte_size(W) > Width ->
+    W1 = binary:part(W, 0, Width),
+    W2 = binary:part(W, Width, byte_size(W) - Width),
+    Acc1 =
+        case Cur of
+            <<>> -> [W1 | Acc];
+            _ -> [W1, Break, Cur | Acc]
+        end,
+    wrap_words([W2 | Rest], Width, Break, true, <<>>, Acc1);
+wrap_words([W | Rest], Width, Break, Cut, <<>>, Acc) ->
+    wrap_words(Rest, Width, Break, Cut, W, Acc);
+wrap_words([W | Rest], Width, Break, Cut, Cur, Acc) when
+    byte_size(Cur) + 1 + byte_size(W) =< Width
+->
+    wrap_words(Rest, Width, Break, Cut, <<Cur/binary, " ", W/binary>>, Acc);
+wrap_words([W | Rest], Width, Break, Cut, Cur, Acc) ->
+    wrap_words(Rest, Width, Break, Cut, W, [Break, Cur | Acc]).
+
+do_number_format(Num, Dec, DecPt, ThouSep) ->
+    Sign =
+        case Num < 0 of
+            true -> <<"-">>;
+            false -> <<>>
+        end,
+    Formatted = iolist_to_binary(io_lib:format("~.*f", [Dec, abs(Num)])),
+    {IntPart, DecPart} =
+        case binary:split(Formatted, <<".">>) of
+            [I, D] -> {I, <<DecPt/binary, D/binary>>};
+            [I] -> {I, <<>>}
+        end,
+    Grouped = group_thousands(IntPart, ThouSep),
+    <<Sign/binary, Grouped/binary, DecPart/binary>>.
+
+group_thousands(IntBin, ThouSep) ->
+    Rev = lists:reverse(binary_to_list(IntBin)),
+    Grouped = group_rev_threes(Rev, []),
+    iolist_to_binary(lists:join(ThouSep, Grouped)).
+
+group_rev_threes([], Acc) ->
+    Acc;
+group_rev_threes(L, Acc) when length(L) =< 3 ->
+    [list_to_binary(lists:reverse(L)) | Acc];
+group_rev_threes([A, B, C | Rest], Acc) ->
+    group_rev_threes(Rest, [list_to_binary([C, B, A]) | Acc]).
+
+esc_char_set(Str, Set) ->
+    iolist_to_binary([
+        case lists:member(C, Set) of
+            true -> [$\\, C];
+            false -> C
+        end
+     || <<C>> <= Str
+    ]).
+
+do_stripcslashes(<<>>, Acc) ->
+    Acc;
+do_stripcslashes(<<"\\n", R/binary>>, Acc) ->
+    do_stripcslashes(R, <<Acc/binary, $\n>>);
+do_stripcslashes(<<"\\r", R/binary>>, Acc) ->
+    do_stripcslashes(R, <<Acc/binary, $\r>>);
+do_stripcslashes(<<"\\t", R/binary>>, Acc) ->
+    do_stripcslashes(R, <<Acc/binary, $\t>>);
+do_stripcslashes(<<"\\", C, R/binary>>, Acc) ->
+    do_stripcslashes(R, <<Acc/binary, C>>);
+do_stripcslashes(<<C, R/binary>>, Acc) ->
+    do_stripcslashes(R, <<Acc/binary, C>>).
+
+do_http_build_query(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Prefix, Sep) ->
+    Parts = build_query_parts(pinchpi_array:to_list(Arr), Prefix, <<>>),
+    iolist_to_binary(lists:join(Sep, Parts));
+do_http_build_query(_, _Prefix, _Sep) ->
+    <<>>.
+
+build_query_parts([], _Prefix, _ParentKey) ->
+    [];
+build_query_parts([{K, V} | Rest], Prefix, ParentKey) ->
+    KeyBin =
+        case ParentKey of
+            <<>> when is_integer(K) -> <<Prefix/binary, (integer_to_binary(K))/binary>>;
+            <<>> -> to_bin(K);
+            _ -> <<ParentKey/binary, "[", (to_bin(K))/binary, "]">>
+        end,
+    Cur =
+        case V of
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} ->
+                build_query_parts(pinchpi_array:to_list(V), Prefix, KeyBin);
+            undefined ->
+                [];
+            _ ->
+                [
+                    <<
+                        (php_urlencode(KeyBin, urlencode))/binary,
+                        "=",
+                        (php_urlencode(to_bin(V), urlencode))/binary
+                    >>
+                ]
+        end,
+    Cur ++ build_query_parts(Rest, Prefix, ParentKey).
+
+do_basename(Path, Suffix) ->
+    Trimmed = strip_trailing_slashes(Path),
+    Base = split_after_last_slash(Trimmed),
+    {ok, HasSuf} = dispatch(<<"str_ends_with">>, [Base, Suffix]),
+    case Suffix =/= <<>> andalso HasSuf of
+        true -> binary:part(Base, 0, byte_size(Base) - byte_size(Suffix));
+        false -> Base
+    end.
+
+split_after_last_slash(Bin) ->
+    after_pos(Bin, last_slash_pos(Bin, byte_size(Bin) - 1)).
+
+after_pos(Bin, none) -> Bin;
+after_pos(Bin, Pos) -> binary:part(Bin, Pos + 1, byte_size(Bin) - Pos - 1).
+
+do_pathinfo(Path, Flags) ->
+    Dir = path_dirname(Path),
+    Base = do_basename(Path, <<>>),
+    {Ext, FileName} = split_ext(Base),
+    case Flags of
+        1 ->
+            Dir;
+        2 ->
+            Base;
+        4 ->
+            Ext;
+        8 ->
+            FileName;
+        _ ->
+            A0 = pinchpi_array:put(pinchpi_array:new(), <<"dirname">>, Dir),
+            A1 = pinchpi_array:put(A0, <<"basename">>, Base),
+            A2 =
+                case Ext of
+                    <<>> -> A1;
+                    _ -> pinchpi_array:put(A1, <<"extension">>, Ext)
+                end,
+            pinchpi_array:put(A2, <<"filename">>, FileName)
+    end.
+
+path_dirname(Path) ->
+    case last_slash_pos(Path, byte_size(Path) - 1) of
+        none -> <<".">>;
+        0 -> <<"/">>;
+        Pos -> binary:part(Path, 0, Pos)
+    end.
+
+split_ext(Base) ->
+    case find_last_dot(Base, byte_size(Base) - 1) of
+        none ->
+            {<<>>, Base};
+        Pos ->
+            {after_pos(Base, Pos), binary:part(Base, 0, Pos)}
+    end.
+
+find_last_dot(_Bin, Pos) when Pos < 0 ->
+    none;
+find_last_dot(Bin, Pos) ->
+    case binary:at(Bin, Pos) of
+        $. -> Pos;
+        _ -> find_last_dot(Bin, Pos - 1)
+    end.
+
+check_ctype(<<>>, _Pred) ->
+    false;
+check_ctype(Bin, Pred) when is_binary(Bin) ->
+    lists:all(Pred, binary_to_list(Bin));
+check_ctype(_, _Pred) ->
+    false.
+
+is_alnum(C) ->
+    (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z).

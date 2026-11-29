@@ -90,9 +90,39 @@ call(<<"array_walk">>, [ArrArg, CbArg], Ctx) ->
             walk_array_items(pinchpi_array:to_list(Arr), Cb, Ctx1)
         end)
     end);
+call(Name, [PatArg, SubjArg, MatchesArg | _], Ctx) when
+    Name =:= <<"preg_match">> orelse Name =:= <<"preg_match_all">>
+->
+    eval_no_throw([PatArg, SubjArg], Ctx, fun([{_, Pat}, {_, Subj}], Ctx1) ->
+        {Ret, Matches} =
+            case {Name, is_binary(Pat), is_binary(Subj)} of
+                {<<"preg_match">>, true, true} ->
+                    pinchpi_lib_pcre:preg_match_with_matches(Pat, Subj);
+                {<<"preg_match_all">>, true, true} ->
+                    pinchpi_lib_pcre:preg_match_all_with_matches(Pat, Subj);
+                _ ->
+                    {false, pinchpi_array:new()}
+            end,
+        {Ret, maybe_update_var(MatchesArg, Matches, Ctx1)}
+    end);
+call(<<"preg_replace">>, [PatArg, RepArg, SubjArg, _LimArg, CountArg | _], Ctx) ->
+    eval_no_throw([PatArg, RepArg, SubjArg], Ctx, fun([{_, P}, {_, R}, {_, S}], Ctx1) ->
+        {Res, Cnt} = pinchpi_lib_pcre:preg_replace_with_count(P, R, S),
+        {Res, maybe_update_var(CountArg, Cnt, Ctx1)}
+    end);
 call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
     eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
         {Sorted, Ctx2} = pinchpi_lib_array:usort_with(Arr, Cmp, Ctx1),
+        {true, maybe_update_var(FirstArg, Sorted, Ctx2)}
+    end);
+call(<<"uasort">>, [FirstArg, CmpArg], Ctx) ->
+    eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
+        {Sorted, Ctx2} = pinchpi_lib_array:uasort_with(Arr, Cmp, Ctx1),
+        {true, maybe_update_var(FirstArg, Sorted, Ctx2)}
+    end);
+call(<<"uksort">>, [FirstArg, CmpArg], Ctx) ->
+    eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
+        {Sorted, Ctx2} = pinchpi_lib_array:uksort_with(Arr, Cmp, Ctx1),
         {true, maybe_update_var(FirstArg, Sorted, Ctx2)}
     end);
 call(Name, [FirstArg | _] = ArgNodes, Ctx) when
@@ -102,6 +132,8 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
         Name =:= <<"sort">> orelse Name =:= <<"rsort">> orelse
         Name =:= <<"ksort">> orelse Name =:= <<"krsort">> orelse
         Name =:= <<"asort">> orelse Name =:= <<"arsort">> orelse
+        Name =:= <<"shuffle">> orelse Name =:= <<"natsort">> orelse
+        Name =:= <<"natcasesort">> orelse
         Name =:= <<"reset">> orelse Name =:= <<"next">> orelse
         Name =:= <<"prev">> orelse Name =:= <<"end">>
 ->

@@ -43,16 +43,6 @@ dispatch(<<"get_class">>, [_]) ->
     {ok, false};
 dispatch(<<"gettype">>, [V]) ->
     {ok, php_type(V)};
-dispatch(<<"preg_match">>, [Pattern, Subject]) when is_binary(Pattern) andalso is_binary(Subject) ->
-    {ok, preg_match(Pattern, Subject)};
-dispatch(<<"preg_replace">>, [Pattern, Replacement, Subject]) when
-    is_binary(Pattern) andalso is_binary(Replacement) andalso is_binary(Subject)
-->
-    {Regex, Opts} = parse_pcre(Pattern),
-    {ok,
-        iolist_to_binary(
-            re:replace(Subject, Regex, Replacement, [global, {return, binary} | Opts])
-        )};
 dispatch(<<"error_reporting">>, []) ->
     Cur =
         case erlang:get(pinchpi_error_reporting) of
@@ -234,35 +224,6 @@ php_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}) -> <<"array">>;
 php_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'}) -> <<"object">>;
 php_type(#{'__struct__' := 'Elixir.PinchPi.Runtime.Resource'}) -> <<"resource">>;
 php_type(_) -> <<"unknown type">>.
-
--spec preg_match(binary(), binary()) -> 0 | 1.
-preg_match(Pattern, Subject) ->
-    {Regex, Opts} = parse_pcre(Pattern),
-    case re:run(Subject, Regex, Opts) of
-        {match, _} -> 1;
-        nomatch -> 0
-    end.
-
--spec parse_pcre(binary()) -> {binary(), [term()]}.
-parse_pcre(<<Delim, Rest/binary>>) ->
-    case binary:split(Rest, <<Delim>>, [global]) of
-        [Regex, Modifiers] -> {Regex, pcre_opts(Modifiers)};
-        _ -> {<<Delim, Rest/binary>>, []}
-    end;
-parse_pcre(Pattern) ->
-    {Pattern, []}.
-
--spec pcre_opts(binary()) -> [term()].
-pcre_opts(Mods) ->
-    pcre_opts(Mods, []).
-
--spec pcre_opts(binary(), [term()]) -> [term()].
-pcre_opts(<<$i, R/binary>>, Acc) -> pcre_opts(R, [caseless | Acc]);
-pcre_opts(<<$m, R/binary>>, Acc) -> pcre_opts(R, [multiline | Acc]);
-pcre_opts(<<$s, R/binary>>, Acc) -> pcre_opts(R, [dotall | Acc]);
-pcre_opts(<<$u, R/binary>>, Acc) -> pcre_opts(R, [unicode | Acc]);
-pcre_opts(<<_, R/binary>>, Acc) -> pcre_opts(R, Acc);
-pcre_opts(<<>>, Acc) -> Acc.
 
 -spec var_dump([term()], pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
 var_dump(Args, Ctx) ->

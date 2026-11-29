@@ -66,7 +66,12 @@ is_stream_builtin(Name) ->
         <<"stat">>,
         <<"lstat">>,
         <<"rename">>,
-        <<"tempnam">>
+        <<"tempnam">>,
+        <<"flock">>,
+        <<"fflush">>,
+        <<"ftruncate">>,
+        <<"readfile">>,
+        <<"move_uploaded_file">>
     ]).
 
 -spec dispatch(binary(), [term()], pinchpi_context:ctx()) ->
@@ -599,6 +604,21 @@ dispatch(<<"is_dir">>, [Path], Ctx) when is_binary(Path) ->
             {FsMod, FsOpts} = fs_cfg(Ctx),
             {ok, pinchpi_fs:is_dir(FsMod, Path, FsOpts), Ctx}
     end;
+dispatch(<<"flock">>, _, Ctx) ->
+    {ok, true, Ctx};
+dispatch(<<"fflush">>, _, Ctx) ->
+    {ok, true, Ctx};
+dispatch(<<"ftruncate">>, _, Ctx) ->
+    {ok, true, Ctx};
+dispatch(<<"readfile">>, [Path | _], Ctx) when is_binary(Path) ->
+    case dispatch(<<"file_get_contents">>, [Path], Ctx) of
+        {ok, Bin, Ctx1} when is_binary(Bin) ->
+            {ok, byte_size(Bin), pinchpi_context:write_output(Ctx1, Bin)};
+        {ok, _, Ctx1} ->
+            {ok, false, Ctx1}
+    end;
+dispatch(<<"move_uploaded_file">>, [From, To], Ctx) when is_binary(From), is_binary(To) ->
+    dispatch(<<"rename">>, [From, To], Ctx);
 dispatch(_, _, Ctx) ->
     {ok, false, Ctx}.
 

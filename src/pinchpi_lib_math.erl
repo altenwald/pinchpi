@@ -76,6 +76,18 @@ dispatch(<<"bindec">>, [S]) when is_binary(S) ->
     parse_base_int(S, 2);
 dispatch(<<"octdec">>, [S]) when is_binary(S) ->
     parse_base_int(S, 8);
+dispatch(<<"fmod">>, [X, Y]) when is_number(X), is_number(Y), Y =/= 0 ->
+    {ok, float(X) - float(trunc(float(X) / float(Y))) * float(Y)};
+dispatch(<<"log10">>, [X]) when is_number(X), X > 0 ->
+    {ok, math:log10(float(X))};
+dispatch(<<"is_nan">>, [V]) ->
+    {ok, V =:= nan};
+dispatch(<<"is_finite">>, [V]) when is_number(V) ->
+    {ok, true};
+dispatch(<<"is_finite">>, _) ->
+    {ok, false};
+dispatch(<<"is_infinite">>, [V]) ->
+    {ok, V =:= infinity orelse V =:= neg_infinity};
 dispatch(_, _) ->
     error.
 

@@ -23,9 +23,14 @@ dispatch_chain(Name, Args, Ctx) ->
         true ->
             pinchpi_lib_stream:dispatch(Name, Args, Ctx);
         false ->
-            case dispatch_ctx(Name, Args, Ctx) of
-                {ok, _, _} = Hit -> Hit;
-                error -> dispatch_stateless(Name, Args, Ctx)
+            case pinchpi_lib_pcre:dispatch_ctx(Name, Args, Ctx) of
+                {ok, _, _} = Hit ->
+                    Hit;
+                error ->
+                    case dispatch_ctx(Name, Args, Ctx) of
+                        {ok, _, _} = Hit -> Hit;
+                        error -> dispatch_stateless(Name, Args, Ctx)
+                    end
             end
     end.
 
@@ -37,6 +42,9 @@ dispatch_stateless(Name, Args, Ctx) ->
             [
                 fun pinchpi_lib_string:dispatch/2,
                 fun pinchpi_lib_math:dispatch/2,
+                fun pinchpi_lib_crypto:dispatch/2,
+                fun pinchpi_lib_date:dispatch/2,
+                fun pinchpi_lib_sys:dispatch/2,
                 fun pinchpi_lib_misc:dispatch/2
             ],
             Name,
@@ -454,6 +462,61 @@ dispatch_ctx(<<"vsprintf">>, [Fmt, Args], Ctx) when is_binary(Fmt) ->
 dispatch_ctx(<<"class_exists">>, [Name | Rest], Ctx) when is_binary(Name) ->
     Ctx1 = maybe_autoload(autoload_opt(Rest), Name, Ctx),
     {ok, pinchpi_context:get_class(Ctx1, Name) =/= error, Ctx1};
+dispatch_ctx(<<"compact">>, Args, Ctx) ->
+    Frame = pinchpi_context:current_frame(Ctx),
+    {ok, build_compact(Args, Frame, pinchpi_array:new()), Ctx};
+dispatch_ctx(<<"get_object_vars">>, [Obj], Ctx) ->
+    case Obj of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} ->
+            {ok, pinchpi_object:object_to_php_array(Obj, Ctx), Ctx};
+        _ ->
+            {ok, pinchpi_array:new(), Ctx}
+    end;
+dispatch_ctx(<<"property_exists">>, [ObjOrCls, Prop], Ctx) when is_binary(Prop) ->
+    {ok, check_prop_exists(ObjOrCls, Prop, Ctx), Ctx};
+dispatch_ctx(<<"extension_loaded">>, [Ext], Ctx) when is_binary(Ext) ->
+    {ok, lists:member(string:lowercase(Ext), loaded_extensions()), Ctx};
+dispatch_ctx(<<"get_loaded_extensions">>, _, Ctx) ->
+    Arr = lists:foldl(
+        fun(E, A) -> pinchpi_array:append(A, E) end,
+        pinchpi_array:new(),
+        loaded_extensions()
+    ),
+    {ok, Arr, Ctx};
+dispatch_ctx(<<"is_countable">>, [Val], Ctx) ->
+    IsC =
+        pinchpi_struct:is_struct(Val, 'Elixir.PinchPi.Runtime.Array') orelse
+            (pinchpi_struct:is_struct(Val, 'Elixir.PinchPi.Runtime.Object') andalso
+                pinchpi_object:is_subclass_or_impl(maps:get(class, Val), <<"Countable">>, Ctx)),
+    {ok, IsC, Ctx};
+dispatch_ctx(<<"is_integer">>, [Val], Ctx) ->
+    {ok, is_integer(Val), Ctx};
+dispatch_ctx(
+    <<"spl_object_id">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := Id}], Ctx
+) ->
+    {ok, Id, Ctx};
+dispatch_ctx(<<"error_get_last">>, [], Ctx) ->
+    {ok, undefined, Ctx};
+dispatch_ctx(<<"json_last_error">>, [], Ctx) ->
+    {ok, 0, Ctx};
+dispatch_ctx(<<"json_last_error_msg">>, [], Ctx) ->
+    {ok, <<"No error">>, Ctx};
+dispatch_ctx(<<"setcookie">>, _, Ctx) ->
+    {ok, true, Ctx};
+dispatch_ctx(<<"headers_sent">>, _, Ctx) ->
+    {ok, false, Ctx};
+dispatch_ctx(<<"header_remove">>, _, Ctx) ->
+    {ok, undefined, Ctx};
+dispatch_ctx(<<"headers_list">>, [], Ctx) ->
+    {ok, pinchpi_array:new(), Ctx};
+dispatch_ctx(<<"md5_file">>, [Path | Rest], Ctx) when is_binary(Path) ->
+    sandbox_hash_file(<<"md5">>, Path, Rest, Ctx);
+dispatch_ctx(<<"sha1_file">>, [Path | Rest], Ctx) when is_binary(Path) ->
+    sandbox_hash_file(<<"sha1">>, Path, Rest, Ctx);
+dispatch_ctx(<<"hash_file">>, [Algo, Path | Rest], Ctx) when
+    is_binary(Algo) andalso is_binary(Path)
+->
+    sandbox_hash_file(Algo, Path, Rest, Ctx);
 dispatch_ctx(<<"spl_autoload_register">>, Args, Ctx) ->
     {Cb, Prepend} =
         case Args of
@@ -1108,7 +1171,158 @@ builtin_names() ->
         <<"tan">>,
         <<"log">>,
         <<"exp">>,
-        <<"base_convert">>
+        <<"base_convert">>,
+        <<"fmod">>,
+        <<"log10">>,
+        <<"is_nan">>,
+        <<"is_finite">>,
+        <<"is_infinite">>,
+        <<"preg_match">>,
+        <<"preg_match_all">>,
+        <<"preg_replace">>,
+        <<"preg_replace_callback">>,
+        <<"preg_split">>,
+        <<"preg_quote">>,
+        <<"urlencode">>,
+        <<"urldecode">>,
+        <<"constant">>,
+        <<"mktime">>,
+        <<"gmmktime">>,
+        <<"date">>,
+        <<"gmdate">>,
+        <<"strtotime">>,
+        <<"microtime">>,
+        <<"date_default_timezone_get">>,
+        <<"getdate">>,
+        <<"checkdate">>,
+        <<"timezone_identifiers_list">>,
+        <<"timezone_offset_get">>,
+        <<"timezone_transitions_get">>,
+        <<"md5">>,
+        <<"md5_file">>,
+        <<"sha1">>,
+        <<"sha1_file">>,
+        <<"crc32">>,
+        <<"hash">>,
+        <<"hash_hmac">>,
+        <<"hash_file">>,
+        <<"hash_equals">>,
+        <<"hash_init">>,
+        <<"hash_update">>,
+        <<"hash_final">>,
+        <<"hash_algos">>,
+        <<"hash_hmac_algos">>,
+        <<"random_bytes">>,
+        <<"random_int">>,
+        <<"mt_rand">>,
+        <<"rand">>,
+        <<"password_hash">>,
+        <<"password_verify">>,
+        <<"password_needs_rehash">>,
+        <<"crypt">>,
+        <<"htmlspecialchars">>,
+        <<"htmlspecialchars_decode">>,
+        <<"strip_tags">>,
+        <<"base64_encode">>,
+        <<"base64_decode">>,
+        <<"quoted_printable_encode">>,
+        <<"quoted_printable_decode">>,
+        <<"chop">>,
+        <<"stristr">>,
+        <<"str_ireplace">>,
+        <<"strripos">>,
+        <<"strspn">>,
+        <<"strcspn">>,
+        <<"strpbrk">>,
+        <<"substr_replace">>,
+        <<"substr_compare">>,
+        <<"strnatcasecmp">>,
+        <<"ucwords">>,
+        <<"chunk_split">>,
+        <<"wordwrap">>,
+        <<"number_format">>,
+        <<"addcslashes">>,
+        <<"stripcslashes">>,
+        <<"escapeshellarg">>,
+        <<"escapeshellcmd">>,
+        <<"http_build_query">>,
+        <<"basename">>,
+        <<"pathinfo">>,
+        <<"ctype_digit">>,
+        <<"ctype_upper">>,
+        <<"ctype_alnum">>,
+        <<"ctype_print">>,
+        <<"mb_internal_encoding">>,
+        <<"mb_convert_encoding">>,
+        <<"mb_check_encoding">>,
+        <<"mb_strtolower">>,
+        <<"mb_stripos">>,
+        <<"mb_detect_encoding">>,
+        <<"mb_list_encodings">>,
+        <<"mb_substitute_character">>,
+        <<"mb_scrub">>,
+        <<"sizeof">>,
+        <<"array_unshift">>,
+        <<"array_fill_keys">>,
+        <<"array_intersect_key">>,
+        <<"array_diff_key">>,
+        <<"array_intersect_assoc">>,
+        <<"array_diff_assoc">>,
+        <<"array_replace">>,
+        <<"array_replace_recursive">>,
+        <<"array_column">>,
+        <<"array_change_key_case">>,
+        <<"array_rand">>,
+        <<"uasort">>,
+        <<"uksort">>,
+        <<"shuffle">>,
+        <<"natsort">>,
+        <<"natcasesort">>,
+        <<"compact">>,
+        <<"get_object_vars">>,
+        <<"property_exists">>,
+        <<"get_class_methods">>,
+        <<"get_class_vars">>,
+        <<"extension_loaded">>,
+        <<"get_loaded_extensions">>,
+        <<"is_countable">>,
+        <<"is_integer">>,
+        <<"spl_object_id">>,
+        <<"error_get_last">>,
+        <<"json_last_error">>,
+        <<"json_last_error_msg">>,
+        <<"setcookie">>,
+        <<"headers_sent">>,
+        <<"header_remove">>,
+        <<"headers_list">>,
+        <<"version_compare">>,
+        <<"gzencode">>,
+        <<"gzdecode">>,
+        <<"gzcompress">>,
+        <<"gzuncompress">>,
+        <<"gzdeflate">>,
+        <<"gzinflate">>,
+        <<"ip2long">>,
+        <<"long2ip">>,
+        <<"inet_pton">>,
+        <<"inet_ntop">>,
+        <<"filter_var">>,
+        <<"pack">>,
+        <<"unpack">>,
+        <<"php_uname">>,
+        <<"gethostname">>,
+        <<"getmypid">>,
+        <<"zend_version">>,
+        <<"sleep">>,
+        <<"ignore_user_abort">>,
+        <<"clearstatcache">>,
+        <<"get_html_translation_table">>,
+        <<"sscanf">>,
+        <<"flock">>,
+        <<"fflush">>,
+        <<"ftruncate">>,
+        <<"readfile">>,
+        <<"move_uploaded_file">>
     ].
 
 do_trigger_error(Msg, Level, Ctx) ->
@@ -1977,6 +2191,81 @@ maybe_autoload(true, Name, Ctx) ->
     Ctx1;
 maybe_autoload(false, _Name, Ctx) ->
     Ctx.
+
+build_compact([], _Frame, Acc) ->
+    Acc;
+build_compact([Name | Rest], Frame, Acc) when is_binary(Name) ->
+    Acc1 =
+        case maps:find(Name, Frame) of
+            {ok, V} -> pinchpi_array:put(Acc, Name, V);
+            error -> Acc
+        end,
+    build_compact(Rest, Frame, Acc1);
+build_compact([#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr | Rest], Frame, Acc) ->
+    Acc1 = build_compact(pinchpi_array:values(Arr), Frame, Acc),
+    build_compact(Rest, Frame, Acc1);
+build_compact([_ | Rest], Frame, Acc) ->
+    build_compact(Rest, Frame, Acc).
+
+check_prop_exists(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj, Prop, Ctx
+) ->
+    Arr = pinchpi_object:object_to_php_array(Obj, Ctx),
+    case pinchpi_array:find(Arr, Prop) of
+        {ok, _} -> true;
+        error -> class_has_prop_def(Cls, Prop, Ctx)
+    end;
+check_prop_exists(Cls, Prop, Ctx) when is_binary(Cls) ->
+    class_has_prop_def(Cls, Prop, Ctx);
+check_prop_exists(_, _, _) ->
+    false.
+
+class_has_prop_def(Cls, Prop, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Members} = Def} ->
+            Found = lists:any(
+                fun
+                    (#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N}) -> N =:= Prop;
+                    (_) -> false
+                end,
+                Members
+            ),
+            case Found of
+                true ->
+                    true;
+                false ->
+                    case maps:get(extends, Def, undefined) of
+                        P when is_binary(P) -> class_has_prop_def(P, Prop, Ctx);
+                        _ -> false
+                    end
+            end;
+        error ->
+            false
+    end.
+
+loaded_extensions() ->
+    [
+        <<"core">>,
+        <<"standard">>,
+        <<"pcre">>,
+        <<"json">>,
+        <<"hash">>,
+        <<"date">>,
+        <<"ctype">>,
+        <<"mbstring">>,
+        <<"zlib">>,
+        <<"filter">>,
+        <<"spl">>,
+        <<"reflection">>
+    ].
+
+sandbox_hash_file(Algo, Path, Rest, Ctx) ->
+    case pinchpi_lib_stream:dispatch(<<"file_get_contents">>, [Path], Ctx) of
+        {ok, Bin, Ctx1} when is_binary(Bin) ->
+            {ok, pinchpi_lib_crypto:hash_bytes(Algo, Bin, Rest), Ctx1};
+        {ok, _, Ctx1} ->
+            {ok, false, Ctx1}
+    end.
 
 php_date_diff(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := RefA},
