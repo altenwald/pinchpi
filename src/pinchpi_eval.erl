@@ -3680,13 +3680,19 @@ stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.Param'} = N, File, Dir, Us
         N
     );
 stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = N, File, Dir, Use) ->
-    maps:map(
+    N1 = maps:map(
         fun
             (return_type, V) when is_binary(V) -> resolve_type_hint(V, Use);
             (_K, V) -> stamp_file_node(V, File, Dir, Use)
         end,
         N
-    );
+    ),
+    case N1 of
+        #{body := Body} when is_map(Body) ->
+            N1#{body := Body#{has_yield => pinchpi_generator:has_yield(Body)}};
+        _ ->
+            N1
+    end;
 stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.CatchClause'} = N, File, Dir, Use) ->
     maps:map(
         fun

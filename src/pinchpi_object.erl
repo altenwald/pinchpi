@@ -1900,18 +1900,31 @@ obj_is_referenced(ObjId, Ctx) ->
 
 has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}) ->
     true;
+has_obj_id(_ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'}) ->
+    false;
+has_obj_id(_ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'}) ->
+    false;
+has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems}) ->
+    has_obj_id_map(ObjId, maps:iterator(Elems));
 has_obj_id(ObjId, Map) when is_map(Map) ->
-    maps:fold(
-        fun(_K, V, Acc) -> Acc orelse has_obj_id(ObjId, V) end,
-        false,
-        Map
-    );
+    has_obj_id_map(ObjId, maps:iterator(Map));
 has_obj_id(ObjId, List) when is_list(List) ->
     lists:any(fun(E) -> has_obj_id(ObjId, E) end, List);
 has_obj_id(ObjId, Tuple) when is_tuple(Tuple) ->
     has_obj_id(ObjId, tuple_to_list(Tuple));
 has_obj_id(_, _) ->
     false.
+
+has_obj_id_map(ObjId, Iter) ->
+    case maps:next(Iter) of
+        none ->
+            false;
+        {_K, V, Next} ->
+            case has_obj_id(ObjId, V) of
+                true -> true;
+                false -> has_obj_id_map(ObjId, Next)
+            end
+    end.
 
 -spec run_constructor(
     pinchpi_struct:struct_map(),

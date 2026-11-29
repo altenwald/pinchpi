@@ -8,6 +8,8 @@
 ]).
 
 -spec has_yield(term()) -> boolean().
+has_yield(#{has_yield := B}) ->
+    B;
 has_yield(#{'__struct__' := 'Elixir.PinchPi.AST.UnaryOp', op := yield}) ->
     true;
 has_yield(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := yield_kv}) ->

@@ -13,8 +13,24 @@
 -spec call(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 call(Name, Args, Ctx) when is_binary(Name) ->
-    Lower = string:trim(string:lowercase(Name), leading, [$\\]),
+    Lower = ascii_lower(trim_leading_bs(Name)),
     dispatch_chain(Lower, Args, Ctx).
+
+trim_leading_bs(<<"\\", Rest/binary>>) -> trim_leading_bs(Rest);
+trim_leading_bs(Bin) -> Bin.
+
+ascii_lower(Bin) ->
+    case has_ascii_upper(Bin) of
+        false -> Bin;
+        true -> <<<<(ascii_low_byte(B))>> || <<B>> <= Bin>>
+    end.
+
+has_ascii_upper(<<B, _/binary>>) when B >= $A, B =< $Z -> true;
+has_ascii_upper(<<_, Rest/binary>>) -> has_ascii_upper(Rest);
+has_ascii_upper(<<>>) -> false.
+
+ascii_low_byte(B) when B >= $A, B =< $Z -> B + 32;
+ascii_low_byte(B) -> B.
 
 -spec dispatch_chain(binary(), [term()], pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
@@ -1753,14 +1769,14 @@ ns_op(qualify, <<"\\", Rest/binary>>, _Ns, _) ->
 ns_op(qualify, Name, Ns, _) ->
     <<Ns/binary, "\\", Name/binary>>;
 ns_op(lookup, <<"\\", Rest/binary>>, _Ns, Map) ->
-    maps:find(string:lowercase(Rest), Map);
+    maps:find(ascii_lower(Rest), Map);
 ns_op(lookup, Name, <<>>, Map) ->
-    maps:find(string:lowercase(Name), Map);
+    maps:find(ascii_lower(Name), Map);
 ns_op(lookup, Name, Ns, Map) ->
-    Qualified = string:lowercase(<<Ns/binary, "\\", Name/binary>>),
+    Qualified = ascii_lower(<<Ns/binary, "\\", Name/binary>>),
     case maps:find(Qualified, Map) of
         {ok, _} = Hit -> Hit;
-        error -> maps:find(string:lowercase(Name), Map)
+        error -> maps:find(ascii_lower(Name), Map)
     end.
 
 -spec handler_op({push, term()} | pop | get | clear, exception | error) -> term().
