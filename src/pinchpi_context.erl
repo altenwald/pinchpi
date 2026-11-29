@@ -282,6 +282,7 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | {read_stdin, term()}
     | get_stderr
     | get_env
+    | get_current_ns
     | list_classes
     | list_funcs,
     ctx()
@@ -298,6 +299,8 @@ io_op(get_stderr, #ctx{io_mod = IoMod, io_state = IoState}) ->
     pinchpi_io:get_stderr(IoMod, IoState);
 io_op(get_env, #ctx{env = Env}) ->
     Env;
+io_op(get_current_ns, #ctx{current_ns = Ns}) ->
+    Ns;
 io_op(list_classes, #ctx{classes = Classes}) ->
     [
         maps:get(name, Def, K)

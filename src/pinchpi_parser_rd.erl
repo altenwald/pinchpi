@@ -349,7 +349,7 @@ parse_stmt([{t_namespace, _}, {t_ns_separator, _} | _] = Tokens) ->
 parse_stmt([{t_namespace, Line} | Rest]) ->
     parse_namespace(Rest, Line);
 parse_stmt([{t_use, _} | Rest]) ->
-    {[], skip_until_semi(Rest)};
+    parse_use_stmt(Rest);
 parse_stmt([{t_for, Line} | Rest]) ->
     parse_for(Rest, Line);
 parse_stmt([{t_foreach, Line} | Rest]) ->
@@ -761,3 +761,68 @@ skip_parens([], _D) -> syntax_error([]).
 skip_until_semi([{';', _} | Rest]) -> Rest;
 skip_until_semi([_ | Rest]) -> skip_until_semi(Rest);
 skip_until_semi([]) -> [].
+
+parse_use_stmt([{t_function, _} | Rest]) ->
+    {[], skip_until_semi(Rest)};
+parse_use_stmt([{t_const, _} | Rest]) ->
+    {[], skip_until_semi(Rest)};
+parse_use_stmt(Tokens) ->
+    {Imports, Rest} = parse_use_list(Tokens, []),
+    Rest1 = expect_stmt_end(Rest),
+    case Imports of
+        [] -> {[], Rest1};
+        _ -> {#{kind => use_imports, imports => Imports}, Rest1}
+    end.
+
+parse_use_list(Tokens, Acc) ->
+    {Name, Rest} = parse_name(Tokens),
+    CleanName = string:trim(Name, leading, [$\\]),
+    case Rest of
+        [{'{', _} | R1] ->
+            {GroupImports, R2} = parse_use_group(CleanName, R1, []),
+            {lists:reverse(Acc) ++ GroupImports, R2};
+        [{t_as, _}, {t_string, _, Alias} | R1] ->
+            Acc1 = [{Alias, <<"\\", CleanName/binary>>} | Acc],
+            parse_use_list_next(R1, Acc1);
+        _ ->
+            Alias = last_ns_part(CleanName),
+            Acc1 = [{Alias, <<"\\", CleanName/binary>>} | Acc],
+            parse_use_list_next(Rest, Acc1)
+    end.
+
+parse_use_list_next([{',', _} | Rest], Acc) ->
+    parse_use_list(Rest, Acc);
+parse_use_list_next(Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
+
+parse_use_group(_Prefix, [{'}', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_use_group(Prefix, [{Tag, _} | Rest], Acc) when Tag =:= t_function; Tag =:= t_const ->
+    {_Name, R1} = parse_name(Rest),
+    R2 = skip_use_alias(R1),
+    parse_use_group_next(Prefix, R2, Acc);
+parse_use_group(Prefix, Tokens, Acc) ->
+    {Sub, Rest} = parse_name(Tokens),
+    Full = <<Prefix/binary, Sub/binary>>,
+    {Alias, R1} =
+        case Rest of
+            [{t_as, _}, {t_string, _, A} | R] -> {A, R};
+            _ -> {last_ns_part(Sub), Rest}
+        end,
+    parse_use_group_next(Prefix, R1, [{Alias, <<"\\", Full/binary>>} | Acc]).
+
+parse_use_group_next(Prefix, [{',', _} | Rest], Acc) ->
+    parse_use_group(Prefix, Rest, Acc);
+parse_use_group_next(_Prefix, [{'}', _} | Rest], Acc) ->
+    {lists:reverse(Acc), Rest};
+parse_use_group_next(_Prefix, Rest, Acc) ->
+    {lists:reverse(Acc), Rest}.
+
+skip_use_alias([{t_as, _}, {t_string, _, _} | Rest]) -> Rest;
+skip_use_alias(Rest) -> Rest.
+
+last_ns_part(Name) ->
+    case binary:split(Name, <<"\\">>, [global]) of
+        [] -> Name;
+        Parts -> lists:last(Parts)
+    end.

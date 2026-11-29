@@ -44,8 +44,10 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
         end
     end.
 
-run_validated(AST, Opts) ->
-    erlang:put(pinchpi_current_file, maps:get(file, Opts, maps:get(filename, Opts, <<"/eval">>))),
+run_validated(AST0, Opts) ->
+    EntryFile = maps:get(file, Opts, maps:get(filename, Opts, <<"/eval">>)),
+    erlang:put(pinchpi_current_file, EntryFile),
+    AST = stamp_file(AST0, EntryFile),
     erlang:put(pinchpi_obj_id_counter, 0),
     erlang:put(pinchpi_free_obj_ids, []),
     init_ini_opts(Opts),
@@ -3194,7 +3196,7 @@ eval_included_in_stack(Kind, FilePath, Bin, Ctx) ->
             atom_to_binary(Kind),
             Line,
             [],
-            fun() -> eval_included_bin(Bin, Ctx) end
+            fun() -> eval_included_bin(FilePath, Bin, Ctx) end
         )
     after
         erlang:put(pinchpi_current_file, PrevFile)
@@ -3517,17 +3519,229 @@ throw_php_error(Cls, Msg, Ctx) ->
         end,
     {{throw, ErrObj}, Ctx1}.
 
--spec eval_included_bin(binary(), pinchpi_context:ctx()) -> {term(), pinchpi_context:ctx()}.
-eval_included_bin(Bin, Ctx) ->
+-spec eval_included_bin(binary(), binary(), pinchpi_context:ctx()) ->
+    {term(), pinchpi_context:ctx()}.
+eval_included_bin(FilePath, Bin, Ctx) ->
     case pinchpi_parser:parse(Bin) of
-        {ok, AST} ->
-            case eval_stmts(AST, Ctx) of
-                {{return, V}, Ctx1} -> {V, Ctx1};
-                {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-                {_, Ctx1} -> {1, Ctx1}
-            end;
+        {ok, AST0} ->
+            AST = stamp_file(AST0, FilePath),
+            PrevNs = pinchpi_context:io_op(get_current_ns, Ctx),
+            Ctx0 = hoist_functions(AST, pinchpi_context:set_current_ns(Ctx, <<>>)),
+            {Res, Ctx1} =
+                case eval_stmts(AST, Ctx0) of
+                    {{return, V}, C1} -> {V, C1};
+                    {{throw, _} = Sig, C1} -> {Sig, C1};
+                    {_, C1} -> {1, C1}
+                end,
+            {Res, pinchpi_context:set_current_ns(Ctx1, PrevNs)};
         {error, _} ->
             {false, Ctx}
+    end.
+
+-spec stamp_file(term(), binary()) -> term().
+stamp_file(AST, FilePath) when is_list(AST) ->
+    {AST1, _} = stamp_stmts(AST, FilePath, dir_for_file(FilePath), #{}),
+    AST1;
+stamp_file(AST, FilePath) ->
+    stamp_file_node(AST, FilePath, dir_for_file(FilePath), #{}).
+
+dir_for_file(<<"/eval">>) -> <<"/">>;
+dir_for_file(FilePath) -> filename:dirname(FilePath).
+
+stamp_stmts([], _File, _Dir, UseMap) ->
+    {[], UseMap};
+stamp_stmts([#{kind := use_imports, imports := Pairs} | Rest], File, Dir, UseMap) ->
+    UseMap1 = lists:foldl(
+        fun({Alias, Fqn}, Acc) -> Acc#{string:lowercase(Alias) => Fqn} end,
+        UseMap,
+        Pairs
+    ),
+    stamp_stmts(Rest, File, Dir, UseMap1);
+stamp_stmts(
+    [#{'__struct__' := 'Elixir.PinchPi.AST.NamespaceStmt', body := Body} = N | Rest],
+    File,
+    Dir,
+    _UseMap
+) ->
+    UseMap0 = #{},
+    {Body1, UseMap1} =
+        case Body of
+            B when is_list(B) -> stamp_stmts(B, File, Dir, UseMap0);
+            _ -> {Body, UseMap0}
+        end,
+    N1 = N#{body := Body1},
+    {Rest1, UseMap2} = stamp_stmts(Rest, File, Dir, UseMap1),
+    {[N1 | Rest1], UseMap2};
+stamp_stmts([Stmt | Rest], File, Dir, UseMap) ->
+    Stmt1 = stamp_file_node(Stmt, File, Dir, UseMap),
+    {Rest1, UseMap1} = stamp_stmts(Rest, File, Dir, UseMap),
+    {[Stmt1 | Rest1], UseMap1}.
+
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := file_c} = N, File, _Dir, _Use
+) ->
+    N#{kind := string, value := File};
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := dir_c} = N, _File, Dir, _Use
+) ->
+    N#{kind := string, value := Dir};
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticCall', class := Cls} = N, File, Dir, Use
+) when
+    is_binary(Cls)
+->
+    stamp_class_ref_node(N, File, Dir, Use);
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.StaticAccess', class := Cls} = N, File, Dir, Use
+) when
+    is_binary(Cls)
+->
+    stamp_class_ref_node(N, File, Dir, Use);
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.NewExpr', class := Cls} = N, File, Dir, Use
+) when
+    is_binary(Cls)
+->
+    stamp_class_ref_node(N, File, Dir, Use);
+stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.ClassDef'} = N, File, Dir, Use) ->
+    maps:map(
+        fun
+            (extends, V) when is_binary(V) -> resolve_use_name(V, Use);
+            (implements, Vs) when is_list(Vs) -> [resolve_use_name(V, Use) || V <- Vs];
+            (_K, V) -> stamp_file_node(V, File, Dir, Use)
+        end,
+        N
+    );
+stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.InterfaceDef'} = N, File, Dir, Use) ->
+    maps:map(
+        fun
+            (extends, Vs) when is_list(Vs) -> [resolve_use_name(V, Use) || V <- Vs];
+            (_K, V) -> stamp_file_node(V, File, Dir, Use)
+        end,
+        N
+    );
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.TraitUse', traits := Ts} = N, _File, _Dir, Use
+) when
+    is_list(Ts)
+->
+    N#{traits := [resolve_use_name(T, Use) || T <- Ts]};
+stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.Param'} = N, File, Dir, Use) ->
+    maps:map(
+        fun
+            (type, V) when is_binary(V) -> resolve_type_hint(V, Use);
+            (_K, V) -> stamp_file_node(V, File, Dir, Use)
+        end,
+        N
+    );
+stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = N, File, Dir, Use) ->
+    maps:map(
+        fun
+            (return_type, V) when is_binary(V) -> resolve_type_hint(V, Use);
+            (_K, V) -> stamp_file_node(V, File, Dir, Use)
+        end,
+        N
+    );
+stamp_file_node(#{'__struct__' := 'Elixir.PinchPi.AST.CatchClause'} = N, File, Dir, Use) ->
+    maps:map(
+        fun
+            (type, V) when is_binary(V) -> resolve_type_hint(V, Use);
+            (types, Vs) when is_list(Vs) -> [resolve_use_name(V, Use) || V <- Vs];
+            (_K, V) -> stamp_file_node(V, File, Dir, Use)
+        end,
+        N
+    );
+stamp_file_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := instanceof, right := R} = N,
+    File,
+    Dir,
+    Use
+) when
+    is_binary(R)
+->
+    N#{
+        left := stamp_file_node(maps:get(left, N), File, Dir, Use),
+        right := resolve_use_name(R, Use)
+    };
+stamp_file_node(Map, File, Dir, Use) when is_map(Map) ->
+    maps:map(fun(_K, V) -> stamp_file_node(V, File, Dir, Use) end, Map);
+stamp_file_node(List, File, Dir, Use) when is_list(List) ->
+    [stamp_file_node(E, File, Dir, Use) || E <- List];
+stamp_file_node(Tuple, File, Dir, Use) when is_tuple(Tuple) ->
+    list_to_tuple([stamp_file_node(E, File, Dir, Use) || E <- tuple_to_list(Tuple)]);
+stamp_file_node(Other, _File, _Dir, _Use) ->
+    Other.
+
+stamp_class_ref_node(N, File, Dir, Use) ->
+    maps:map(
+        fun
+            (class, V) -> resolve_use_name(V, Use);
+            (_K, V) -> stamp_file_node(V, File, Dir, Use)
+        end,
+        N
+    ).
+
+resolve_use_name(<<"\\", _/binary>> = Name, _Use) ->
+    Name;
+resolve_use_name(Name, Use) when is_binary(Name), map_size(Use) > 0 ->
+    case string:lowercase(Name) of
+        <<"self">> ->
+            Name;
+        <<"static">> ->
+            Name;
+        <<"parent">> ->
+            Name;
+        _ ->
+            case binary:split(Name, <<"\\">>) of
+                [Head] ->
+                    maps:get(string:lowercase(Head), Use, Name);
+                [Head, Tail] ->
+                    case maps:find(string:lowercase(Head), Use) of
+                        {ok, Fqn} -> <<Fqn/binary, "\\", Tail/binary>>;
+                        error -> Name
+                    end
+            end
+    end;
+resolve_use_name(Name, _Use) ->
+    Name.
+
+resolve_type_hint(<<"?", Rest/binary>>, Use) ->
+    <<"?", (resolve_type_hint(Rest, Use))/binary>>;
+resolve_type_hint(TypeBin, Use) when is_binary(TypeBin), map_size(Use) > 0 ->
+    Parts = binary:split(TypeBin, <<"|">>, [global]),
+    Resolved = [resolve_inter_type(P, Use) || P <- Parts],
+    iolist_to_binary(lists:join(<<"|">>, Resolved));
+resolve_type_hint(TypeBin, _Use) ->
+    TypeBin.
+
+resolve_inter_type(TypeBin, Use) ->
+    Parts = binary:split(TypeBin, <<"&">>, [global]),
+    Resolved = [resolve_single_type(P, Use) || P <- Parts],
+    iolist_to_binary(lists:join(<<"&">>, Resolved)).
+
+resolve_single_type(TypeBin, Use) ->
+    case string:lowercase(TypeBin) of
+        <<"int">> -> TypeBin;
+        <<"integer">> -> TypeBin;
+        <<"float">> -> TypeBin;
+        <<"double">> -> TypeBin;
+        <<"string">> -> TypeBin;
+        <<"bool">> -> TypeBin;
+        <<"boolean">> -> TypeBin;
+        <<"array">> -> TypeBin;
+        <<"object">> -> TypeBin;
+        <<"callable">> -> TypeBin;
+        <<"iterable">> -> TypeBin;
+        <<"mixed">> -> TypeBin;
+        <<"void">> -> TypeBin;
+        <<"never">> -> TypeBin;
+        <<"null">> -> TypeBin;
+        <<"false">> -> TypeBin;
+        <<"true">> -> TypeBin;
+        <<"self">> -> TypeBin;
+        <<"static">> -> TypeBin;
+        <<"parent">> -> TypeBin;
+        _ -> resolve_use_name(TypeBin, Use)
     end.
 
 -spec unsupported_arith(atom(), term(), term()) -> {true, binary()} | false.
