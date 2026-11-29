@@ -51,8 +51,13 @@ dispatch_stateless(Name, Args, Ctx) ->
             Args
         )
     of
-        {ok, Res} -> {ok, Res, Ctx};
-        error -> pinchpi_lib_array:dispatch(Name, Args, Ctx)
+        {ok, Res} ->
+            {ok, Res, Ctx};
+        error ->
+            case pinchpi_lib_array:dispatch(Name, Args, Ctx) of
+                {ok, _, _} = Hit -> Hit;
+                error -> pinchpi_extension:dispatch(active_extensions(), Name, Args, Ctx)
+            end
     end.
 
 -spec try_stateless([fun((binary(), [term()]) -> {ok, term()} | error)], binary(), [term()]) ->
@@ -956,7 +961,9 @@ has_class_prop(ClsName, Prop, Ctx) ->
 -spec has_builtin(binary()) -> boolean().
 has_builtin(Name) when is_binary(Name) ->
     Lower = string:lowercase(Name),
-    pinchpi_lib_stream:is_stream_builtin(Lower) orelse lists:member(Lower, builtin_names()).
+    pinchpi_lib_stream:is_stream_builtin(Lower) orelse
+        lists:member(Lower, builtin_names()) orelse
+        pinchpi_extension:has_function(active_extensions(), Lower).
 
 builtin_names() ->
     [
@@ -2244,6 +2251,7 @@ class_has_prop_def(Cls, Prop, Ctx) ->
     end.
 
 loaded_extensions() ->
+    ExtNames = pinchpi_extension:names(active_extensions()),
     [
         <<"core">>,
         <<"standard">>,
@@ -2257,7 +2265,14 @@ loaded_extensions() ->
         <<"filter">>,
         <<"spl">>,
         <<"reflection">>
+        | ExtNames
     ].
+
+active_extensions() ->
+    case erlang:get(pinchpi_extensions) of
+        Exts when is_list(Exts) -> Exts;
+        _ -> application:get_env(pinchpi, extensions, [])
+    end.
 
 sandbox_hash_file(Algo, Path, Rest, Ctx) ->
     case pinchpi_lib_stream:dispatch(<<"file_get_contents">>, [Path], Ctx) of

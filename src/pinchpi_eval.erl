@@ -49,7 +49,7 @@ run_validated(AST, Opts) ->
     erlang:put(pinchpi_obj_id_counter, 0),
     erlang:put(pinchpi_free_obj_ids, []),
     init_ini_opts(Opts),
-    Ctx00 = hoist_functions(AST, pinchpi_context:new(Opts)),
+    Ctx00 = hoist_functions(AST, init_extensions(Opts, pinchpi_context:new(Opts))),
     Ctx01 = emit_startup_warnings(Opts, Ctx00),
     Ctx0 = emit_parser_warnings(Ctx01),
     try
@@ -82,6 +82,7 @@ run_validated(AST, Opts) ->
         [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
         erlang:erase(pinchpi_current_file),
         erlang:erase(pinchpi_destructors),
+        erlang:erase(pinchpi_extensions),
         erlang:erase(pinchpi_ob_stack),
         erlang:erase(pinchpi_strict_types),
         erlang:erase(pinchpi_called_class),
@@ -3240,6 +3241,13 @@ handle_include_error(_Kind, RawPath, Ctx) ->
     pinchpi_func:with_call_stack(<<"include">>, Line, [], fun() ->
         emit_include_warnings(RawPath, Line, Ctx)
     end).
+
+init_extensions(Opts, Ctx) ->
+    OptExts = maps:get(extensions, Opts, []),
+    EnvExts = application:get_env(pinchpi, extensions, []),
+    Exts = lists:uniq(OptExts ++ EnvExts),
+    erlang:put(pinchpi_extensions, Exts),
+    pinchpi_extension:register_all(Exts, Ctx).
 
 init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_html_errors, html_errors, Opts),
