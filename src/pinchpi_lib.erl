@@ -559,13 +559,22 @@ dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
     try
         case pinchpi_parser:parse(<<"<?php ", Code/binary>>) of
             {ok, AST} ->
-                {Res, Ctx1} = pinchpi_eval:eval_ast(AST, Ctx),
-                Val =
-                    case Res of
-                        {return, V} -> V;
-                        _ -> undefined
-                    end,
-                {ok, Val, Ctx1};
+                case pinchpi_validator:validate(AST) of
+                    ok ->
+                        {Res, Ctx1} = pinchpi_eval:eval_ast(AST, Ctx),
+                        case Res of
+                            {fatal, Msg, Line} ->
+                                erlang:put(pinchpi_fatal_file, EvalFile),
+                                {ok, {fatal, Msg, Line}, Ctx1};
+                            {return, V} ->
+                                {ok, V, Ctx1};
+                            _ ->
+                                {ok, undefined, Ctx1}
+                        end;
+                    {error, {_, Line, Msg}} ->
+                        erlang:put(pinchpi_fatal_file, EvalFile),
+                        {ok, {fatal, Msg, Line}, Ctx}
+                end;
             {error, Err} ->
                 Msg = format_eval_parse_err(Err),
                 {ok, throw_lib_error(<<"ParseError">>, Msg, Ctx), Ctx}

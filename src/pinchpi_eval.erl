@@ -2926,7 +2926,11 @@ format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
             _ ->
                 Out
         end,
-    File = current_file(),
+    File =
+        case erlang:erase(pinchpi_fatal_file) of
+            F when is_binary(F) -> F;
+            _ -> current_file()
+        end,
     LineBin = integer_to_binary(Line),
     case {erlang:get(pinchpi_xmlrpc_errors), erlang:get(pinchpi_html_errors)} of
         {true, _} ->

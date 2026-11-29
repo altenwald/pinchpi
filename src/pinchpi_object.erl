@@ -1829,7 +1829,7 @@ run_std_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
                 params := Params,
                 body := Body,
                 visibility := Vis
-            },
+            } = MethodDef,
             OwnerClass} ->
             PrevClass = pinchpi_context:get_current_class(Ctx),
             case check_visibility(Vis, OwnerClass, PrevClass, Ctx) of
@@ -1841,8 +1841,9 @@ run_std_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
                         {ok, Sig} ->
                             {Sig, Ctx1};
                         error ->
-                            Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
-                            run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx2)
+                            run_std_ctor_with_args(
+                                OwnerClass, Obj, MethodDef, Params, Body, EvalArgs, Ctx1
+                            )
                     end;
                 {error, VisStr} ->
                     Msg =
@@ -1867,6 +1868,23 @@ run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) ->
             )
         end
     ).
+
+run_std_ctor_with_args(OwnerClass, Obj, MethodDef, Params, Body, EvalArgs, Ctx1) ->
+    Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
+    with_def_line(maps:get(line, MethodDef, undefined), fun() ->
+        run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx2)
+    end).
+
+with_def_line(DefLine, Fun) ->
+    PrevDefL = erlang:put(pinchpi_def_line, DefLine),
+    try
+        Fun()
+    after
+        case PrevDefL of
+            undefined -> erlang:erase(pinchpi_def_line);
+            _ -> erlang:put(pinchpi_def_line, PrevDefL)
+        end
+    end.
 
 invoke_ctor_body(ClassName, Obj, Params, Body, EvalArgs, Ctx) ->
     case run_prop_hook(ClassName, Obj, Params, Body, EvalArgs, Ctx) of

@@ -629,8 +629,9 @@ throw_func_error(Cls, Msg, Ctx) ->
     }),
     {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
     ErrLine =
-        case get_call_stack() of
-            [{_, DefL} | _] when DefL > 1 -> DefL;
+        case {Cls, erlang:get(pinchpi_def_line), get_call_stack()} of
+            {<<"ArgumentCountError">>, DL, _} when is_integer(DL), DL > 0 -> DL;
+            {_, _, [{_, DefL} | _]} when DefL > 1 -> DefL;
             _ -> pinchpi_eval:current_line()
         end,
     _ =
