@@ -101,7 +101,9 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
         Name =:= <<"array_unshift">> orelse
         Name =:= <<"sort">> orelse Name =:= <<"rsort">> orelse
         Name =:= <<"ksort">> orelse Name =:= <<"krsort">> orelse
-        Name =:= <<"asort">> orelse Name =:= <<"arsort">>
+        Name =:= <<"asort">> orelse Name =:= <<"arsort">> orelse
+        Name =:= <<"reset">> orelse Name =:= <<"next">> orelse
+        Name =:= <<"prev">> orelse Name =:= <<"end">>
 ->
     Ctx0 = warn_if_non_var_arg(FirstArg, Ctx),
     {EvalArgs, Ctx1} = eval_args(ArgNodes, Ctx0),
@@ -110,8 +112,9 @@ call(Name, [FirstArg | _] = ArgNodes, Ctx) when
             {Sig, Ctx1};
         error ->
             {PosArgs, _Named} = split_args(EvalArgs),
-            {Res, NewArr} = pinchpi_lib_array:mutate_array(Name, PosArgs),
-            {Res, maybe_update_var(FirstArg, NewArr, Ctx1)}
+            {Res0, NewArr} = pinchpi_lib_array:mutate_array(Name, PosArgs),
+            Ctx2 = maybe_update_var(FirstArg, NewArr, Ctx1),
+            {deref_builtin_res(Res0, Ctx2), Ctx2}
     end;
 call(Name, ArgNodes, Ctx) when is_binary(Name) ->
     case pinchpi_context:get_func(Ctx, Name) of
@@ -169,6 +172,21 @@ maybe_update_var(
     Ctx
 ) ->
     pinchpi_context:set_var(Ctx, VarName, Val);
+maybe_update_var(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Arg',
+        value := #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}
+    },
+    Val,
+    Ctx
+) when is_binary(Prop) ->
+    case pinchpi_eval:eval_expr(Target, Ctx) of
+        {{throw, _}, Ctx1} ->
+            Ctx1;
+        {Obj, Ctx1} ->
+            {_, Ctx2} = pinchpi_object:set_prop(Obj, Prop, Val, Ctx1),
+            Ctx2
+    end;
 maybe_update_var(_, _, Ctx) ->
     Ctx.
 
@@ -593,19 +611,20 @@ call_user_func_def(Name, DefLine, Params, Body, ByRef, EvalArgs, Ctx) ->
         end
     end).
 
+deref_builtin_res(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, V} -> V;
+        error -> undefined
+    end;
+deref_builtin_res(Res, _Ctx) ->
+    Res.
+
 call_builtin(Name, EvalArgs, Ctx) ->
     {PosArgs, _Named} = split_args(EvalArgs),
     with_call_stack(Name, pinchpi_eval:current_line(), PosArgs, fun() ->
         case pinchpi_lib:call(Name, PosArgs, Ctx) of
-            {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx1} ->
-                Val =
-                    case pinchpi_context:read_heap(Ctx1, Ref) of
-                        {ok, V} -> V;
-                        error -> undefined
-                    end,
-                {Val, Ctx1};
             {ok, Res, Ctx1} ->
-                {Res, Ctx1};
+                {deref_builtin_res(Res, Ctx1), Ctx1};
             error ->
                 erlang:error({undefined_function, Name})
         end

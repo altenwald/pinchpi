@@ -968,6 +968,8 @@ builtin_names() ->
         <<"range">>,
         <<"current">>,
         <<"reset">>,
+        <<"next">>,
+        <<"prev">>,
         <<"end">>,
         <<"key">>,
         <<"array_slice">>,
@@ -1180,26 +1182,41 @@ check_static_cb(Caller, Cls, Method, Ctx) ->
     end.
 
 check_method_cb(Caller, Cls, Method, Ctx) ->
-    case pinchpi_object:find_method(Cls, Method, Ctx) of
-        {ok, #{body := undefined}} ->
+    Ctx0 =
+        case binary:match(Method, <<"::">>) of
+            nomatch ->
+                Ctx;
+            _ ->
+                MsgDep =
+                    <<"Callables of the form [\"", Cls/binary, "\", \"", Method/binary,
+                        "\"] are deprecated">>,
+                pinchpi_eval:emit_php_error(8192, MsgDep, pinchpi_eval:current_line(), Ctx)
+        end,
+    {TargetCls, TargetM} =
+        case binary:split(Method, <<"::">>) of
+            [C, M] -> {C, M};
+            _ -> {Cls, Method}
+        end,
+    case pinchpi_object:find_method_owner(TargetCls, TargetM, Ctx0) of
+        {ok, #{body := undefined}, Owner} ->
             Msg =
                 <<Caller/binary, "(): Argument #1 ($callback) must be a valid callback, ",
-                    "cannot call abstract method ", Cls/binary, "::", Method/binary, "()">>,
-            {throw_lib_error(<<"TypeError">>, Msg, Ctx), Ctx};
-        {ok, #{visibility := Vis}} when Vis =/= public ->
-            CurCls = pinchpi_context:get_current_class(Ctx),
-            case pinchpi_object:check_visibility(Vis, Cls, CurCls, Ctx) of
+                    "cannot call abstract method ", Owner/binary, "::", TargetM/binary, "()">>,
+            {throw_lib_error(<<"TypeError">>, Msg, Ctx0), Ctx0};
+        {ok, #{visibility := Vis}, Owner} when Vis =/= public ->
+            CurCls = pinchpi_context:get_current_class(Ctx0),
+            case pinchpi_object:check_visibility(Vis, Owner, CurCls, Ctx0) of
                 ok ->
-                    {ok, Ctx};
+                    {ok, Ctx0};
                 {error, VisStr} ->
                     Msg =
                         <<Caller/binary, "(): Argument #1 ($callback) must be a valid callback, ",
-                            "cannot access ", VisStr/binary, " method ", Cls/binary, "::",
-                            Method/binary, "()">>,
-                    {throw_lib_error(<<"TypeError">>, Msg, Ctx), Ctx}
+                            "cannot access ", VisStr/binary, " method ", Owner/binary, "::",
+                            TargetM/binary, "()">>,
+                    {throw_lib_error(<<"TypeError">>, Msg, Ctx0), Ctx0}
             end;
         _ ->
-            {ok, Ctx}
+            {ok, Ctx0}
     end.
 
 -spec parent_class_of(term(), pinchpi_context:ctx()) -> binary() | false.

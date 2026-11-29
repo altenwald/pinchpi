@@ -23,14 +23,16 @@ dispatch(<<"range">>, [Start, End], Ctx) ->
     {ok, php_range(Start, End, 1), Ctx};
 dispatch(<<"range">>, [Start, End, Step], Ctx) ->
     {ok, php_range(Start, End, Step), Ctx};
-dispatch(<<"current">>, [Arr], Ctx) ->
+dispatch(<<"current">>, [Arr], Ctx) when is_map(Arr) ->
+    Pos = maps:get(pos, Arr, 0),
+    {ok, nth_or(pinchpi_array:values(Arr), Pos, false), Ctx};
+dispatch(<<"reset">>, [Arr], Ctx) when is_map(Arr) ->
     {ok, first_or(pinchpi_array:values(Arr), false), Ctx};
-dispatch(<<"reset">>, [Arr], Ctx) ->
-    {ok, first_or(pinchpi_array:values(Arr), false), Ctx};
-dispatch(<<"end">>, [Arr], Ctx) ->
+dispatch(<<"end">>, [Arr], Ctx) when is_map(Arr) ->
     {ok, last_or(pinchpi_array:values(Arr), false), Ctx};
-dispatch(<<"key">>, [Arr], Ctx) ->
-    {ok, first_or(pinchpi_array:keys(Arr), undefined), Ctx};
+dispatch(<<"key">>, [Arr], Ctx) when is_map(Arr) ->
+    Pos = maps:get(pos, Arr, 0),
+    {ok, nth_or(pinchpi_array:keys(Arr), Pos, undefined), Ctx};
 dispatch(<<"array_slice">>, [Arr, Offset], Ctx) when is_integer(Offset) ->
     {ok, array_slice(Arr, Offset, undefined), Ctx};
 dispatch(<<"array_slice">>, [Arr, Offset, Len], Ctx) when is_integer(Offset) ->
@@ -294,6 +296,21 @@ mutate_array(<<"asort">>, [Arr]) ->
 mutate_array(<<"arsort">>, [Arr]) ->
     Sorted = lists:reverse(lists:keysort(2, pinchpi_array:to_list(Arr))),
     {true, put_pairs(Sorted)};
+mutate_array(<<"reset">>, [Arr]) when is_map(Arr) ->
+    Vals = pinchpi_array:values(Arr),
+    {first_or(Vals, false), Arr#{pos => 0}};
+mutate_array(<<"end">>, [Arr]) when is_map(Arr) ->
+    Vals = pinchpi_array:values(Arr),
+    NewPos = max(0, length(Vals) - 1),
+    {last_or(Vals, false), Arr#{pos => NewPos}};
+mutate_array(<<"next">>, [Arr]) when is_map(Arr) ->
+    Vals = pinchpi_array:values(Arr),
+    NewPos = maps:get(pos, Arr, 0) + 1,
+    {nth_or(Vals, NewPos, false), Arr#{pos => NewPos}};
+mutate_array(<<"prev">>, [Arr]) when is_map(Arr) ->
+    Vals = pinchpi_array:values(Arr),
+    NewPos = maps:get(pos, Arr, 0) - 1,
+    {nth_or(Vals, NewPos, false), Arr#{pos => NewPos}};
 mutate_array(_, [Arr | _]) ->
     {false, Arr};
 mutate_array(_, _) ->
@@ -312,6 +329,11 @@ array_reverse(Arr, false) ->
 -spec put_pairs([{pinchpi_array:array_key(), term()}]) -> pinchpi_array:php_array().
 put_pairs(Pairs) ->
     lists:foldl(fun({K, V}, Acc) -> pinchpi_array:put(Acc, K, V) end, pinchpi_array:new(), Pairs).
+
+nth_or(List, Pos, _Default) when Pos >= 0 andalso Pos < length(List) ->
+    lists:nth(Pos + 1, List);
+nth_or(_, _, Default) ->
+    Default.
 
 -spec reduce_arr([term()], term(), term(), pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()}.

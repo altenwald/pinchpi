@@ -13,6 +13,7 @@
     to_string/2,
     method_exists/3,
     find_method/3,
+    find_method_owner/3,
     try_autoload/2,
     run_destructors/1,
     maybe_destruct/2,
