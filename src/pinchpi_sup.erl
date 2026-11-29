@@ -10,6 +10,7 @@ start_link() ->
 
 -spec init([]) -> {ok, {supervisor:sup_flags(), [supervisor:child_spec()]}}.
 init([]) ->
+    _ = pinchpi:default_cache(),
     SupFlags = #{
         strategy => one_for_one,
         intensity => 5,
