@@ -3974,6 +3974,7 @@ eval_assign_ref_expr(Expr, Line, Ctx) ->
 
 eval_pass_by_ref_arg(Expr, FuncName, Idx, ParamName, Ctx) ->
     set_node_line(Expr),
+    CallLine = current_line(),
     case eval_ref_expr(Expr, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -3983,7 +3984,7 @@ eval_pass_by_ref_arg(Expr, FuncName, Idx, ParamName, Ctx) ->
             {val, Val, Ctx1};
         {val_call, Val, Ctx1} ->
             Ctx2 = emit_php_error(
-                8, <<"Only variables should be passed by reference">>, current_line(), Ctx1
+                8, <<"Only variables should be passed by reference">>, CallLine, Ctx1
             ),
             {val, Val, Ctx2};
         {val_other, _Val, Ctx1} ->
