@@ -25,7 +25,8 @@
     validate_class_inheritance/3,
     is_subclass_or_impl/3,
     init_hierarchy_props/2,
-    bind_prop_ref/4
+    bind_prop_ref/4,
+    index_class_members/1
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -1050,16 +1051,11 @@ invoke_refl_prop(_, _, _, Ctx) ->
 -spec find_prop_def(binary(), binary(), pinchpi_context:ctx()) -> map().
 find_prop_def(Cls, PropName, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
-        {ok, #{members := Members} = Def} ->
-            Found = [
-                M
-             || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Members,
-                N =:= PropName
-            ],
-            case Found of
-                [H | _] ->
+        {ok, Def} ->
+            case lookup_prop_in_def(PropName, Def) of
+                {ok, H} ->
                     H;
-                [] ->
+                error ->
                     case maps:get(extends, Def, undefined) of
                         Parent when is_binary(Parent) -> find_prop_def(Parent, PropName, Ctx);
                         _ -> #{}
@@ -1068,6 +1064,22 @@ find_prop_def(Cls, PropName, Ctx) ->
         error ->
             #{}
     end.
+
+lookup_prop_in_def(PropName, #{prop_map := PropMap}) ->
+    maps:find(PropName, PropMap);
+lookup_prop_in_def(PropName, #{members := Members}) ->
+    case
+        [
+            M
+         || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Members,
+            N =:= PropName
+        ]
+    of
+        [H | _] -> {ok, H};
+        [] -> error
+    end;
+lookup_prop_in_def(_PropName, _Def) ->
+    error.
 
 -spec invoke_refl_attr(binary(), term(), [term()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
@@ -1814,17 +1826,11 @@ offset_get_by_ref(ClassName, Ctx) ->
 
 find_prop_def_owner(Cls, PropName, Ctx) ->
     case pinchpi_context:get_class(Ctx, Cls) of
-        {ok, #{name := Canon, members := Ms} = Def} ->
-            case
-                [
-                    M
-                 || #{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M <- Ms,
-                    N =:= PropName
-                ]
-            of
-                [P | _] ->
+        {ok, #{name := Canon} = Def} ->
+            case lookup_prop_in_def(PropName, Def) of
+                {ok, P} ->
                     {ok, Canon, P};
-                [] ->
+                error ->
                     case maps:get(extends, Def, undefined) of
                         Parent when is_binary(Parent) -> find_prop_def_owner(Parent, PropName, Ctx);
                         _ -> error
@@ -2112,12 +2118,10 @@ find_method(ClassName, MethodName, Ctx) ->
     end.
 
 find_method_owner(ClassName, MethodName, Ctx) ->
-    Target = string:lowercase(MethodName),
+    Target = pinchpi_lib:ascii_lower(MethodName),
     case pinchpi_context:get_class(Ctx, ClassName) of
-        {ok, #{
-            '__struct__' := 'Elixir.PinchPi.AST.ClassDef', members := Members, extends := Parent
-        }} ->
-            case find_in_members(Members, Target, Ctx) of
+        {ok, #{'__struct__' := 'Elixir.PinchPi.AST.ClassDef', extends := Parent} = Def} ->
+            case lookup_method_in_def(Target, Def, Ctx) of
                 {ok, FnDef} ->
                     {ok, FnDef, ClassName};
                 error when Parent =/= undefined ->
@@ -2128,6 +2132,49 @@ find_method_owner(ClassName, MethodName, Ctx) ->
         _ ->
             error
     end.
+
+lookup_method_in_def(Target, #{method_map := MethodMap, trait_uses := Traits}, Ctx) ->
+    case maps:find(Target, MethodMap) of
+        {ok, _} = Hit -> Hit;
+        error -> find_in_traits(Traits, Target, Ctx)
+    end;
+lookup_method_in_def(Target, #{members := Members}, Ctx) ->
+    find_in_members(Members, Target, Ctx);
+lookup_method_in_def(_Target, _Def, _Ctx) ->
+    error.
+
+-spec index_class_members(pinchpi_struct:struct_map()) -> pinchpi_struct:struct_map().
+index_class_members(#{members := Members} = Def) when is_list(Members) ->
+    {PropMap, MethodMap, TraitsRev} = lists:foldl(
+        fun
+            (#{'__struct__' := 'Elixir.PinchPi.AST.PropDef', name := N} = M, {PM, MM, Ts}) ->
+                case maps:is_key(N, PM) of
+                    true -> {PM, MM, Ts};
+                    false -> {PM#{N => M}, MM, Ts}
+                end;
+            (#{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', name := N} = M, {PM, MM, Ts}) ->
+                Low = pinchpi_lib:ascii_lower(N),
+                case maps:is_key(Low, MM) of
+                    true -> {PM, MM, Ts};
+                    false -> {PM, MM#{Low => M}, Ts}
+                end;
+            (#{'__struct__' := 'Elixir.PinchPi.AST.TraitUse', traits := TList}, {PM, MM, Ts}) when
+                is_list(TList)
+            ->
+                {PM, MM, lists:reverse(TList) ++ Ts};
+            (_, Acc) ->
+                Acc
+        end,
+        {#{}, #{}, []},
+        Members
+    ),
+    Def#{
+        prop_map => PropMap,
+        method_map => MethodMap,
+        trait_uses => lists:reverse(TraitsRev)
+    };
+index_class_members(Def) ->
+    Def.
 
 -spec invoke_fiber(
     binary(),
@@ -2395,8 +2442,8 @@ resolve_enum_case(EnumName, CaseName, [_ | Rest], Ctx) ->
 
 -spec is_subclass_or_impl(binary(), binary(), pinchpi_context:ctx()) -> boolean().
 is_subclass_or_impl(ClassName, Target, Ctx) ->
-    LowerTarget = string:lowercase(string:trim(Target, leading, [$\\])),
-    CleanClass = string:lowercase(string:trim(ClassName, leading, [$\\])),
+    LowerTarget = pinchpi_lib:ascii_lower(string:trim(Target, leading, [$\\])),
+    CleanClass = pinchpi_lib:ascii_lower(string:trim(ClassName, leading, [$\\])),
     case CleanClass =:= LowerTarget of
         true ->
             true;

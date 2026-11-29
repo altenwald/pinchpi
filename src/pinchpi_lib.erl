@@ -7,7 +7,8 @@
     ns_op/4,
     handler_op/2,
     run_ob_cb/5,
-    maybe_chunk_flush/1
+    maybe_chunk_flush/1,
+    ascii_lower/1
 ]).
 
 -spec call(binary(), [term()], pinchpi_context:ctx()) ->

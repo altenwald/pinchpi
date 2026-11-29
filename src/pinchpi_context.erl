@@ -225,8 +225,8 @@ get_func(#ctx{functions = Funcs, current_ns = Ns}, Name) when is_binary(Name) ->
 -spec register_class(ctx(), binary(), pinchpi_struct:struct_map()) -> ctx().
 register_class(#ctx{classes = Classes, current_ns = Ns} = Ctx, Name, Def) when is_binary(Name) ->
     Full = pinchpi_lib:ns_op(qualify, Name, Ns, undefined),
-    Def1 = Def#{name := Full},
-    Ctx#ctx{classes = Classes#{string:lowercase(Full) => Def1}}.
+    Def1 = pinchpi_object:index_class_members(Def#{name := Full}),
+    Ctx#ctx{classes = Classes#{pinchpi_lib:ascii_lower(Full) => Def1}}.
 
 -spec get_class(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
 get_class(#ctx{classes = Classes, current_ns = Ns}, Name) when is_binary(Name) ->

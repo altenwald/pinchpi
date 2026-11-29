@@ -235,7 +235,7 @@ normalize_key(_) ->
     <<>>.
 
 -spec maybe_bin_to_int(binary()) -> array_key().
-maybe_bin_to_int(Bin) ->
+maybe_bin_to_int(<<C, _/binary>> = Bin) when C >= $0, C =< $9; C =:= $- ->
     try binary_to_integer(Bin) of
         Int ->
             case integer_to_binary(Int) =:= Bin of
@@ -244,4 +244,6 @@ maybe_bin_to_int(Bin) ->
             end
     catch
         error:badarg -> Bin
-    end.
+    end;
+maybe_bin_to_int(Bin) ->
+    Bin.
