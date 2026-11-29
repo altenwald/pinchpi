@@ -104,7 +104,7 @@ instantiate_class_def_ready(CanonName, ClassDef, ArgNodes, Ctx) ->
     Obj = pinchpi_struct:runtime(object, #{
         class => CanonName,
         properties => Ref,
-        id => maps:get(id, Ref)
+        id => alloc_obj_id()
     }),
     case run_constructor(ClassDef, Obj, ArgNodes, Ctx0) of
         {{throw, _} = Sig, CtxErr} ->
@@ -337,7 +337,7 @@ clone_instance(
     Obj = pinchpi_struct:runtime(object, #{
         class => ClassName,
         properties => Ref,
-        id => maps:get(id, Ref)
+        id => alloc_obj_id()
     }),
     case find_method(ClassName, <<"__clone">>, Ctx) of
         {ok, _} ->
@@ -1839,10 +1839,21 @@ find_prop_def_owner(Cls, PropName, Ctx) ->
 maybe_destruct(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId} = Obj, Ctx
 ) when is_integer(ObjId), ObjId > 0 ->
+    case not obj_is_referenced(ObjId, Ctx) of
+        true ->
+            CtxOut = maybe_run_dtor(ObjId, Obj, Ctx),
+            free_obj_id(ObjId),
+            CtxOut;
+        false ->
+            Ctx
+    end;
+maybe_destruct(_, Ctx) ->
+    Ctx.
+
+maybe_run_dtor(ObjId, Obj, Ctx) ->
     case erlang:get(pinchpi_destructors) of
         Objs when is_list(Objs) ->
-            HasDtor = lists:any(fun(#{id := Id}) -> Id =:= ObjId end, Objs),
-            case HasDtor andalso (not obj_is_referenced(ObjId, Ctx)) of
+            case lists:any(fun(#{id := Id}) -> Id =:= ObjId end, Objs) of
                 true ->
                     Rest = [O || #{id := Id} = O <- Objs, Id =/= ObjId],
                     erlang:put(pinchpi_destructors, Rest),
@@ -1855,9 +1866,33 @@ maybe_destruct(
             end;
         _ ->
             Ctx
-    end;
-maybe_destruct(_, Ctx) ->
-    Ctx.
+    end.
+
+alloc_obj_id() ->
+    case erlang:get(pinchpi_free_obj_ids) of
+        [Id | Rest] ->
+            erlang:put(pinchpi_free_obj_ids, Rest),
+            Id;
+        _ ->
+            Next =
+                case erlang:get(pinchpi_obj_id_counter) of
+                    N when is_integer(N) -> N + 1;
+                    _ -> 1
+                end,
+            erlang:put(pinchpi_obj_id_counter, Next),
+            Next
+    end.
+
+free_obj_id(ObjId) ->
+    Free =
+        case erlang:get(pinchpi_free_obj_ids) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    case lists:member(ObjId, Free) of
+        true -> ok;
+        false -> erlang:put(pinchpi_free_obj_ids, [ObjId | Free])
+    end.
 
 obj_is_referenced(ObjId, Ctx) ->
     StaticVals = [V || {{pinchpi_static_prop, _, _}, {ok, V}} <- erlang:get()],

@@ -46,6 +46,8 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
 
 run_validated(AST, Opts) ->
     erlang:put(pinchpi_current_file, maps:get(file, Opts, <<"/eval">>)),
+    erlang:put(pinchpi_obj_id_counter, 0),
+    erlang:put(pinchpi_free_obj_ids, []),
     init_ini_opts(Opts),
     Ctx00 = hoist_functions(AST, pinchpi_context:new(Opts)),
     Ctx01 = emit_startup_warnings(Opts, Ctx00),
@@ -2304,7 +2306,12 @@ handle_try_catch(
             Ctx1 =
                 case VarNode of
                     #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName} ->
-                        pinchpi_context:set_var(Ctx, VarName, ErrVal);
+                        Old = pinchpi_context:get_var(Ctx, VarName),
+                        CtxTmp = pinchpi_context:set_var(Ctx, VarName, ErrVal),
+                        case pinchpi_object:maybe_destruct(Old, CtxTmp) of
+                            {{throw, _}, CtxErr} -> CtxErr;
+                            CtxNext -> CtxNext
+                        end;
                     _ ->
                         Ctx
                 end,
