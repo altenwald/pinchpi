@@ -299,7 +299,7 @@ call_method(
     Ctx
 ) ->
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-    case string:lowercase(MethodName) of
+    case pinchpi_lib:ascii_lower(MethodName) of
         <<"__invoke">> ->
             pinchpi_func:invoke_callable(Closure, EvalArgs, Ctx1);
         <<"bindto">> ->
@@ -384,7 +384,12 @@ call_static(RawClassRef, MethodName, first_class_callable, Ctx) when is_binary(R
     {pinchpi_struct:runtime(closure, #{params => [P], env => #{}, body => Call}), Ctx};
 call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) ->
     ClassName = resolve_class_ref(RawClassRef, Ctx),
-    case {string:lowercase(string:trim(ClassName, leading, [$\\])), string:lowercase(MethodName)} of
+    case
+        {
+            pinchpi_lib:ascii_lower(string:trim(ClassName, leading, [$\\])),
+            pinchpi_lib:ascii_lower(MethodName)
+        }
+    of
         {<<"fiber">>, <<"suspend">>} ->
             {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
             Val = first_arg_val(EvalArgs),

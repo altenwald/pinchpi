@@ -82,6 +82,7 @@ run_validated(AST0, Opts) ->
     after
         [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
+        [erlang:erase(K) || {pinchpi_low, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {R, _} = K <- erlang:get_keys(), is_reference(R)],
         erlang:erase(pinchpi_current_file),
         erlang:erase(pinchpi_http_headers),

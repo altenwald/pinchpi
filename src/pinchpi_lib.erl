@@ -22,8 +22,19 @@ trim_leading_bs(Bin) -> Bin.
 
 ascii_lower(Bin) ->
     case has_ascii_upper(Bin) of
-        false -> Bin;
-        true -> <<<<(ascii_low_byte(B))>> || <<B>> <= Bin>>
+        false ->
+            Bin;
+        true when byte_size(Bin) =< 64 ->
+            case erlang:get({pinchpi_low, Bin}) of
+                undefined ->
+                    Low = <<<<(ascii_low_byte(B))>> || <<B>> <= Bin>>,
+                    erlang:put({pinchpi_low, Bin}, Low),
+                    Low;
+                Low ->
+                    Low
+            end;
+        true ->
+            <<<<(ascii_low_byte(B))>> || <<B>> <= Bin>>
     end.
 
 has_ascii_upper(<<B, _/binary>>) when B >= $A, B =< $Z -> true;

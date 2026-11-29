@@ -216,7 +216,7 @@ current_frame(#ctx{heap = Heap, frames = [Frame | _]}) ->
 -spec register_func(ctx(), binary(), pinchpi_struct:struct_map()) -> ctx().
 register_func(#ctx{functions = Funcs, current_ns = Ns} = Ctx, Name, FnDef) when is_binary(Name) ->
     Full = pinchpi_lib:ns_op(qualify, Name, Ns, undefined),
-    Ctx#ctx{functions = Funcs#{string:lowercase(Full) => FnDef}}.
+    Ctx#ctx{functions = Funcs#{pinchpi_lib:ascii_lower(Full) => FnDef}}.
 
 -spec get_func(ctx(), binary()) -> {ok, pinchpi_struct:struct_map()} | error.
 get_func(#ctx{functions = Funcs, current_ns = Ns}, Name) when is_binary(Name) ->

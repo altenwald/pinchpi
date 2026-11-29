@@ -771,10 +771,11 @@ coerce_param_type(Type, Val, Ctx) ->
 coerce_union_type([], _Val, _Ctx) ->
     error;
 coerce_union_type([T | Rest], Val, Ctx) ->
+    LowT = pinchpi_lib:ascii_lower(T),
     Res =
         case erlang:get(pinchpi_strict_types) of
-            true -> coerce_strict_type(string:lowercase(T), T, Val, Ctx);
-            _ -> coerce_single_type(string:lowercase(T), T, Val, Ctx)
+            true -> coerce_strict_type(LowT, T, Val, Ctx);
+            _ -> coerce_single_type(LowT, T, Val, Ctx)
         end,
     case Res of
         {ok, _} = Hit -> Hit;
