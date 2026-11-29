@@ -14,6 +14,7 @@
     current_file/0,
     write_error_log/1,
     format_trace_entries/3,
+    format_trace/1,
     eval_pass_by_ref_arg/5
 ]).
 
@@ -211,10 +212,14 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ReturnStmt', expr := Expr} = Nod
     end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.ThrowExpr', expr := Expr} = Node, Ctx) ->
     set_node_line(Node),
-    {Val, Ctx1} = eval_node(Expr, Ctx),
-    erlang:put(pinchpi_last_trace, pinchpi_func:get_call_stack()),
-    erlang:put(pinchpi_last_trace_args, pinchpi_func:get_call_args()),
-    {{throw, Val}, Ctx1};
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Val, Ctx1} ->
+            erlang:put(pinchpi_last_trace, pinchpi_func:get_call_stack()),
+            erlang:put(pinchpi_last_trace_args, pinchpi_func:get_call_args()),
+            {{throw, Val}, Ctx1}
+    end;
 eval_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.TryStmt',
@@ -274,19 +279,26 @@ eval_node(
     Ctx
 ) ->
     erlang:put(pinchpi_current_line, Line),
-    case eval_assign_ref_expr(Expr, Line, Ctx) of
-        {{throw, _} = Sig, Ctx1} ->
-            {Sig, Ctx1};
-        {ok, Ref, Ctx1} ->
-            case Target of
-                #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := TargetName} ->
-                    Ctx2 = pinchpi_context:set_var(Ctx1, TargetName, {pinchpi_bind_ref, Ref}),
-                    {deref_val(Ref, Ctx2), Ctx2};
-                _ ->
-                    assign_target(Target, deref_val(Ref, Ctx1), Ctx1)
-            end;
-        {val, Val, Ctx1} ->
-            assign_target(Target, Val, Ctx1)
+    case check_assign_ref_target(Target, Line, Ctx) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, CtxErr};
+        {ok, Ctx0} ->
+            case eval_assign_ref_expr(Expr, Line, Ctx0) of
+                {{throw, _} = Sig, Ctx1} ->
+                    {Sig, Ctx1};
+                {ok, Ref, Ctx1} ->
+                    case Target of
+                        #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := TargetName} ->
+                            Ctx2 = pinchpi_context:set_var(
+                                Ctx1, TargetName, {pinchpi_bind_ref, Ref}
+                            ),
+                            {deref_val(Ref, Ctx2), Ctx2};
+                        _ ->
+                            assign_target(Target, deref_val(Ref, Ctx1), Ctx1)
+                    end;
+                {val, Val, Ctx1} ->
+                    assign_target(Target, Val, Ctx1)
+            end
     end;
 eval_node(
     #{
@@ -655,6 +667,8 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := Type, expr :=
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.IssetExpr', exprs := Exprs}, Ctx) ->
     {AllSet, Ctx1} = lists:foldl(
         fun
+            (_, {{throw, _}, _} = Err) ->
+                Err;
             (_, {false, AccCtx}) ->
                 {false, AccCtx};
             (#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := N}, {true, AccCtx}) ->
@@ -751,6 +765,25 @@ eval_node(
     lookup_var(to_php_string(NameVal), Line, Ctx0);
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name, line := Line}, Ctx) ->
     lookup_var(Name, Line, Ctx);
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Assign',
+        var :=
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+                target := ArrTarget,
+                index := IdxExpr
+            } = Target,
+        expr := #{
+            '__struct__' := 'Elixir.PinchPi.AST.BinaryOp',
+            op := Op,
+            left := Target,
+            right := Right
+        }
+    },
+    Ctx
+) ->
+    eval_compound_array_assign(ArrTarget, IdxExpr, Target, Op, Right, Ctx);
 eval_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.Assign', var := Target, expr := Expr},
     Ctx
@@ -969,9 +1002,32 @@ finish_class_reg(Name, ClassDef, Ctx) ->
     case pinchpi_object:validate_class_inheritance(Name, ClassDef, Ctx) of
         ok ->
             Ctx1 = warn_magic_method_visibility(Name, ClassDef, Ctx),
-            {undefined, pinchpi_context:register_class(Ctx1, Name, ClassDef)};
+            Ctx2 = pinchpi_context:register_class(Ctx1, Name, ClassDef),
+            Ctx3 = warn_serializable_deprecated(Name, ClassDef, Ctx2),
+            {undefined, Ctx3};
         {fatal, _, _} = Fatal ->
             {Fatal, Ctx}
+    end.
+
+warn_serializable_deprecated(Name, ClassDef, Ctx) ->
+    case pinchpi_object:is_subclass_or_impl(Name, <<"Serializable">>, Ctx) of
+        true ->
+            HasSer = pinchpi_object:find_method(Name, <<"__serialize">>, Ctx) =/= error,
+            HasUnser = pinchpi_object:find_method(Name, <<"__unserialize">>, Ctx) =/= error,
+            case HasSer andalso HasUnser of
+                true ->
+                    Ctx;
+                false ->
+                    L = maps:get(line, ClassDef, 1),
+                    Msg =
+                        <<Name/binary,
+                            " implements the Serializable interface, which is deprecated. "
+                            "Implement __serialize() and __unserialize() instead "
+                            "(or in addition, if support for old PHP versions is necessary)">>,
+                    emit_php_error(8192, Msg, L, Ctx)
+            end;
+        false ->
+            Ctx
     end.
 
 warn_magic_method_visibility(Cls, #{members := Members}, Ctx) ->
@@ -1122,10 +1178,10 @@ unset_array_access(Target, Idx, Ctx) ->
             Arg = pinchpi_struct:ast(arg, #{
                 value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
             }),
-            {_, Ctx3} = pinchpi_object:call_method(
-                Container, <<"offsetUnset">>, [Arg], false, Ctx2
-            ),
-            Ctx3;
+            case pinchpi_object:call_method(Container, <<"offsetUnset">>, [Arg], false, Ctx2) of
+                {{throw, _} = Sig, Ctx3} -> {Sig, Ctx3};
+                {_, Ctx3} -> Ctx3
+            end;
         false ->
             case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Array') of
                 true ->
@@ -1145,10 +1201,10 @@ isset_array_access(Target, Idx, Ctx) ->
             Arg = pinchpi_struct:ast(arg, #{
                 value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
             }),
-            {Res, Ctx3} = pinchpi_object:call_method(
-                Container, <<"offsetExists">>, [Arg], false, Ctx2
-            ),
-            {to_php_bool(Res), Ctx3};
+            case pinchpi_object:call_method(Container, <<"offsetExists">>, [Arg], false, Ctx2) of
+                {{throw, _} = Sig, Ctx3} -> {Sig, Ctx3};
+                {Res, Ctx3} -> {to_php_bool(Res), Ctx3}
+            end;
         false ->
             case pinchpi_struct:is_struct(Container, 'Elixir.PinchPi.Runtime.Array') of
                 true ->
@@ -1501,17 +1557,27 @@ eval_foreach_iter(Obj, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     end.
 
 eval_foreach_iter_step(Obj, KeyNode, ValNode, RefTarget, Body, Ctx) ->
-    {V, Ctx1} = pinchpi_object:call_method(Obj, <<"current">>, [], false, Ctx),
-    {K, Ctx2} =
+    case pinchpi_object:call_method(Obj, <<"current">>, [], false, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {V, Ctx1} -> eval_foreach_iter_with_val(Obj, V, KeyNode, ValNode, RefTarget, Body, Ctx1)
+    end.
+
+eval_foreach_iter_with_val(Obj, V, KeyNode, ValNode, RefTarget, Body, Ctx) ->
+    KeyRes =
         case KeyNode of
-            undefined -> {0, Ctx1};
-            _ -> pinchpi_object:call_method(Obj, <<"key">>, [], false, Ctx1)
+            undefined -> {0, Ctx};
+            _ -> pinchpi_object:call_method(Obj, <<"key">>, [], false, Ctx)
         end,
-    foreach_single_step(K, V, KeyNode, ValNode, RefTarget, Body, Ctx2, fun(C) ->
-        call_obj_noargs_then(Obj, <<"next">>, C, fun(C1) ->
-            eval_foreach_iter(Obj, KeyNode, ValNode, RefTarget, Body, C1)
-        end)
-    end).
+    case KeyRes of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {K, Ctx1} ->
+            foreach_single_step(K, V, KeyNode, ValNode, RefTarget, Body, Ctx1, fun(C) ->
+                call_obj_noargs_then(Obj, <<"next">>, C, fun(C1) ->
+                    eval_foreach_iter(Obj, KeyNode, ValNode, RefTarget, Body, C1)
+                end)
+            end)
+    end.
 
 foreach_single_step(K, V, KeyNode, ValNode, RefTarget, Body, Ctx, Next) ->
     Ctx1 = assign_foreach_key(KeyNode, K, Ctx),
@@ -2027,10 +2093,14 @@ assign_target(
             ValArg = pinchpi_struct:ast(arg, #{
                 value => pinchpi_struct:ast(literal, #{value => Val, kind => raw})
             }),
-            {_, Ctx2} = pinchpi_object:call_method(
-                CurTarget, <<"offsetSet">>, [KeyArg, ValArg], false, CtxK
-            ),
-            {Val, Ctx2};
+            case
+                pinchpi_object:call_method(
+                    CurTarget, <<"offsetSet">>, [KeyArg, ValArg], false, CtxK
+                )
+            of
+                {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {_, Ctx2} -> {Val, Ctx2}
+            end;
         false ->
             assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx1)
     end;
@@ -2182,7 +2252,19 @@ eval_or_empty_array(
                 Val -> {Val, Ctx2}
             end;
         false ->
-            {pinchpi_array:new(), Ctx2}
+            case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Object') of
+                true ->
+                    Arg = pinchpi_struct:ast(arg, #{
+                        value => pinchpi_struct:ast(literal, #{value => Key, kind => raw})
+                    }),
+                    case pinchpi_object:call_method(Arr, <<"offsetGet">>, [Arg], false, Ctx2) of
+                        {{throw, _} = Sig, Ctx3} -> {Sig, Ctx3};
+                        {undefined, Ctx3} -> {pinchpi_array:new(), Ctx3};
+                        {Val, Ctx3} -> {Val, Ctx3}
+                    end;
+                false ->
+                    {pinchpi_array:new(), Ctx2}
+            end
     end;
 eval_or_empty_array(
     #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess'} = Node, Ctx
@@ -2970,7 +3052,10 @@ eval_quiet(
 ) ->
     {Arr, Ctx1} = eval_quiet(Target, Ctx),
     {Key, Ctx2} = eval_node(Idx, Ctx1),
-    {eval_index_get(Arr, Key), Ctx2};
+    case pinchpi_struct:is_struct(Arr, 'Elixir.PinchPi.Runtime.Object') of
+        true -> eval_obj_offset_get(Arr, Key, Ctx2);
+        false -> {eval_index_get(Arr, Key), Ctx2}
+    end;
 eval_quiet(#{'__struct__' := 'Elixir.PinchPi.AST.PropAccess'} = Node, Ctx) ->
     with_quiet(fun() -> eval_node(Node, Ctx) end);
 eval_quiet(Node, Ctx) ->
@@ -4142,10 +4227,11 @@ assign_non_object_index(
         #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} ->
             case pinchpi_object:offset_get_by_ref(Cls, Ctx0) of
                 false ->
+                    NoticeLine = maps:get(line, Target, current_line()),
                     Msg =
                         <<"Indirect modification of overloaded element of ", Cls/binary,
                             " has no effect">>,
-                    Ctx1 = emit_php_error(8, Msg, current_line(), Ctx0),
+                    Ctx1 = emit_php_error(8, Msg, NoticeLine, Ctx0),
                     {Val, Ctx1};
                 true ->
                     assign_non_object_index_std(Target, CurTarget, IdxExpr, Val, Ctx)
@@ -4205,3 +4291,80 @@ set_string_byte(Bin, RawOffset, ValBin) when is_integer(RawOffset) ->
     end;
 set_string_byte(Bin, _, _) ->
     {Bin, <<>>}.
+
+check_assign_ref_target(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := ObjTarget}, Line, Ctx
+) ->
+    {Obj, Ctx0} = eval_quiet(ObjTarget, Ctx),
+    case Obj of
+        #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} ->
+            Ctx1 =
+                case pinchpi_object:offset_get_by_ref(Cls, Ctx0) of
+                    false ->
+                        Msg =
+                            <<"Indirect modification of overloaded element of ", Cls/binary,
+                                " has no effect">>,
+                        emit_php_error(8, Msg, Line, Ctx0);
+                    true ->
+                        Ctx0
+                end,
+            throw_php_error(
+                <<"Error">>,
+                <<"Cannot assign by reference to an array dimension of an object">>,
+                Ctx1
+            );
+        _ ->
+            {ok, Ctx0}
+    end;
+check_assign_ref_target(_, _, Ctx) ->
+    {ok, Ctx}.
+
+eval_compound_array_assign(ArrTarget, IdxExpr, Target, Op, Right, Ctx) ->
+    {CurTarget, Ctx1} = eval_or_empty_array(ArrTarget, Ctx),
+    case pinchpi_struct:is_struct(CurTarget, 'Elixir.PinchPi.Runtime.Object') of
+        true ->
+            {Key, CtxK} = eval_opt_idx(IdxExpr, Ctx1),
+            eval_compound_obj_assign(CurTarget, Key, Op, Right, CtxK);
+        false ->
+            {LVal, Ctx2} = eval_node(Target, Ctx),
+            eval_compound_rhs_and_store(LVal, Op, Right, Ctx2, fun(NewVal, Ctx4) ->
+                assign_target(Target, NewVal, Ctx4)
+            end)
+    end.
+
+eval_compound_obj_assign(CurTarget, Key, Op, Right, CtxK) ->
+    case eval_obj_offset_get(CurTarget, Key, CtxK) of
+        {{throw, _} = Sig, Ctx2} ->
+            {Sig, Ctx2};
+        {LVal, Ctx2} ->
+            eval_compound_rhs_and_store(LVal, Op, Right, Ctx2, fun(NewVal, Ctx4) ->
+                eval_obj_offset_set(CurTarget, Key, NewVal, Ctx4)
+            end)
+    end.
+
+eval_obj_offset_set(Obj, Key, Val, Ctx) ->
+    case
+        pinchpi_object:call_method(
+            Obj, <<"offsetSet">>, [raw_literal_arg(Key), raw_literal_arg(Val)], false, Ctx
+        )
+    of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {_, Ctx1} -> {Val, Ctx1}
+    end.
+
+eval_compound_rhs_and_store(LVal, Op, Right, Ctx, StoreFun) ->
+    case eval_node(Right, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {RVal, Ctx1} ->
+            case eval_binop_checked(Op, LVal, RVal, Ctx1) of
+                {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {NewVal, Ctx2} -> StoreFun(NewVal, Ctx2)
+            end
+    end.
+
+eval_obj_offset_get(Obj, Key, Ctx) ->
+    pinchpi_object:call_method(Obj, <<"offsetGet">>, [raw_literal_arg(Key)], false, Ctx).
+
+raw_literal_arg(Val) ->
+    pinchpi_struct:ast(arg, #{value => pinchpi_struct:ast(literal, #{value => Val, kind => raw})}).

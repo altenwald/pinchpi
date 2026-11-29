@@ -142,6 +142,11 @@ validate_node(
 validate_node(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn', params := Params, expr := E}, _) ->
     check_params(Params),
     validate_node(E, read);
+validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', value := ValExpr, line := L}, _Mode
+) ->
+    validate_const_expr(ValExpr, L),
+    validate_child(ValExpr);
 validate_node(Map, _Mode) when is_map(Map) ->
     maps:foreach(
         fun
@@ -317,6 +322,34 @@ fail_nullsafe(L, ref) ->
     fail(L, <<"Cannot take reference of a nullsafe chain">>);
 fail_nullsafe(L, _) ->
     fail(L, <<"Can't use nullsafe operator in write context">>).
+
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.InterpString'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.Variable'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.FuncCall'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.MethodCall'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.StaticMethodCall'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.ClosureExpr'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(#{'__struct__' := 'Elixir.PinchPi.AST.ArrowFn'}, L) ->
+    fail(L, <<"Constant expression contains invalid operations">>);
+validate_const_expr(Map, L) when is_map(Map) ->
+    maps:foreach(
+        fun
+            ('__struct__', _) -> ok;
+            (line, _) -> ok;
+            (_, V) -> validate_const_expr(V, L)
+        end,
+        Map
+    );
+validate_const_expr(List, L) when is_list(List) ->
+    lists:foreach(fun(V) -> validate_const_expr(V, L) end, List);
+validate_const_expr(_, _) ->
+    ok.
 
 check_magic_methods(Cls, Members) ->
     lists:foreach(

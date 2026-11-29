@@ -22,7 +22,9 @@
     check_visibility/4,
     offset_get_by_ref/2,
     object_to_php_array/2,
-    validate_class_inheritance/3
+    validate_class_inheritance/3,
+    is_subclass_or_impl/3,
+    init_hierarchy_props/2
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -61,6 +63,36 @@ new_instance(RawClassName, ArgNodes, Ctx0) ->
     end.
 
 instantiate_class_def(CanonName, ClassDef, ArgNodes, Ctx) ->
+    case resolve_class_consts(CanonName, maps:get(members, ClassDef, []), Ctx) of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, CtxErr};
+        {ok, CtxConst} ->
+            instantiate_class_def_ready(CanonName, ClassDef, ArgNodes, CtxConst)
+    end.
+
+resolve_class_consts(_CanonName, [], Ctx) ->
+    {ok, Ctx};
+resolve_class_consts(
+    CanonName,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', value := ValExpr} = C | Rest],
+    Ctx
+) ->
+    CLine = maps:get(line, C, pinchpi_eval:current_line()),
+    PrevCls = pinchpi_context:get_current_class(Ctx),
+    Ctx1 = pinchpi_context:set_current_class(Ctx, CanonName),
+    Res = pinchpi_func:with_call_stack(<<"[constant expression]">>, CLine, fun() ->
+        pinchpi_eval:eval_expr(ValExpr, Ctx1)
+    end),
+    case Res of
+        {{throw, _} = Sig, CtxErr} ->
+            {Sig, pinchpi_context:set_current_class(CtxErr, PrevCls)};
+        {_, Ctx2} ->
+            resolve_class_consts(CanonName, Rest, pinchpi_context:set_current_class(Ctx2, PrevCls))
+    end;
+resolve_class_consts(CanonName, [_ | Rest], Ctx) ->
+    resolve_class_consts(CanonName, Rest, Ctx).
+
+instantiate_class_def_ready(CanonName, ClassDef, ArgNodes, Ctx) ->
     {InitProps0, Ctx0} = init_hierarchy_props(ClassDef, Ctx),
     InitProps =
         case is_subclass_or_impl(CanonName, <<"Throwable">>, Ctx0) of
@@ -605,6 +637,11 @@ throw_obj_error(Msg, Ctx) ->
 scope_suffix(undefined) -> <<" from global scope">>;
 scope_suffix(Cls) when is_binary(Cls) -> <<" from scope ", Cls/binary>>.
 
+throw_method_vis_err(VisStr, _ClassName, OwnerClass, <<"__construct">>, PrevClass, Ctx) when
+    PrevClass =/= undefined
+->
+    Msg = <<"Cannot call ", VisStr/binary, " ", OwnerClass/binary, "::__construct()">>,
+    throw_obj_error(Msg, Ctx);
 throw_method_vis_err(VisStr, ClassName, _OwnerClass, <<"__destruct">>, PrevClass, Ctx) ->
     ScopeSuffix = scope_suffix(PrevClass),
     Msg =
@@ -711,8 +748,18 @@ invoke_magic_call(ClassName, MethodName, _Env, _ArgNodes, Ctx) ->
 -spec to_string(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {ok, term(), pinchpi_context:ctx()} | error.
 to_string(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} = Obj, Ctx) ->
-    case find_method(ClassName, <<"__toString">>, Ctx) of
-        {ok, _} ->
+    case find_method_owner(ClassName, <<"__toString">>, Ctx) of
+        {ok, _, Owner} when Owner =:= <<"Exception">> orelse Owner =:= <<"Error">> ->
+            Props = read_props(maps:get(properties, Obj), Ctx),
+            Msg = maps:get(<<"message">>, Props, <<>>),
+            File = maps:get(<<"file">>, Props, pinchpi_eval:current_file()),
+            Line = maps:get(<<"line">>, Props, 1),
+            TraceBin = format_throwable_trace(erlang:get(pinchpi_last_trace)),
+            Str =
+                <<ClassName/binary, ": ", Msg/binary, " in ", File/binary, ":",
+                    (integer_to_binary(Line))/binary, "\nStack trace:\n", TraceBin/binary>>,
+            {ok, Str, Ctx};
+        {ok, _, _} ->
             {Res, Ctx1} = invoke_in_class(
                 ClassName, <<"__toString">>, #{<<"this">> => Obj}, [], Ctx
             ),
@@ -720,6 +767,9 @@ to_string(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName}
         error ->
             error
     end.
+
+format_throwable_trace(Trace) ->
+    string:trim(pinchpi_eval:format_trace(Trace), trailing, "\n").
 
 -spec method_exists(term(), binary(), pinchpi_context:ctx()) -> boolean().
 method_exists(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Method, Ctx) ->
@@ -1198,7 +1248,10 @@ invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
                 {ok, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef', params := P, body := B}} ->
                     erlang:put(GuardKey, true),
                     try
-                        run_prop_hook(ClassName, Obj, P, B, Args, Ctx)
+                        with_current_method(
+                            <<ClassName/binary, "::", Method/binary>>,
+                            fun() -> run_prop_hook(ClassName, Obj, P, B, Args, Ctx) end
+                        )
                     after
                         erlang:erase(GuardKey)
                     end;
@@ -1208,8 +1261,11 @@ invoke_magic_prop(ClassName, Method, Obj, Args, Fallback, Ctx) ->
     end.
 
 invoke_magic_set(ClassName, Obj, P, B, Prop, Val, Ctx) ->
-    {_, Ctx1} = run_prop_hook(
-        ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx
+    {_, Ctx1} = with_current_method(
+        <<ClassName/binary, "::__set">>,
+        fun() ->
+            run_prop_hook(ClassName, Obj, P, B, [{undefined, Prop}, {undefined, Val}], Ctx)
+        end
     ),
     {Val, Ctx1}.
 
@@ -1799,9 +1855,17 @@ run_std_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
     end.
 
 run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) ->
+    PlainArgs = [V || {_, V} <- EvalArgs],
     with_current_method(
         <<OwnerClass/binary, "::__construct">>,
-        fun() -> invoke_ctor_body(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) end
+        fun() ->
+            pinchpi_func:with_call_stack(
+                <<OwnerClass/binary, "->__construct">>,
+                pinchpi_eval:current_line(),
+                PlainArgs,
+                fun() -> invoke_ctor_body(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) end
+            )
+        end
     ).
 
 invoke_ctor_body(ClassName, Obj, Params, Body, EvalArgs, Ctx) ->

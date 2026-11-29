@@ -963,37 +963,77 @@ parse_ser_num(Rest, Conv) ->
     [NumBin, After] = binary:split(Rest, <<";">>),
     {Conv(NumBin), After}.
 
--spec serialize_ctx(term(), pinchpi_context:ctx()) -> {ok, binary(), pinchpi_context:ctx()}.
+-spec serialize_ctx(term(), pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
 serialize_ctx(Val, Ctx) ->
-    {Bin, Ctx1} = php_serialize_ctx(Val, Ctx),
-    {ok, Bin, Ctx1}.
+    case php_serialize_ctx(Val, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {ok, Sig, Ctx1};
+        {Bin, Ctx1} -> {ok, Bin, Ctx1}
+    end.
 
 php_serialize_ctx(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj, Ctx) ->
-    {Pairs, Ctx1} = serialize_obj_pairs(Obj, Cls, Ctx),
-    {Entries, Ctx2} = serialize_pairs_ctx(Pairs, Ctx1),
-    ClsLen = integer_to_binary(byte_size(Cls)),
-    Cnt = integer_to_binary(length(Pairs)),
-    {
-        <<"O:", ClsLen/binary, ":\"", Cls/binary, "\":", Cnt/binary, ":{", Entries/binary, "}">>,
-        Ctx2
-    };
+    case pinchpi_object:is_subclass_or_impl(Cls, <<"Serializable">>, Ctx) of
+        true ->
+            serialize_custom_obj(Obj, Cls, Ctx);
+        false ->
+            {Pairs, Ctx1} = serialize_obj_pairs(Obj, Cls, Ctx),
+            case serialize_pairs_ctx(Pairs, Ctx1, <<>>) of
+                {{throw, _} = Sig, Ctx2} ->
+                    {Sig, Ctx2};
+                {Entries, Ctx2} ->
+                    ClsLen = integer_to_binary(byte_size(Cls)),
+                    Cnt = integer_to_binary(length(Pairs)),
+                    {
+                        <<"O:", ClsLen/binary, ":\"", Cls/binary, "\":", Cnt/binary, ":{",
+                            Entries/binary, "}">>,
+                        Ctx2
+                    }
+            end
+    end;
 php_serialize_ctx(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Ctx) ->
     Pairs = pinchpi_array:to_list(Arr),
-    {Entries, Ctx1} = serialize_pairs_ctx(Pairs, Ctx),
-    {<<"a:", (integer_to_binary(length(Pairs)))/binary, ":{", Entries/binary, "}">>, Ctx1};
+    case serialize_pairs_ctx(Pairs, Ctx, <<>>) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {Entries, Ctx1} ->
+            {<<"a:", (integer_to_binary(length(Pairs)))/binary, ":{", Entries/binary, "}">>, Ctx1}
+    end;
 php_serialize_ctx(Val, Ctx) ->
     {php_serialize(Val), Ctx}.
 
-serialize_pairs_ctx(Pairs, Ctx) ->
-    lists:foldl(
-        fun({K, V}, {Acc, C0}) ->
-            {KB, C1} = php_serialize_ctx(K, C0),
-            {VB, C2} = php_serialize_ctx(V, C1),
-            {<<Acc/binary, KB/binary, VB/binary>>, C2}
-        end,
-        {<<>>, Ctx},
-        Pairs
-    ).
+serialize_custom_obj(Obj, Cls, Ctx) ->
+    case pinchpi_object:call_method(Obj, <<"serialize">>, [], false, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {undefined, Ctx1} ->
+            {<<"N;">>, Ctx1};
+        {Bin, Ctx1} when is_binary(Bin) ->
+            ClsLen = integer_to_binary(byte_size(Cls)),
+            DataLen = integer_to_binary(byte_size(Bin)),
+            {
+                <<"C:", ClsLen/binary, ":\"", Cls/binary, "\":", DataLen/binary, ":{", Bin/binary,
+                    "}">>,
+                Ctx1
+            };
+        {_, Ctx1} ->
+            pinchpi_eval:throw_php_error(
+                <<"Exception">>,
+                <<Cls/binary, "::serialize() must return a string or NULL">>,
+                Ctx1
+            )
+    end.
+
+serialize_pairs_ctx([], Ctx, Acc) ->
+    {Acc, Ctx};
+serialize_pairs_ctx([{K, V} | Rest], Ctx, Acc) ->
+    case php_serialize_ctx(K, Ctx) of
+        {{throw, _} = Sig, C1} ->
+            {Sig, C1};
+        {KB, C1} ->
+            case php_serialize_ctx(V, C1) of
+                {{throw, _} = Sig, C2} -> {Sig, C2};
+                {VB, C2} -> serialize_pairs_ctx(Rest, C2, <<Acc/binary, KB/binary, VB/binary>>)
+            end
+    end.
 
 serialize_obj_pairs(Obj, Cls, Ctx) ->
     Arr = pinchpi_object:object_to_php_array(Obj, Ctx),
@@ -1050,6 +1090,7 @@ find_sleep_prop(K, AllPairs, Cls) ->
 -spec unserialize_ctx(binary(), pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
 unserialize_ctx(Bin, Ctx) when is_binary(Bin) ->
     try parse_ser_ctx(Bin, Ctx) of
+        {{throw, _} = Sig, _Rest, Ctx1} -> {ok, Sig, Ctx1};
         {Val, _Rest, Ctx1} -> {ok, Val, Ctx1}
     catch
         _:_ -> {ok, false, Ctx}
@@ -1057,6 +1098,12 @@ unserialize_ctx(Bin, Ctx) when is_binary(Bin) ->
 unserialize_ctx(_, Ctx) ->
     {ok, false, Ctx}.
 
+parse_ser_ctx(<<"C:", Rest/binary>>, Ctx) ->
+    {Cls, <<":", AfterCls/binary>>} = parse_ser_len_str(Rest),
+    {DataLen, AfterLen} = parse_ser_cnt(AfterCls),
+    <<Data:DataLen/binary, "}", AfterObj/binary>> = AfterLen,
+    {_, Ctx1} = pinchpi_object:try_autoload(Cls, Ctx),
+    build_custom_unserialized_obj(Cls, Data, AfterObj, Ctx1);
 parse_ser_ctx(<<"a:", Rest/binary>>, Ctx) ->
     {Cnt, AfterCnt} = parse_ser_cnt(Rest),
     parse_ser_kv_ctx(
@@ -1120,13 +1167,33 @@ build_unserialized_obj(Cls, Props, Rest, Ctx) ->
                 end,
             {Obj, Rest, Ctx1};
         error ->
-            IncProps = Props#{<<"__PHP_Incomplete_Class_Name">> => Cls},
-            Ref = pinchpi_context:alloc_heap(Ctx, IncProps),
-            Obj = pinchpi_struct:runtime(object, #{
-                class => <<"__PHP_Incomplete_Class">>, properties => Ref, id => maps:get(id, Ref)
-            }),
-            {Obj, Rest, Ctx}
+            incomplete_class_obj(Cls, Props, Rest, Ctx)
     end.
+
+build_custom_unserialized_obj(Cls, Data, Rest, Ctx) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, ClassDef} ->
+            {InitProps, Ctx0} = pinchpi_object:init_hierarchy_props(ClassDef, Ctx),
+            Ref = pinchpi_context:alloc_heap(Ctx0, InitProps),
+            Obj = pinchpi_struct:runtime(object, #{
+                class => Cls, properties => Ref, id => maps:get(id, Ref)
+            }),
+            DataArg = pinchpi_struct:ast(literal, #{value => Data, kind => string}),
+            case pinchpi_object:call_method(Obj, <<"unserialize">>, [DataArg], false, Ctx0) of
+                {{throw, _} = Sig, Ctx1} -> {Sig, Rest, Ctx1};
+                {_, Ctx1} -> {Obj, Rest, Ctx1}
+            end;
+        error ->
+            incomplete_class_obj(Cls, #{}, Rest, Ctx)
+    end.
+
+incomplete_class_obj(Cls, Props, Rest, Ctx) ->
+    IncProps = Props#{<<"__PHP_Incomplete_Class_Name">> => Cls},
+    Ref = pinchpi_context:alloc_heap(Ctx, IncProps),
+    Obj = pinchpi_struct:runtime(object, #{
+        class => <<"__PHP_Incomplete_Class">>, properties => Ref, id => maps:get(id, Ref)
+    }),
+    {Obj, Rest, Ctx}.
 
 -spec is_php_numeric(term()) -> boolean().
 is_php_numeric(V) when is_number(V) -> true;

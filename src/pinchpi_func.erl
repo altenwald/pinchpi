@@ -288,7 +288,7 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
         Ctx1b,
         Env
     ),
-    case bind_params(Params, EvalArgs, Ctx2) of
+    case bind_params(Params, EvalArgs, Body, Ctx2) of
         {{throw, _} = Sig, CtxErr} ->
             {Sig, pinchpi_context:pop_frame(CtxErr)};
         {ok, Ctx3} ->
@@ -431,11 +431,28 @@ eval_single_arg(Expr, Acc, Ctx) when is_map(Expr) ->
 -spec bind_params(
     [pinchpi_struct:struct_map()],
     [{binary() | undefined, term()}],
+    pinchpi_struct:struct_map(),
     pinchpi_context:ctx()
 ) -> {ok, pinchpi_context:ctx()} | {{throw, term()}, pinchpi_context:ctx()}.
-bind_params(Params, EvalArgs, Ctx) ->
+bind_params(Params, EvalArgs, Body, Ctx) ->
+    ReqCount = length([
+        P
+     || P <- Params,
+        maps:get(default, P, undefined) =:= undefined,
+        not maps:get(variadic, P, false)
+    ]),
+    HasOpt = ReqCount < length(Params),
+    DefLine = maps:get(line, Body, undefined),
+    PrevMeta = erlang:put(pinchpi_bind_meta, {length(EvalArgs), ReqCount, HasOpt, DefLine}),
     {Positional, Named} = split_args(EvalArgs),
-    bind_param_list(Params, 1, Positional, Named, Ctx).
+    try
+        bind_param_list(Params, 1, Positional, Named, Ctx)
+    after
+        case PrevMeta of
+            undefined -> erlang:erase(pinchpi_bind_meta);
+            _ -> erlang:put(pinchpi_bind_meta, PrevMeta)
+        end
+    end.
 
 -spec split_args([{binary() | undefined, term()}]) -> {[term()], #{binary() => term()}}.
 split_args(EvalArgs) ->
@@ -506,8 +523,38 @@ bind_positional_or_default(Name, Idx, Type, Default, Rest, [], Named, Ctx) when
     {Val, Ctx1} = pinchpi_eval:eval_expr(Default, Ctx),
     bind_typed_param(Name, Idx, Type, Val, Rest, [], Named, Ctx1);
 bind_positional_or_default(Name, _Idx, _Type, undefined, _Rest, [], _Named, Ctx) ->
-    Msg = <<"Too few arguments to function, missing $", Name/binary>>,
-    throw_func_error(<<"ArgumentCountError">>, Msg, Ctx).
+    {Msg, CtxErr} = format_too_few_args(Name, Ctx),
+    throw_func_error(<<"ArgumentCountError">>, Msg, CtxErr).
+
+format_too_few_args(Name, Ctx) ->
+    case {erlang:get(pinchpi_bind_meta), get_call_stack()} of
+        {{Passed, Req, HasOpt, DefLine}, [{Fn, CallLine} | _]} ->
+            FnBin = binary:replace(Fn, <<"->">>, <<"::">>, [global]),
+            File = pinchpi_eval:current_file(),
+            Quant =
+                case HasOpt of
+                    true -> <<"at least ">>;
+                    false -> <<"exactly ">>
+                end,
+            Msg = iolist_to_binary(
+                io_lib:format(
+                    "Too few arguments to function ~s(), ~p passed in ~s on line ~p "
+                    "and ~s~p expected",
+                    [FnBin, Passed, File, CallLine, Quant, Req]
+                )
+            ),
+            Ctx1 =
+                case DefLine of
+                    L when is_integer(L), L > 0 ->
+                        erlang:put(pinchpi_current_line, L),
+                        Ctx;
+                    _ ->
+                        Ctx
+                end,
+            {Msg, Ctx1};
+        _ ->
+            {<<"Too few arguments to function, missing $", Name/binary>>, Ctx}
+    end.
 
 -spec bind_typed_param(
     binary(),
