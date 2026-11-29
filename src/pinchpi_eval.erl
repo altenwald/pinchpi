@@ -638,6 +638,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := array, expr :
         _ ->
             {eval_cast(array, Val), Ctx1}
     end;
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := string, expr := Expr}, Ctx) ->
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} -> to_php_string_ctx(Val, Ctx1)
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := Type, expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     {eval_cast(Type, Val), Ctx1};
@@ -855,9 +860,7 @@ eval_node(
                 {{throw, _} = Sig, Ctx2} ->
                     {Sig, Ctx2};
                 {RVal, Ctx2} ->
-                    {LStr, Ctx3} = to_php_string_ctx(LVal, Ctx2),
-                    {RStr, Ctx4} = to_php_string_ctx(RVal, Ctx3),
-                    {<<LStr/binary, RStr/binary>>, Ctx4}
+                    concat_php_values(LVal, RVal, Ctx2)
             end
     end;
 eval_node(
@@ -2110,6 +2113,13 @@ get_destructure_elem(Other, _Key, Line, Ctx) ->
 lookup_array_key(Arr, undefined, Line, Ctx) ->
     Ctx1 = warn_null_offset(Line, Ctx),
     lookup_array_key(Arr, <<>>, Line, Ctx1);
+lookup_array_key(
+    _Arr, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Line, Ctx
+) ->
+    erlang:put(pinchpi_current_line, Line),
+    throw_php_error(
+        <<"TypeError">>, <<"Cannot access offset of type ", Cls/binary, " on array">>, Ctx
+    );
 lookup_array_key(Arr, Key, Line, Ctx) ->
     case pinchpi_array:find(Arr, Key) of
         {ok, Val} -> {deref_val(Val, Ctx), Ctx};
@@ -2209,13 +2219,34 @@ matches_catch_types(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = ErrVal,
 matches_catch_types(_NonObjErrVal, _Types, _Ctx) ->
     true.
 
+concat_php_values(LVal, RVal, Ctx) ->
+    case to_php_string_ctx(LVal, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {LStr, Ctx1} when is_binary(LStr) ->
+            case to_php_string_ctx(RVal, Ctx1) of
+                {{throw, _} = Sig, Ctx2} -> {Sig, Ctx2};
+                {RStr, Ctx2} when is_binary(RStr) -> {<<LStr/binary, RStr/binary>>, Ctx2}
+            end
+    end.
+
 -spec to_php_string_ctx(term(), pinchpi_context:ctx()) ->
     {binary() | {throw, term()}, pinchpi_context:ctx()}.
-to_php_string_ctx(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, Ctx) ->
+to_php_string_ctx(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls} = Obj, Ctx) ->
     case pinchpi_object:to_string(Obj, Ctx) of
-        {ok, {throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {ok, Bin, Ctx1} -> {to_php_string(Bin), Ctx1};
-        error -> {<<>>, Ctx}
+        {ok, {throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {ok, Bin, Ctx1} when is_binary(Bin) ->
+            {Bin, Ctx1};
+        {ok, Other, Ctx1} ->
+            T = php_type_name(Other),
+            Msg =
+                <<Cls/binary, "::__toString(): Return value must be of type string, ", T/binary,
+                    " returned">>,
+            throw_php_error(<<"TypeError">>, Msg, Ctx1);
+        error ->
+            Msg = <<"Object of class ", Cls/binary, " could not be converted to string">>,
+            throw_php_error(<<"Error">>, Msg, Ctx)
     end;
 to_php_string_ctx(Val, Ctx) ->
     {to_php_string(Val), Ctx}.
