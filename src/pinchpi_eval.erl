@@ -3540,9 +3540,9 @@ throw_php_error(Cls, Msg, Ctx) ->
 -spec eval_included_bin(binary(), binary(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 eval_included_bin(FilePath, Bin, Ctx) ->
-    case pinchpi_parser:parse(Bin) of
-        {ok, AST0} ->
-            AST = stamp_file(AST0, FilePath),
+    Cache = pinchpi_context:io_op(get_code_cache, Ctx),
+    case parse_and_stamp_cached(FilePath, Bin, Cache) of
+        {ok, AST} ->
             PrevNs = pinchpi_context:io_op(get_current_ns, Ctx),
             Ctx0 = hoist_functions(AST, pinchpi_context:set_current_ns(Ctx, <<>>)),
             {Res, Ctx1} =
@@ -3555,6 +3555,32 @@ eval_included_bin(FilePath, Bin, Ctx) ->
             {Res, pinchpi_context:set_current_ns(Ctx1, PrevNs)};
         {error, _} ->
             {false, Ctx}
+    end.
+
+parse_and_stamp_cached(FilePath, Bin, undefined) ->
+    parse_and_stamp(FilePath, Bin);
+parse_and_stamp_cached(FilePath, Bin, Cache) ->
+    Key = {FilePath, byte_size(Bin), erlang:phash2(Bin)},
+    try ets:lookup(Cache, Key) of
+        [{_, AST}] ->
+            {ok, AST};
+        [] ->
+            case parse_and_stamp(FilePath, Bin) of
+                {ok, AST} ->
+                    _ = ets:insert(Cache, {Key, AST}),
+                    {ok, AST};
+                Err ->
+                    Err
+            end
+    catch
+        _:_ ->
+            parse_and_stamp(FilePath, Bin)
+    end.
+
+parse_and_stamp(FilePath, Bin) ->
+    case pinchpi_parser:parse(Bin) of
+        {ok, AST0} -> {ok, stamp_file(AST0, FilePath)};
+        Err -> Err
     end.
 
 -spec stamp_file(term(), binary()) -> term().

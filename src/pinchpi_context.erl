@@ -48,7 +48,8 @@
     fs_opts = #{} :: map(),
     io_mod = pinchpi_io_buffer :: module(),
     io_state = #{} :: term(),
-    included_files = #{} :: #{binary() => true}
+    included_files = #{} :: #{binary() => true},
+    code_cache = undefined :: ets:tid() | undefined
 }).
 
 -opaque ctx() :: #ctx{}.
@@ -71,6 +72,12 @@ new(Opts) when is_map(Opts) ->
         maps:get(io_opts, Opts, #{})
     ),
     IoState = pinchpi_io:init(IoMod, IoOpts),
+    CodeCache =
+        case maps:get(code_cache, Opts, undefined) of
+            undefined -> pinchpi:default_cache();
+            false -> pinchpi:default_cache();
+            C -> C
+        end,
     RootFrame = pinchpi_array:init_superglobals(Opts, Env),
     Ctx0 = #ctx{
         heap = pinchpi_mem:new(),
@@ -79,7 +86,8 @@ new(Opts) when is_map(Opts) ->
         fs_mod = FsMod,
         fs_opts = FsOpts,
         io_mod = IoMod,
-        io_state = IoState
+        io_state = IoState,
+        code_cache = CodeCache
     },
     pinchpi_lib:register_builtins(Ctx0).
 
@@ -283,6 +291,7 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | get_stderr
     | get_env
     | get_current_ns
+    | get_code_cache
     | list_classes
     | list_funcs,
     ctx()
@@ -301,6 +310,8 @@ io_op(get_env, #ctx{env = Env}) ->
     Env;
 io_op(get_current_ns, #ctx{current_ns = Ns}) ->
     Ns;
+io_op(get_code_cache, #ctx{code_cache = Cache}) ->
+    Cache;
 io_op(list_classes, #ctx{classes = Classes}) ->
     [
         maps:get(name, Def, K)

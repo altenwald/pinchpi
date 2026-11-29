@@ -8,7 +8,10 @@
     await/1,
     await/2,
     eval/1,
-    eval/2
+    eval/2,
+    new_cache/0,
+    clear_cache/1,
+    default_cache/0
 ]).
 
 -spec version() -> binary().
@@ -53,4 +56,28 @@ eval(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
             end;
         {error, _} = Err ->
             Err
+    end.
+
+-spec new_cache() -> ets:tid().
+new_cache() ->
+    ets:new(pinchpi_code_cache, [set, public, {read_concurrency, true}]).
+
+-spec clear_cache(ets:tid()) -> ok.
+clear_cache(Cache) ->
+    true = ets:delete_all_objects(Cache),
+    ok.
+
+-spec default_cache() -> ets:tid() | atom().
+default_cache() ->
+    case ets:whereis(pinchpi_default_code_cache) of
+        undefined ->
+            try
+                ets:new(pinchpi_default_code_cache, [
+                    named_table, set, public, {read_concurrency, true}
+                ])
+            catch
+                error:badarg -> pinchpi_default_code_cache
+            end;
+        _ ->
+            pinchpi_default_code_cache
     end.
