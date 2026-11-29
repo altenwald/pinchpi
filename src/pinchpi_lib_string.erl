@@ -65,12 +65,18 @@ dispatch(<<"substr">>, [S, Offset, Len]) when
     is_binary(S) andalso is_integer(Offset) andalso is_integer(Len)
 ->
     {ok, php_substr(S, Offset, Len)};
-dispatch(<<"str_contains">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
+dispatch(<<"str_contains">>, [Hay0, Needle0]) ->
+    Hay = to_bin(Hay0),
+    Needle = to_bin(Needle0),
     {ok, Needle =:= <<>> orelse binary:match(Hay, Needle) =/= nomatch};
-dispatch(<<"str_starts_with">>, [Hay, Prefix]) when is_binary(Hay) andalso is_binary(Prefix) ->
+dispatch(<<"str_starts_with">>, [Hay0, Prefix0]) ->
+    Hay = to_bin(Hay0),
+    Prefix = to_bin(Prefix0),
     Sz = byte_size(Prefix),
     {ok, byte_size(Hay) >= Sz andalso binary:part(Hay, 0, Sz) =:= Prefix};
-dispatch(<<"str_ends_with">>, [Hay, Suffix]) when is_binary(Hay) andalso is_binary(Suffix) ->
+dispatch(<<"str_ends_with">>, [Hay0, Suffix0]) ->
+    Hay = to_bin(Hay0),
+    Suffix = to_bin(Suffix0),
     HaySz = byte_size(Hay),
     SufSz = byte_size(Suffix),
     {ok, HaySz >= SufSz andalso binary:part(Hay, HaySz - SufSz, SufSz) =:= Suffix};

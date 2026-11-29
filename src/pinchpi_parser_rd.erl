@@ -778,8 +778,16 @@ parse_use_list(Tokens, Acc) ->
     {Name, Rest} = parse_name(Tokens),
     CleanName = string:trim(Name, leading, [$\\]),
     case Rest of
+        [{t_ns_separator, _}, {'{', _} | R1] ->
+            {GroupImports, R2} = parse_use_group(<<CleanName/binary, "\\">>, R1, []),
+            {lists:reverse(Acc) ++ GroupImports, R2};
         [{'{', _} | R1] ->
-            {GroupImports, R2} = parse_use_group(CleanName, R1, []),
+            Prefix =
+                case binary:last(CleanName) of
+                    $\\ -> CleanName;
+                    _ -> <<CleanName/binary, "\\">>
+                end,
+            {GroupImports, R2} = parse_use_group(Prefix, R1, []),
             {lists:reverse(Acc) ++ GroupImports, R2};
         [{t_as, _}, {t_string, _, Alias} | R1] ->
             Acc1 = [{Alias, <<"\\", CleanName/binary>>} | Acc],

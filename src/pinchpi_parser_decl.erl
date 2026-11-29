@@ -71,6 +71,11 @@ parse_name([{t_string, _, _} | _] = Tokens) ->
 parse_name(Tokens) ->
     pinchpi_parser_rd:syntax_error(Tokens).
 
+parse_name_segments(
+    [{t_string, _, Seg}, {t_ns_separator, _} = Sep, {'{', _} = Brace | Rest], Acc
+) ->
+    Parts = lists:reverse([Seg | Acc]),
+    {iolist_to_binary(lists:join(<<"\\">>, Parts)), [Sep, Brace | Rest]};
 parse_name_segments([{t_string, _, Seg}, {t_ns_separator, _} | Rest], Acc) ->
     parse_name_segments(Rest, [Seg | Acc]);
 parse_name_segments([{t_string, _, Seg} | Rest], Acc) ->

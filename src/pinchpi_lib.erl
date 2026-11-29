@@ -508,12 +508,6 @@ dispatch_ctx(<<"json_last_error_msg">>, [], Ctx) ->
     {ok, <<"No error">>, Ctx};
 dispatch_ctx(<<"setcookie">>, _, Ctx) ->
     {ok, true, Ctx};
-dispatch_ctx(<<"headers_sent">>, _, Ctx) ->
-    {ok, false, Ctx};
-dispatch_ctx(<<"header_remove">>, _, Ctx) ->
-    {ok, undefined, Ctx};
-dispatch_ctx(<<"headers_list">>, [], Ctx) ->
-    {ok, pinchpi_array:new(), Ctx};
 dispatch_ctx(<<"md5_file">>, [Path | Rest], Ctx) when is_binary(Path) ->
     sandbox_hash_file(<<"md5">>, Path, Rest, Ctx);
 dispatch_ctx(<<"sha1_file">>, [Path | Rest], Ctx) when is_binary(Path) ->
@@ -824,12 +818,18 @@ dispatch_ctx(<<"json_decode">>, [Bin, Assoc], Ctx) ->
 dispatch_ctx(<<"json_validate">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:validate(Bin), Ctx};
 dispatch_ctx(Name, Args, Ctx) when Name =:= <<"exit">> orelse Name =:= <<"die">> ->
-    Ctx1 =
-        case Args of
-            [Msg | _] when is_binary(Msg) -> pinchpi_context:write_output(Ctx, Msg);
-            _ -> Ctx
-        end,
-    {ok, undefined, Ctx1};
+    case Args of
+        [Code | _] when is_integer(Code) ->
+            erlang:put(pinchpi_pending_signal, {exit, Code}),
+            {ok, Code, Ctx};
+        [Msg | _] when is_binary(Msg) ->
+            Ctx1 = pinchpi_context:write_output(Ctx, Msg),
+            erlang:put(pinchpi_pending_signal, {exit, 0}),
+            {ok, 0, Ctx1};
+        _ ->
+            erlang:put(pinchpi_pending_signal, {exit, 0}),
+            {ok, 0, Ctx}
+    end;
 dispatch_ctx(Name, [], Ctx) when Name =:= <<"get_called_class">> orelse Name =:= <<"get_class">> ->
     Res =
         case pinchpi_context:get_current_class(Ctx) of

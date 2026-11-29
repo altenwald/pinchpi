@@ -154,6 +154,8 @@ eval_stmts([Stmt | Rest], Ctx) ->
             {Sig, Ctx1};
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{break, _} = Sig, Ctx1} ->
@@ -676,6 +678,11 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := string, expr 
         {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
         {Val, Ctx1} -> to_php_string_ctx(Val, Ctx1)
     end;
+eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := object, expr := Expr}, Ctx) ->
+    case eval_node(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
+        {Val, Ctx1} -> {cast_to_object(Val, Ctx1), Ctx1}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.CastExpr', type := Type, expr := Expr}, Ctx) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     {eval_cast(Type, Val), Ctx1};
@@ -826,6 +833,8 @@ eval_node(
     case eval_node(Cond, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {CondVal, Ctx1} ->
@@ -909,6 +918,8 @@ eval_node(
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {LVal, Ctx1} ->
@@ -928,6 +939,8 @@ eval_node(
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.BinaryOp', op := Op, left := L, right := R}, Ctx) ->
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -1330,6 +1343,8 @@ eval_do_while(Cond, Body, Ctx) ->
         {{return, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -1915,6 +1930,8 @@ eval_foreach_infinite(Ctx) ->
 eval_foreach_gen(Gen, KeyNode, ValNode, RefTarget, Body, Ctx) ->
     case pinchpi_generator:call_method(Gen, <<"valid">>, [], Ctx) of
         {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -2552,9 +2569,9 @@ eval_short_circuit(Op, L, R, Ctx) ->
     case eval_node(L, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
-        {{fatal, _, _} = Sig, Ctx1} ->
-            {Sig, Ctx1};
         {{exit, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {LVal, Ctx1} ->
             eval_short_circuit_rhs(IsAnd, to_php_bool(LVal), R, Ctx1)
@@ -2864,6 +2881,7 @@ make_fcc(BuildCall, Env) ->
 
 -spec unwrap_val(term()) -> term().
 unwrap_val({return, V}) -> V;
+unwrap_val({exit, V}) -> V;
 unwrap_val(V) -> V.
 
 -spec format_uncaught(term(), binary(), pinchpi_context:ctx()) -> binary().
@@ -3531,6 +3549,7 @@ eval_included_bin(FilePath, Bin, Ctx) ->
                 case eval_stmts(AST, Ctx0) of
                     {{return, V}, C1} -> {V, C1};
                     {{throw, _} = Sig, C1} -> {Sig, C1};
+                    {{exit, _} = Sig, C1} -> {Sig, C1};
                     {_, C1} -> {1, C1}
                 end,
             {Res, pinchpi_context:set_current_ns(Ctx1, PrevNs)};
@@ -3794,6 +3813,8 @@ eval_echo_list([Expr | Rest], Ctx) ->
     case eval_node(Expr, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
+        {{exit, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
         {{fatal, _, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
         {Val, NextCtx} ->
@@ -3886,6 +3907,21 @@ eval_cast(object, Val) ->
     pinchpi_struct:runtime(object, #{
         class => <<"stdClass">>, properties => #{<<"scalar">> => Val}, id => 0
     }).
+
+cast_to_object(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, _Ctx) ->
+    Obj;
+cast_to_object(Val, Ctx) ->
+    Props =
+        case Val of
+            undefined ->
+                #{};
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} ->
+                maps:from_list([{to_php_string(K), V} || {K, V} <- pinchpi_array:to_list(Val)]);
+            _ ->
+                #{<<"scalar">> => Val}
+        end,
+    Ref = pinchpi_context:alloc_heap(Ctx, Props),
+    pinchpi_struct:runtime(object, #{class => <<"stdClass">>, properties => Ref, id => 0}).
 
 -spec eval_index_get(term(), term()) -> term().
 eval_index_get(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Key) ->
