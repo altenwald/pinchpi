@@ -293,6 +293,14 @@ eval_node(
                                 Ctx1, TargetName, {pinchpi_bind_ref, Ref}
                             ),
                             {deref_val(Ref, Ctx2), Ctx2};
+                        #{
+                            '__struct__' := 'Elixir.PinchPi.AST.PropAccess',
+                            target := ObjExpr,
+                            prop := Prop
+                        } ->
+                            {Obj, Ctx2} = eval_node(ObjExpr, Ctx1),
+                            {PropName, Ctx3} = resolve_member_name(Prop, Ctx2),
+                            pinchpi_object:bind_prop_ref(Obj, PropName, Ref, Ctx3);
                         _ ->
                             assign_target(Target, deref_val(Ref, Ctx1), Ctx1)
                     end;

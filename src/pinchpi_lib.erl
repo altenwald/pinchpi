@@ -551,6 +551,8 @@ dispatch_ctx(<<"call_user_func">>, [Fn | Args], Ctx) ->
     invoke_user_func(<<"call_user_func">>, Fn, Args, Ctx);
 dispatch_ctx(<<"call_user_func_array">>, [Fn, Arr], Ctx) ->
     invoke_user_func(<<"call_user_func_array">>, Fn, pinchpi_array:values(Arr), Ctx);
+dispatch_ctx(<<"date_diff">>, [A, B], Ctx) ->
+    php_date_diff(A, B, Ctx);
 dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
     PrevFile = pinchpi_eval:current_file(),
     LineBin = integer_to_binary(pinchpi_eval:current_line()),
@@ -1339,7 +1341,23 @@ register_builtins(Ctx) ->
         name => <<"SensitiveParameterValue">>, members => SpvMembers
     }),
     WeakMapClass = pinchpi_struct:ast(class_def, #{name => <<"WeakMap">>}),
-    DateTimeClass = pinchpi_struct:ast(class_def, #{name => <<"DateTime">>}),
+    DateTimeIface = pinchpi_struct:ast(interface_def, #{name => <<"DateTimeInterface">>}),
+    {ok, DtMembers} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "function __construct(string $datetime = 'now') { $this->__dt = $datetime; } "
+            "function diff(DateTimeInterface $target) { return date_diff($this, $target); }"
+        >>
+    ),
+    DateTimeClass = pinchpi_struct:ast(class_def, #{
+        name => <<"DateTime">>, implements => [<<"DateTimeInterface">>], members => DtMembers
+    }),
+    DateTimeImmClass = pinchpi_struct:ast(class_def, #{
+        name => <<"DateTimeImmutable">>,
+        implements => [<<"DateTimeInterface">>],
+        members => DtMembers
+    }),
+    DateIntervalClass = pinchpi_struct:ast(class_def, #{name => <<"DateInterval">>}),
     Ctx1 = pinchpi_context:register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = pinchpi_context:register_class(Ctx1, <<"ReflectionClass">>, RcClass),
     Ctx1a1 = pinchpi_context:register_class(Ctx1a, <<"ReflectionFunction">>, RfClass),
@@ -1361,8 +1379,11 @@ register_builtins(Ctx) ->
     Ctx1e = pinchpi_context:register_class(Ctx1e0, <<"ArrayIterator">>, ArrIterClass),
     Ctx1f = pinchpi_context:register_class(Ctx1e, <<"ArrayObject">>, ArrObjClass),
     Ctx1g = pinchpi_context:register_class(Ctx1f, <<"Generator">>, GenClass),
-    Ctx1g1 = pinchpi_context:register_class(Ctx1g, <<"DateTime">>, DateTimeClass),
-    Ctx2 = pinchpi_context:register_class(Ctx1g1, <<"Throwable">>, Throwable),
+    Ctx1g0 = pinchpi_context:register_class(Ctx1g, <<"DateTimeInterface">>, DateTimeIface),
+    Ctx1g1 = pinchpi_context:register_class(Ctx1g0, <<"DateTime">>, DateTimeClass),
+    Ctx1g2 = pinchpi_context:register_class(Ctx1g1, <<"DateTimeImmutable">>, DateTimeImmClass),
+    Ctx1g3 = pinchpi_context:register_class(Ctx1g2, <<"DateInterval">>, DateIntervalClass),
+    Ctx2 = pinchpi_context:register_class(Ctx1g3, <<"Throwable">>, Throwable),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"ErrorException">>, <<"Exception">>, []},
@@ -1956,3 +1977,63 @@ maybe_autoload(true, Name, Ctx) ->
     Ctx1;
 maybe_autoload(false, _Name, Ctx) ->
     Ctx.
+
+php_date_diff(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := RefA},
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := RefB},
+    Ctx
+) ->
+    DtA = get_dt_str(RefA, Ctx),
+    DtB = get_dt_str(RefB, Ctx),
+    {Days, H, I, S} = compute_dt_diff(parse_ymd_hms(DtA), parse_ymd_hms(DtB)),
+    Props = #{
+        <<"y">> => Days div 365,
+        <<"m">> => (Days rem 365) div 30,
+        <<"d">> => (Days rem 365) rem 30,
+        <<"h">> => H,
+        <<"i">> => I,
+        <<"s">> => S
+    },
+    Ref = pinchpi_context:alloc_heap(Ctx, Props),
+    Obj = pinchpi_struct:runtime(object, #{
+        class => <<"DateInterval">>, properties => Ref, id => maps:get(id, Ref)
+    }),
+    {ok, Obj, Ctx};
+php_date_diff(_, _, Ctx) ->
+    {ok, false, Ctx}.
+
+get_dt_str(Ref, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, #{<<"__dt">> := S}} when is_binary(S) -> S;
+        _ -> <<"1970-01-01">>
+    end.
+
+parse_ymd_hms(Bin) ->
+    case
+        re:run(
+            Bin,
+            <<
+                "^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})"
+                "(?:[ T]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2}))?"
+            >>,
+            [{capture, all_but_first, binary}]
+        )
+    of
+        {match, [Y, M, D]} ->
+            {{binary_to_integer(Y), binary_to_integer(M), binary_to_integer(D)}, {0, 0, 0}};
+        {match, [Y, M, D, H, I, S]} ->
+            {
+                {binary_to_integer(Y), binary_to_integer(M), binary_to_integer(D)},
+                {binary_to_integer(H), binary_to_integer(I), binary_to_integer(S)}
+            };
+        _ ->
+            {{1970, 1, 1}, {0, 0, 0}}
+    end.
+
+compute_dt_diff(DT1, DT2) ->
+    Sec1 = calendar:datetime_to_gregorian_seconds(DT1),
+    Sec2 = calendar:datetime_to_gregorian_seconds(DT2),
+    Diff = abs(Sec2 - Sec1),
+    Days = Diff div 86400,
+    Rem = Diff rem 86400,
+    {Days, Rem div 3600, (Rem rem 3600) div 60, Rem rem 60}.

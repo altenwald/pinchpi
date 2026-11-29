@@ -537,7 +537,12 @@ parse_const_decls(Tokens) ->
 
 parse_const_decls_loop([{t_string, Line, Name}, {'=', _} | Rest], Acc) ->
     {Val, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
-    Def = ast(const_def, #{name => Name, value => Val, line => Line}),
+    Doc =
+        case erlang:get(pinchpi_doc_comments) of
+            M when is_map(M) -> maps:get(Line - 1, M, false);
+            _ -> false
+        end,
+    Def = ast(const_def, #{name => Name, value => Val, doc_comment => Doc, line => Line}),
     Acc1 = [Def | Acc],
     case Rest1 of
         [{',', _} | R2] -> parse_const_decls_loop(R2, Acc1);

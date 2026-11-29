@@ -29,11 +29,13 @@
 
 -spec tokenize(binary()) -> {ok, [token()]} | {error, lex_error()}.
 tokenize(<<"#!", Rest/binary>>) ->
+    erlang:put(pinchpi_doc_comments, #{}),
     case binary:split(Rest, <<"\n">>) of
         [_, After] -> scan(After, #lex{line = 2});
         [_] -> {ok, []}
     end;
 tokenize(Bin) when is_binary(Bin) ->
+    erlang:put(pinchpi_doc_comments, #{}),
     scan(Bin, #lex{}).
 
 %% Main state loop
@@ -138,6 +140,11 @@ scan_scripting(<<"//", Rest/binary>>, Lex) ->
 scan_scripting(<<"#", C, _/binary>> = Bin, Lex) when C =/= $[ ->
     <<"#", Rest/binary>> = Bin,
     skip_line_comment(Rest, Lex);
+scan_scripting(<<"/**", Rest/binary>>, #lex{line = Line} = Lex) ->
+    case Rest of
+        <<"/", _/binary>> -> skip_block_comment(<<"*", Rest/binary>>, Line, Lex);
+        _ -> collect_doc_comment(Rest, <<>>, Line, Lex)
+    end;
 scan_scripting(<<"/*", Rest/binary>>, #lex{line = Line} = Lex) ->
     skip_block_comment(Rest, Line, Lex);
 scan_scripting(<<"?>", Rest/binary>>, #lex{stack = [scripting | _], line = Line} = Lex) ->
@@ -220,6 +227,21 @@ skip_block_comment(<<$\n, Rest/binary>>, StartLine, #lex{line = Line} = Lex) ->
 skip_block_comment(<<_, Rest/binary>>, StartLine, Lex) ->
     skip_block_comment(Rest, StartLine, Lex);
 skip_block_comment(<<>>, StartLine, _Lex) ->
+    {error, {unterminated_comment, StartLine}}.
+
+collect_doc_comment(<<"*/", Rest/binary>>, Acc, _StartLine, #lex{line = Line} = Lex) ->
+    Docs =
+        case erlang:get(pinchpi_doc_comments) of
+            M when is_map(M) -> M;
+            _ -> #{}
+        end,
+    erlang:put(pinchpi_doc_comments, Docs#{Line => <<"/**", Acc/binary, "*/">>}),
+    scan(Rest, Lex);
+collect_doc_comment(<<$\n, Rest/binary>>, Acc, StartLine, #lex{line = Line} = Lex) ->
+    collect_doc_comment(Rest, <<Acc/binary, $\n>>, StartLine, Lex#lex{line = Line + 1});
+collect_doc_comment(<<C, Rest/binary>>, Acc, StartLine, Lex) ->
+    collect_doc_comment(Rest, <<Acc/binary, C>>, StartLine, Lex);
+collect_doc_comment(<<>>, _Acc, StartLine, _Lex) ->
     {error, {unterminated_comment, StartLine}}.
 
 -spec strip_close_newline(binary(), pos_integer()) -> {binary(), pos_integer()}.

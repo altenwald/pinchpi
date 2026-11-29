@@ -397,27 +397,47 @@ format_entry_val(V, Indent, Ctx) ->
 
 is_shared_ref(Ref, Ctx) ->
     Frame = pinchpi_context:current_frame({raw, Ctx}),
-    maps:fold(
+    InFrame = maps:fold(
         fun
             (_K, _V, true) -> true;
+            (_K, {pinchpi_bind_ref, R}, false) -> R =:= Ref;
             (_K, V, false) -> V =:= Ref
         end,
         false,
         Frame
-    ).
+    ),
+    InFrame orelse count_ref_in_heap(Ref, Ctx) >= 2.
+
+count_ref_in_heap(Ref, Ctx) ->
+    count_ref_scan(Ref, Ctx, 1, 0, 0).
+
+count_ref_scan(_Ref, _Ctx, _Id, Misses, Cnt) when Misses >= 16 orelse Cnt >= 2 ->
+    Cnt;
+count_ref_scan(Ref, Ctx, Id, Misses, Cnt) ->
+    Probe = pinchpi_struct:runtime(mem_ref, #{id => Id}),
+    case pinchpi_context:read_heap(Ctx, Probe) of
+        {ok, Val} ->
+            Cnt1 = count_ref_in_term(Ref, Val, Cnt),
+            count_ref_scan(Ref, Ctx, Id + 1, 0, Cnt1);
+        error ->
+            count_ref_scan(Ref, Ctx, Id + 1, Misses + 1, Cnt)
+    end.
+
+count_ref_in_term(_Ref, _Term, Cnt) when Cnt >= 2 ->
+    Cnt;
+count_ref_in_term(Ref, Ref, Cnt) ->
+    Cnt + 1;
+count_ref_in_term(Ref, List, Cnt) when is_list(List) ->
+    lists:foldl(fun(E, Acc) -> count_ref_in_term(Ref, E, Acc) end, Cnt, List);
+count_ref_in_term(Ref, Tuple, Cnt) when is_tuple(Tuple) ->
+    count_ref_in_term(Ref, tuple_to_list(Tuple), Cnt);
+count_ref_in_term(Ref, Map, Cnt) when is_map(Map) ->
+    maps:fold(fun(_K, V, Acc) -> count_ref_in_term(Ref, V, Acc) end, Cnt, Map);
+count_ref_in_term(_Ref, _Other, Cnt) ->
+    Cnt.
 
 sort_by_prop_order(Cls, Pairs, Ctx) ->
-    Order = class_prop_order(Cls, Ctx),
-    {OrderMap, _} = lists:foldl(
-        fun(Name, {Acc, Idx}) ->
-            case maps:is_key(Name, Acc) of
-                true -> {Acc, Idx};
-                false -> {Acc#{Name => Idx}, Idx + 1}
-            end
-        end,
-        {#{}, 1},
-        Order
-    ),
+    OrderMap = build_order_map(class_prop_order(Cls, Ctx)),
     lists:sort(
         fun({K1, _}, {K2, _}) ->
             P1 = maps:get(prop_order_key(K1), OrderMap, 999999),
@@ -429,6 +449,19 @@ sort_by_prop_order(Cls, Pairs, Ctx) ->
         end,
         Pairs
     ).
+
+build_order_map(Order) ->
+    {OrderMap, _} = lists:foldl(
+        fun(Name, {Acc, Idx}) ->
+            case maps:is_key(Name, Acc) of
+                true -> {Acc, Idx};
+                false -> {Acc#{Name => Idx}, Idx + 1}
+            end
+        end,
+        {#{}, 1},
+        Order
+    ),
+    OrderMap.
 
 prop_order_key(<<"__priv:", _/binary>> = K) ->
     K;
@@ -847,7 +880,7 @@ print_r_io(
             undefined -> [];
             _ -> class_prop_order(Cls, Ctx)
         end,
-    OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
+    OrderMap = build_order_map(Order),
     RawEntries = [
         {maps:get(K, OrderMap, 1000000), K, V}
      || {K, V} <- maps:to_list(PropMap),

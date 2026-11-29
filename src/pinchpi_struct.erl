@@ -225,7 +225,7 @@ schemas() ->
         'Elixir.PinchPi.AST.IssetExpr' => #{exprs => [], line => 1},
         'Elixir.PinchPi.AST.EmptyExpr' => #{expr => undefined, line => 1},
         'Elixir.PinchPi.AST.ConstDef' => #{
-            name => <<>>, value => undefined, visibility => public, line => 1
+            name => <<>>, value => undefined, visibility => public, doc_comment => false, line => 1
         },
         'Elixir.PinchPi.AST.NewExpr' => #{class => <<>>, args => [], line => 1},
         'Elixir.PinchPi.AST.Ternary' => #{

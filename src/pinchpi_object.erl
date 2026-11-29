@@ -24,7 +24,8 @@
     object_to_php_array/2,
     validate_class_inheritance/3,
     is_subclass_or_impl/3,
-    init_hierarchy_props/2
+    init_hierarchy_props/2,
+    bind_prop_ref/4
 ]).
 
 -spec new_instance(binary(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -474,6 +475,12 @@ invoke_in_class(<<"ReflectionClass">>, MethodName, Env, ArgNodes, Ctx) when
     {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
     Args = [V || {_, V} <- EvalArgs],
     invoke_reflection(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+invoke_in_class(<<"ReflectionClassConstant">>, MethodName, Env, ArgNodes, Ctx) when
+    MethodName =/= <<"__construct">>
+->
+    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    Args = [V || {_, V} <- EvalArgs],
+    invoke_refl_const(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
 invoke_in_class(<<"ReflectionFunction">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
@@ -837,6 +844,25 @@ invoke_reflection(
         <<"getProperty">> ->
             [PName | _] = Args,
             new_refl_member(<<"ReflectionProperty">>, TargetCls, PName, Ctx);
+        <<"getReflectionConstants">> ->
+            Consts = collect_refl_consts(TargetCls, Ctx, #{}, []),
+            Arr = lists:foldl(
+                fun(#{name := CName} = CDef, Acc) ->
+                    Doc = maps:get(doc_comment, CDef, false),
+                    Ref0 = pinchpi_context:alloc_heap(Ctx, #{
+                        <<"name">> => CName, <<"__doc_comment">> => Doc
+                    }),
+                    Obj = pinchpi_struct:runtime(object, #{
+                        class => <<"ReflectionClassConstant">>,
+                        properties => Ref0,
+                        id => maps:get(id, Ref0)
+                    }),
+                    pinchpi_array:append(Acc, Obj)
+                end,
+                pinchpi_array:new(),
+                Consts
+            ),
+            {Arr, Ctx};
         <<"implementsInterface">> ->
             [Iface | _] = Args,
             Clean = string:trim(Iface, leading, [$\\]),
@@ -861,6 +887,42 @@ new_refl_member(ReflCls, TargetCls, MemberName, Ctx) ->
             _ -> [TargetCls, MemberName]
         end,
     new_instance(ReflCls, raw_arg_nodes(Pair), Ctx).
+
+collect_refl_consts(Cls, Ctx, Seen, Acc) ->
+    case pinchpi_context:get_class(Ctx, Cls) of
+        {ok, #{members := Members} = Def} ->
+            {Seen1, Acc1} = lists:foldl(
+                fun
+                    (#{'__struct__' := 'Elixir.PinchPi.AST.ConstDef', name := N} = C, {S, A}) ->
+                        case maps:is_key(N, S) of
+                            true -> {S, A};
+                            false -> {S#{N => true}, [C | A]}
+                        end;
+                    (_, SA) ->
+                        SA
+                end,
+                {Seen, Acc},
+                Members
+            ),
+            case maps:get(extends, Def, undefined) of
+                P when is_binary(P) -> collect_refl_consts(P, Ctx, Seen1, Acc1);
+                _ -> lists:reverse(Acc1)
+            end;
+        error ->
+            lists:reverse(Acc)
+    end.
+
+invoke_refl_const(
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, _Args, Ctx
+) ->
+    Props = read_props(Ref, Ctx),
+    case MethodName of
+        <<"getName">> -> {maps:get(<<"name">>, Props, <<>>), Ctx};
+        <<"getDocComment">> -> {maps:get(<<"__doc_comment">>, Props, false), Ctx};
+        _ -> {undefined, Ctx}
+    end;
+invoke_refl_const(_, _, _, Ctx) ->
+    {undefined, Ctx}.
 
 -spec build_refl_attrs([pinchpi_struct:struct_map()], [term()], pinchpi_context:ctx()) ->
     {pinchpi_array:php_array(), pinchpi_context:ctx()}.
@@ -1322,6 +1384,30 @@ set_normal_prop(ClassName, Obj, Ref, PropMap, Prop, Val, Ctx) ->
             end,
             {Val, Ctx1}
     end.
+
+-spec bind_prop_ref(
+    term(), binary(), pinchpi_struct:struct_map(), pinchpi_context:ctx()
+) -> {term(), pinchpi_context:ctx()}.
+bind_prop_ref(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName, properties := Ref},
+    PropName,
+    TargetRef,
+    Ctx
+) ->
+    case check_instance_prop_access(ClassName, PropName, Ctx) of
+        {error_vis, VisStr, OwnerCls} ->
+            Msg =
+                <<"Cannot access ", VisStr/binary, " property ", OwnerCls/binary, "::$",
+                    PropName/binary>>,
+            throw_obj_error(Msg, Ctx);
+        {ok, Ctx1} ->
+            PropMap = read_props(Ref, Ctx1),
+            Key = resolve_write_prop_key(ClassName, PropName, PropMap, Ctx1),
+            ok = pinchpi_context:write_heap(Ctx1, Ref, PropMap#{Key => TargetRef}),
+            {deref_prop_val(TargetRef, Ctx1), Ctx1}
+    end;
+bind_prop_ref(_, _PropName, TargetRef, Ctx) ->
+    {deref_prop_val(TargetRef, Ctx), Ctx}.
 
 deref_prop_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref, Ctx) ->
     case pinchpi_context:read_heap(Ctx, Ref) of
@@ -2599,6 +2685,7 @@ validate_class_inheritance(ClassName, ClassDef, Ctx) ->
         fun() -> check_const_overrides(ClassName, ClsLine, Members, Parent, Ctx) end,
         fun() -> check_iface_method_vis(ClassName, Members, Ifaces, Ctx) end,
         fun() -> check_traversable(ClassName, ClsLine, ClassDef, Ctx) end,
+        fun() -> check_datetime_interface(ClassName, ClsLine, ClassDef, Ctx) end,
         fun() -> check_unimplemented_abstracts(IsAbs, ClassName, ClsLine, ClassDef, Ctx) end
     ],
     run_checks(Checks).
@@ -2693,6 +2780,25 @@ check_const_vis_rule(Cls, CName, Line, private, AncCls, protected) ->
         Line};
 check_const_vis_rule(_Cls, _CName, _Line, _Vis, _AncCls, _AncVis) ->
     ok.
+
+check_datetime_interface(_ClassName, ClsLine, ClassDef, Ctx) ->
+    Ifaces = collect_all_ifaces(ClassDef, Ctx),
+    case lists:member(<<"DateTimeInterface">>, Ifaces) of
+        true ->
+            Parent = maps:get(extends, ClassDef, undefined),
+            IsBuiltInDt =
+                Parent =/= undefined andalso
+                    (is_subclass_or_impl(Parent, <<"DateTime">>, Ctx) orelse
+                        is_subclass_or_impl(Parent, <<"DateTimeImmutable">>, Ctx)),
+            case IsBuiltInDt of
+                true ->
+                    ok;
+                false ->
+                    {fatal, <<"DateTimeInterface can't be implemented by user classes">>, ClsLine}
+            end;
+        false ->
+            ok
+    end.
 
 check_traversable(Cls, ClsLine, Def, Ctx) ->
     Ifaces = [string:lowercase(I) || I <- maps:get(implements, Def, [])],
