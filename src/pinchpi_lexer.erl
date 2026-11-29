@@ -298,10 +298,10 @@ try_plain_double(<<"\\", C, Rest/binary>>, Acc, Line) ->
     try_plain_double(Rest, <<Acc/binary, $\\, C>>, bump_nl(C, Line));
 try_plain_double(<<"{$", _/binary>>, _Acc, _Line) ->
     interpolated;
-try_plain_double(<<"$", C, _/binary>>, _Acc, _Line) ->
+try_plain_double(<<"$", C, Rest/binary>>, Acc, Line) ->
     case pinchpi_lexer_tokens:is_ident_start(C) orelse C =:= ${ of
         true -> interpolated;
-        false -> unterminated
+        false -> try_plain_double(<<C, Rest/binary>>, <<Acc/binary, $$>>, Line)
     end;
 try_plain_double(<<$\n, Rest/binary>>, Acc, Line) ->
     try_plain_double(Rest, <<Acc/binary, $\n>>, Line + 1);
@@ -404,7 +404,7 @@ scan_interp_body(Kind, <<"$", C, Rest/binary>>, Line, Lex) ->
                 {Rem1, Lex2} -> scan(Rem1, Lex2)
             end;
         error ->
-            scan_interp_seg(Kind, Rest, <<$$, C>>, Line, Lex)
+            scan_interp_seg(Kind, <<C, Rest/binary>>, <<$$>>, Line, Lex)
     end;
 scan_interp_body(Kind, Bin, Line, Lex) ->
     scan_interp_seg(Kind, Bin, <<>>, Line, Lex).

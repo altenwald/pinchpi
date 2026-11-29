@@ -88,6 +88,7 @@ handle_close_bracket(Close, L, Rest, [{Open, OpenLine} | StackRest]) ->
 
 bracket_kind({'(', _}) -> {open, '('};
 bracket_kind({'[', _}) -> {open, '['};
+bracket_kind({t_attribute, _}) -> {open, '['};
 bracket_kind({'{', _}) -> {open, '{'};
 bracket_kind({t_curly_open, _}) -> {open, '{'};
 bracket_kind({')', _}) -> {close, ')'};
@@ -479,6 +480,8 @@ parse_alt_block(EndTags, Tokens, Line) ->
 
 parse_alt_block_loop(_EndTags, [], Acc, Line) ->
     {ast(block, #{stmts => lists:flatten(lists:reverse(Acc)), line => Line}), []};
+parse_alt_block_loop(EndTags, [{t_close_tag, _} | Rest], Acc, Line) ->
+    parse_alt_html(EndTags, Rest, Acc, Line);
 parse_alt_block_loop(EndTags, [Tok | _] = Tokens, Acc, Line) ->
     case lists:member(element(1, Tok), EndTags) of
         true ->
@@ -487,6 +490,19 @@ parse_alt_block_loop(EndTags, [Tok | _] = Tokens, Acc, Line) ->
             {Stmt, Rest} = parse_stmt(Tokens),
             parse_alt_block_loop(EndTags, Rest, [Stmt | Acc], Line)
     end.
+
+parse_alt_html(EndTags, [{t_inline_html, HLine, Text} | Rest], Acc, Line) ->
+    Node = ast(inline_html, #{text => Text, line => HLine}),
+    parse_alt_html(EndTags, Rest, [Node | Acc], Line);
+parse_alt_html(EndTags, [{t_open_tag, _} | Rest], Acc, Line) ->
+    parse_alt_block_loop(EndTags, Rest, Acc, Line);
+parse_alt_html(EndTags, [{t_open_tag_with_echo, ELine} | Rest], Acc, Line) ->
+    {Exprs, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
+    Rest2 = skip_close_echo(Rest1),
+    Node = ast(echo_stmt, #{exprs => Exprs, line => ELine}),
+    parse_alt_html(EndTags, Rest2, [Node | Acc], Line);
+parse_alt_html(_EndTags, Tokens, Acc, Line) ->
+    {ast(block, #{stmts => lists:flatten(lists:reverse(Acc)), line => Line}), Tokens}.
 
 parse_elseifs([{t_elseif, Line}, {'(', _} | Rest], Acc) ->
     {Cond, Rest1} = pinchpi_parser_expr:parse_expr(Rest),
@@ -549,6 +565,8 @@ expect_case_sep(Tokens) ->
 
 parse_case_stmts(EndTok, [{EndTok, _} | _] = Tokens, Acc) ->
     {lists:reverse(Acc), Tokens};
+parse_case_stmts(EndTok, [{t_close_tag, _} | Rest], Acc) ->
+    parse_case_html(EndTok, Rest, Acc);
 parse_case_stmts(_EndTok, [{t_case, _} | _] = Tokens, Acc) ->
     {lists:reverse(Acc), Tokens};
 parse_case_stmts(_EndTok, [{t_default, _} | _] = Tokens, Acc) ->
@@ -556,6 +574,19 @@ parse_case_stmts(_EndTok, [{t_default, _} | _] = Tokens, Acc) ->
 parse_case_stmts(EndTok, Tokens, Acc) ->
     {Stmt, Rest} = parse_stmt(Tokens),
     parse_case_stmts(EndTok, Rest, [Stmt | Acc]).
+
+parse_case_html(EndTok, [{t_inline_html, Line, Text} | Rest], Acc) ->
+    Node = ast(inline_html, #{text => Text, line => Line}),
+    parse_case_html(EndTok, Rest, [Node | Acc]);
+parse_case_html(EndTok, [{t_open_tag, _} | Rest], Acc) ->
+    parse_case_stmts(EndTok, Rest, Acc);
+parse_case_html(EndTok, [{t_open_tag_with_echo, Line} | Rest], Acc) ->
+    {Exprs, Rest1} = pinchpi_parser_expr:parse_expr_list(Rest),
+    Rest2 = skip_close_echo(Rest1),
+    Node = ast(echo_stmt, #{exprs => Exprs, line => Line}),
+    parse_case_html(EndTok, Rest2, [Node | Acc]);
+parse_case_html(_EndTok, Tokens, Acc) ->
+    {lists:reverse(Acc), Tokens}.
 
 parse_for([{'(', _} | Rest], Line) ->
     {Init, Rest1} = parse_opt_expr_list(Rest, ';'),

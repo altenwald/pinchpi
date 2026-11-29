@@ -519,6 +519,9 @@ parse_new_with_attrs(L, _Attrs, [{t_variable, _, _} | _] = Tokens) ->
     {ClsExpr, Rest} = parse_new_target(Tokens),
     {Args, Rest1} = opt_call_args(Rest),
     {pinchpi_struct:ast(new_expr, #{class => ClsExpr, args => Args, line => L}), Rest1};
+parse_new_with_attrs(L, _Attrs, [{t_static, _} | Rest]) ->
+    {Args, Rest1} = opt_call_args(Rest),
+    {pinchpi_struct:ast(new_expr, #{class => <<"static">>, args => Args, line => L}), Rest1};
 parse_new_with_attrs(L, _Attrs, Tokens) ->
     {Name, Rest} = pinchpi_parser_rd:parse_name(Tokens),
     {Args, Rest1} = opt_call_args(Rest),
@@ -693,6 +696,54 @@ keyword_name(t_enum) -> {ok, <<"enum">>};
 keyword_name(t_readonly) -> {ok, <<"readonly">>};
 keyword_name(t_array) -> {ok, <<"array">>};
 keyword_name(t_callable) -> {ok, <<"callable">>};
+keyword_name(t_namespace) -> {ok, <<"namespace">>};
+keyword_name(t_public) -> {ok, <<"public">>};
+keyword_name(t_private) -> {ok, <<"private">>};
+keyword_name(t_protected) -> {ok, <<"protected">>};
+keyword_name(t_final) -> {ok, <<"final">>};
+keyword_name(t_static) -> {ok, <<"static">>};
+keyword_name(t_abstract) -> {ok, <<"abstract">>};
+keyword_name(t_echo) -> {ok, <<"echo">>};
+keyword_name(t_print) -> {ok, <<"print">>};
+keyword_name(t_if) -> {ok, <<"if">>};
+keyword_name(t_else) -> {ok, <<"else">>};
+keyword_name(t_elseif) -> {ok, <<"elseif">>};
+keyword_name(t_while) -> {ok, <<"while">>};
+keyword_name(t_for) -> {ok, <<"for">>};
+keyword_name(t_foreach) -> {ok, <<"foreach">>};
+keyword_name(t_switch) -> {ok, <<"switch">>};
+keyword_name(t_case) -> {ok, <<"case">>};
+keyword_name(t_break) -> {ok, <<"break">>};
+keyword_name(t_continue) -> {ok, <<"continue">>};
+keyword_name(t_return) -> {ok, <<"return">>};
+keyword_name(t_try) -> {ok, <<"try">>};
+keyword_name(t_catch) -> {ok, <<"catch">>};
+keyword_name(t_finally) -> {ok, <<"finally">>};
+keyword_name(t_global) -> {ok, <<"global">>};
+keyword_name(t_unset) -> {ok, <<"unset">>};
+keyword_name(t_const) -> {ok, <<"const">>};
+keyword_name(t_function) -> {ok, <<"function">>};
+keyword_name(t_class) -> {ok, <<"class">>};
+keyword_name(t_interface) -> {ok, <<"interface">>};
+keyword_name(t_trait) -> {ok, <<"trait">>};
+keyword_name(t_declare) -> {ok, <<"declare">>};
+keyword_name(t_include) -> {ok, <<"include">>};
+keyword_name(t_include_once) -> {ok, <<"include_once">>};
+keyword_name(t_require) -> {ok, <<"require">>};
+keyword_name(t_require_once) -> {ok, <<"require_once">>};
+keyword_name(t_eval) -> {ok, <<"eval">>};
+keyword_name(t_exit) -> {ok, <<"exit">>};
+keyword_name(t_and) -> {ok, <<"and">>};
+keyword_name(t_or) -> {ok, <<"or">>};
+keyword_name(t_xor) -> {ok, <<"xor">>};
+keyword_name(t_as) -> {ok, <<"as">>};
+keyword_name(t_do) -> {ok, <<"do">>};
+keyword_name(t_extends) -> {ok, <<"extends">>};
+keyword_name(t_implements) -> {ok, <<"implements">>};
+keyword_name(t_instanceof) -> {ok, <<"instanceof">>};
+keyword_name(t_insteadof) -> {ok, <<"insteadof">>};
+keyword_name(t_var) -> {ok, <<"var">>};
+keyword_name(t_goto) -> {ok, <<"goto">>};
 keyword_name(_) -> error.
 
 %% Helpers

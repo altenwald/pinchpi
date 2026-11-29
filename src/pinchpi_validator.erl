@@ -72,6 +72,15 @@ validate_node(
     validate_write_target(V, assign),
     validate_node(B, read);
 validate_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.Arg', value := V}, _Mode
+) ->
+    case V of
+        #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := T, index := undefined} ->
+            validate_node(T, read);
+        _ ->
+            validate_node(V, read)
+    end;
+validate_node(
     #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := T, index := undefined, line := L},
     read
 ) ->
