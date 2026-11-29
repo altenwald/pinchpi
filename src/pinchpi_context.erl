@@ -292,6 +292,7 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | get_env
     | get_current_ns
     | get_code_cache
+    | promote_heap
     | list_classes
     | list_funcs,
     ctx()
@@ -312,6 +313,8 @@ io_op(get_current_ns, #ctx{current_ns = Ns}) ->
     Ns;
 io_op(get_code_cache, #ctx{code_cache = Cache}) ->
     Cache;
+io_op(promote_heap, #ctx{heap = Heap} = Ctx) ->
+    Ctx#ctx{heap = pinchpi_mem:promote_to_ets(Heap)};
 io_op(list_classes, #ctx{classes = Classes}) ->
     [
         maps:get(name, Def, K)

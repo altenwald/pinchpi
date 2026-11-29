@@ -2186,8 +2186,9 @@ invoke_fiber(
     <<"start">>,
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref} = Obj,
     EvalArgs,
-    Ctx
+    Ctx0
 ) ->
+    Ctx = pinchpi_context:io_op(promote_heap, Ctx0),
     PropMap = read_props(Ref, Ctx),
     case maps:get(<<"__state">>, PropMap, <<"init">>) of
         <<"init">> ->
