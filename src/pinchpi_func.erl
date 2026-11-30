@@ -324,20 +324,32 @@ invoke_body(Params, Env, Body, EvalArgs, Ctx) ->
         {{throw, _} = Sig, CtxErr} ->
             {Sig, pinchpi_context:pop_frame(CtxErr)};
         {ok, Ctx3} ->
-            case pinchpi_generator:has_yield(Body) of
-                true ->
-                    {GenObj, Ctx4} = pinchpi_generator:create(Body, Ctx3),
-                    {GenObj, pinchpi_context:pop_frame(Ctx4)};
-                false ->
-                    {Res, Ctx4} = pinchpi_eval:eval_expr(Body, Ctx3),
-                    Ctx5 = pinchpi_context:pop_frame(Ctx4),
-                    case Res of
-                        {return, Val} -> {Val, Ctx5};
-                        {throw, _} = Sig -> {Sig, Ctx5};
-                        {fatal, _, _} = Sig -> {Sig, Ctx5};
-                        _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
-                    end
+            case Body of
+                #{compiled_mfa := {Mod, FnAtom}} ->
+                    {Res, Ctx4} = pinchpi_compiler:call_compiled(Mod, FnAtom, Ctx3),
+                    finish_body_res(Body, Res, Ctx4);
+                _ ->
+                    eval_uncompiled_body(Body, Ctx3)
             end
+    end.
+
+eval_uncompiled_body(Body, Ctx3) ->
+    case pinchpi_generator:has_yield(Body) of
+        true ->
+            {GenObj, Ctx4} = pinchpi_generator:create(Body, Ctx3),
+            {GenObj, pinchpi_context:pop_frame(Ctx4)};
+        false ->
+            {Res, Ctx4} = pinchpi_eval:eval_expr(Body, Ctx3),
+            finish_body_res(Body, Res, Ctx4)
+    end.
+
+finish_body_res(Body, Res, Ctx4) ->
+    Ctx5 = pinchpi_context:pop_frame(Ctx4),
+    case Res of
+        {return, Val} -> {Val, Ctx5};
+        {throw, _} = Sig -> {Sig, Ctx5};
+        {fatal, _, _} = Sig -> {Sig, Ctx5};
+        _ -> {unwrap_arrow_or_block(Body, Res), Ctx5}
     end.
 
 -spec unwrap_arrow_or_block(pinchpi_struct:struct_map(), term()) -> term().

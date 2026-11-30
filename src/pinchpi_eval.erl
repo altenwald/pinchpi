@@ -5,6 +5,7 @@
     run/2,
     eval_ast/2,
     eval_expr/2,
+    lookup_var/3,
     to_php_bool/1,
     to_php_string/1,
     emit_php_error/4,
@@ -3581,7 +3582,7 @@ parse_and_stamp_cached(FilePath, Bin, Cache) ->
 
 parse_and_stamp(FilePath, Bin) ->
     case pinchpi_parser:parse(Bin) of
-        {ok, AST0} -> {ok, stamp_file(AST0, FilePath)};
+        {ok, AST0} -> {ok, pinchpi_compiler:compile_ast(FilePath, stamp_file(AST0, FilePath))};
         Err -> Err
     end.
 
