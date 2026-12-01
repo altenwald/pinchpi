@@ -37,7 +37,8 @@
 
 -record(ctx, {
     heap :: pinchpi_mem:heap(),
-    frames = [#{}] :: [#{binary() => term()}],
+    globals = #{} :: #{binary() => term()},
+    frames = [] :: [#{binary() => term()}],
     functions = #{} :: #{binary() => pinchpi_struct:struct_map()},
     classes = #{} :: #{binary() => pinchpi_struct:struct_map()},
     current_class = undefined :: binary() | undefined,
@@ -81,7 +82,8 @@ new(Opts) when is_map(Opts) ->
     RootFrame = pinchpi_array:init_superglobals(Opts, Env),
     Ctx0 = #ctx{
         heap = pinchpi_mem:new(),
-        frames = [RootFrame],
+        globals = RootFrame,
+        frames = [],
         env = Env,
         fs_mod = FsMod,
         fs_opts = FsOpts,
@@ -103,77 +105,69 @@ get_var(Ctx, Name) ->
     end.
 
 -spec find_var(ctx(), binary() | {global, binary()}) -> {ok, term()} | error.
-find_var(#ctx{heap = Heap, frames = Frames}, {global, Name}) when is_binary(Name) ->
-    Root = lists:last(Frames),
-    case maps:find(Name, Root) of
+find_var(#ctx{heap = Heap, globals = Globals}, {global, Name}) when is_binary(Name) ->
+    case maps:find(Name, Globals) of
         {ok, Val} -> {ok, pinchpi_mem:deref(Heap, Val)};
         error -> error
     end;
-find_var(#ctx{heap = Heap, frames = [Frame | _] = Frames} = Ctx, Name) when is_binary(Name) ->
+find_var(#ctx{frames = [], globals = Globals} = Ctx, Name) when is_binary(Name) ->
+    find_in_frame(Globals, Name, Ctx);
+find_var(#ctx{frames = [Frame | _]} = Ctx, Name) when is_binary(Name) ->
+    find_in_frame(Frame, Name, Ctx).
+
+find_in_frame(Frame, Name, #ctx{heap = Heap, globals = Globals} = Ctx) ->
     case maps:find(Name, Frame) of
         {ok, Val} ->
             {ok, pinchpi_mem:deref(Heap, Val)};
         error when Name =:= <<"GLOBALS">> ->
-            Root = lists:last(Frames),
             {ok,
                 pinchpi_array:from_map(
-                    maps:map(fun(_K, V) -> pinchpi_mem:deref(Heap, V) end, Root)
+                    maps:map(fun(_K, V) -> pinchpi_mem:deref(Heap, V) end, Globals)
                 )};
+        error when
+            Name =:= <<"_GET">>;
+            Name =:= <<"_POST">>;
+            Name =:= <<"_COOKIE">>;
+            Name =:= <<"_FILES">>;
+            Name =:= <<"_SERVER">>;
+            Name =:= <<"_ENV">>;
+            Name =:= <<"_REQUEST">>
+        ->
+            find_var(Ctx, {global, Name});
         error ->
-            Super = [
-                <<"_GET">>,
-                <<"_POST">>,
-                <<"_COOKIE">>,
-                <<"_FILES">>,
-                <<"_SERVER">>,
-                <<"_ENV">>,
-                <<"_REQUEST">>
-            ],
-            case lists:member(Name, Super) of
-                true -> find_var(Ctx, {global, Name});
-                false -> error
-            end
+            error
     end.
 
 -spec set_var(ctx(), binary() | {global, binary()}, term()) -> ctx().
-set_var(#ctx{heap = Heap, frames = Frames} = Ctx, {global, Name}, Value) when is_binary(Name) ->
-    Root = lists:last(Frames),
-    NewRoot =
-        case Value of
-            {pinchpi_bind_ref, Ref} ->
-                Root#{Name => Ref};
-            _ ->
-                case maps:find(Name, Root) of
-                    {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
-                        ok = pinchpi_mem:write(Heap, Ref, Value),
-                        Root;
-                    _ ->
-                        Root#{Name => Value}
-                end
-        end,
-    NewFrames =
-        case Frames of
-            [_] -> [NewRoot];
-            _ -> lists:droplast(Frames) ++ [NewRoot]
-        end,
-    Ctx#ctx{frames = NewFrames};
-set_var(#ctx{frames = [Frame | Rest]} = Ctx, Name, {pinchpi_bind_ref, Ref}) ->
-    Ctx#ctx{frames = [Frame#{Name => Ref} | Rest]};
+set_var(#ctx{heap = Heap, globals = Globals} = Ctx, {global, Name}, Value) when is_binary(Name) ->
+    Ctx#ctx{globals = set_in_frame(Heap, Globals, Name, Value)};
+set_var(#ctx{heap = Heap, frames = [], globals = Globals} = Ctx, Name, Value) ->
+    Ctx#ctx{globals = set_in_frame(Heap, Globals, Name, Value)};
 set_var(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name, Value) ->
+    Ctx#ctx{frames = [set_in_frame(Heap, Frame, Name, Value) | Rest]}.
+
+set_in_frame(_Heap, Frame, Name, {pinchpi_bind_ref, Ref}) ->
+    Frame#{Name => Ref};
+set_in_frame(Heap, Frame, Name, Value) ->
     case maps:find(Name, Frame) of
         {ok, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref} ->
             ok = pinchpi_mem:write(Heap, Ref, Value),
-            Ctx;
+            Frame;
         _ ->
-            Ctx#ctx{frames = [Frame#{Name => Value} | Rest]}
+            Frame#{Name => Value}
     end.
 
 -spec ensure_var_ref(ctx(), binary()) -> {pinchpi_struct:struct_map(), ctx()}.
+ensure_var_ref(#ctx{heap = Heap, frames = [], globals = Globals} = Ctx, Name) ->
+    {Ref, Globals1} = pinchpi_mem:ensure_ref(Heap, Globals, Name),
+    {Ref, Ctx#ctx{globals = Globals1}};
 ensure_var_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, Name) ->
     {Ref, Frame1} = pinchpi_mem:ensure_ref(Heap, Frame, Name),
     {Ref, Ctx#ctx{frames = [Frame1 | Rest]}}.
 
 -spec unset_var(ctx(), binary()) -> ctx().
+unset_var(#ctx{frames = [], globals = Globals} = Ctx, Name) ->
+    Ctx#ctx{globals = maps:remove(Name, Globals)};
 unset_var(#ctx{frames = [Frame | Rest]} = Ctx, Name) ->
     Ctx#ctx{frames = [maps:remove(Name, Frame) | Rest]}.
 
@@ -182,8 +176,15 @@ isset_var(Ctx, Name) ->
     get_var(Ctx, Name) =/= undefined.
 
 -spec bind_ref(ctx(), binary(), binary() | {closure_ref, term()}) -> ctx().
+bind_ref(#ctx{frames = [], globals = Globals} = Ctx, TargetName, {closure_ref, Ref}) ->
+    Ctx#ctx{globals = Globals#{TargetName => Ref}};
 bind_ref(#ctx{frames = [Frame | Rest]} = Ctx, TargetName, {closure_ref, Ref}) ->
     Ctx#ctx{frames = [Frame#{TargetName => Ref} | Rest]};
+bind_ref(#ctx{heap = Heap, frames = [], globals = Globals} = Ctx, TargetName, SourceName) when
+    is_binary(SourceName)
+->
+    {Ref, Globals1} = pinchpi_mem:ensure_ref(Heap, Globals, SourceName),
+    Ctx#ctx{globals = Globals1#{TargetName => Ref}};
 bind_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, TargetName, SourceName) when
     is_binary(SourceName)
 ->
@@ -191,25 +192,27 @@ bind_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, TargetName, SourceNam
     Ctx#ctx{frames = [Frame1#{TargetName => Ref} | Rest]}.
 
 -spec bind_global(ctx(), binary()) -> ctx().
-bind_global(#ctx{frames = [_Only]} = Ctx, _Name) ->
+bind_global(#ctx{frames = []} = Ctx, _Name) ->
     Ctx;
-bind_global(#ctx{heap = Heap, frames = [Top | Middle]} = Ctx, Name) ->
-    GlobalFrame = lists:last(Middle),
-    {Ref, NewGlobal} = pinchpi_mem:ensure_ref(Heap, GlobalFrame, Name),
-    NewMiddle = lists:droplast(Middle) ++ [NewGlobal],
-    Ctx#ctx{frames = [Top#{Name => Ref} | NewMiddle]}.
+bind_global(#ctx{heap = Heap, frames = [Top | Rest], globals = Globals} = Ctx, Name) ->
+    {Ref, NewGlobals} = pinchpi_mem:ensure_ref(Heap, Globals, Name),
+    Ctx#ctx{frames = [Top#{Name => Ref} | Rest], globals = NewGlobals}.
 
 -spec push_frame(ctx()) -> ctx().
 push_frame(#ctx{frames = Frames} = Ctx) ->
     Ctx#ctx{frames = [#{} | Frames]}.
 
 -spec pop_frame(ctx()) -> ctx().
-pop_frame(#ctx{frames = [_Top | Rest]} = Ctx) when Rest =/= [] ->
+pop_frame(#ctx{frames = [_Top | Rest]} = Ctx) ->
     Ctx#ctx{frames = Rest}.
 
 -spec current_frame(ctx() | {raw, ctx()}) -> #{binary() => term()}.
+current_frame({raw, #ctx{frames = [], globals = Globals}}) ->
+    Globals;
 current_frame({raw, #ctx{frames = [Frame | _]}}) ->
     Frame;
+current_frame(#ctx{heap = Heap, frames = [], globals = Globals}) ->
+    maps:map(fun(_K, Val) -> pinchpi_mem:deref(Heap, Val) end, Globals);
 current_frame(#ctx{heap = Heap, frames = [Frame | _]}) ->
     maps:map(fun(_K, Val) -> pinchpi_mem:deref(Heap, Val) end, Frame).
 

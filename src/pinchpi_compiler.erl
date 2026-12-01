@@ -208,6 +208,52 @@ compile_node(
     ]),
     {wrap_sig_case(TForm, ObjV, C1, GetCall, St2), St2};
 compile_node(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := Idx} = Node,
+    CtxVar,
+    St
+) when Idx =/= undefined ->
+    {TV, C1, St1} = fresh_pair(St),
+    {KV, C2, St2} = fresh_pair(St1),
+    {TForm, St3} = compile_node(Target, CtxVar, St2),
+    {IForm, St4} = compile_node(Idx, C1, St3),
+    {FallbackForm, St5} = fallback_eval(Node, C2, St4),
+    IdxGet = pair(remote_call(pinchpi_eval, eval_index_get, [TV, KV]), C2),
+    Branch = case_is_array(TV, IdxGet, FallbackForm),
+    Inner = wrap_sig_case(IForm, KV, C2, Branch, St5),
+    {wrap_sig_case(TForm, TV, C1, Inner, St5), St5};
+compile_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.IssetExpr',
+        exprs := [#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}]
+    },
+    CtxVar,
+    St
+) when is_binary(Name) ->
+    Call = remote_call(pinchpi_context, isset_var, [CtxVar, erl_parse:abstract(Name)]),
+    {pair(Call, CtxVar), St};
+compile_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.IssetExpr',
+        exprs := [
+            #{
+                '__struct__' := 'Elixir.PinchPi.AST.ArrayAccess',
+                target := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name},
+                index := Idx
+            }
+        ]
+    } = Node,
+    CtxVar,
+    St
+) when is_binary(Name), Idx =/= undefined ->
+    {KV, C1, St1} = fresh_pair(St),
+    {IForm, St2} = compile_node(Idx, CtxVar, St1),
+    GetVar = remote_call(pinchpi_context, get_var, [C1, erl_parse:abstract(Name)]),
+    {FallbackForm, St3} = fallback_eval(Node, C1, St2),
+    ArrGet = remote_call(pinchpi_array, get, [GetVar, KV]),
+    NotUndef = {op, 1, '=/=', ArrGet, {atom, 1, undefined}},
+    Branch = case_is_array(GetVar, pair(NotUndef, C1), FallbackForm),
+    {wrap_sig_case(IForm, KV, C1, Branch, St3), St3};
+compile_node(
     #{
         '__struct__' := 'Elixir.PinchPi.AST.MethodCall',
         target := Target,
@@ -364,17 +410,9 @@ compile_foreach(Expr, KeyName, ValName, Body, OrigNode, CtxVar, St) ->
         ]},
     Helper = {function, 1, LoopFn, 2, [ClauseDone, ClauseStep]},
     St7 = add_helper(St6, Helper),
-    ArrType =
-        {map, 1, [
-            {map_field_exact, 1, {atom, 1, '__struct__'}, {atom, 1, 'Elixir.PinchPi.Runtime.Array'}}
-        ]},
     ToListCall = remote_call(pinchpi_array, to_list, [ArrV]),
     {FallbackForm, St8} = fallback_eval(OrigNode, C1, St7),
-    ArrBranch =
-        {'case', 1, ArrV, [
-            {clause, 1, [ArrType], [], [local_call(LoopFn, [ToListCall, C1])]},
-            {clause, 1, [{var, 1, '_'}], [], [FallbackForm]}
-        ]},
+    ArrBranch = case_is_array(ArrV, local_call(LoopFn, [ToListCall, C1]), FallbackForm),
     {wrap_sig_case(EForm, ArrV, C1, ArrBranch, St8), St8}.
 
 call_tail_args(Name, Args, Tail) ->
@@ -382,6 +420,17 @@ call_tail_args(Name, Args, Tail) ->
 
 local_call(Fn, Args) ->
     {call, 1, {atom, 1, Fn}, Args}.
+
+case_is_array(ExprForm, ArrForm, FallbackForm) ->
+    {'case', 1, ExprForm, [
+        {clause, 1, [arr_type_pat()], [], [ArrForm]},
+        {clause, 1, [{var, 1, '_'}], [], [FallbackForm]}
+    ]}.
+
+arr_type_pat() ->
+    {map, 1, [
+        {map_field_exact, 1, {atom, 1, '__struct__'}, {atom, 1, 'Elixir.PinchPi.Runtime.Array'}}
+    ]}.
 
 set_var_call(CtxForm, Name, ValForm) ->
     remote_call(pinchpi_context, set_var, [CtxForm, erl_parse:abstract(Name), ValForm]).
