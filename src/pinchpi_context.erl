@@ -79,7 +79,12 @@ new(Opts) when is_map(Opts) ->
             false -> pinchpi:default_cache();
             C -> C
         end,
-    RootFrame = pinchpi_array:init_superglobals(Opts, Env),
+    RootFrame0 = pinchpi_array:init_superglobals(Opts, Env),
+    RootFrame =
+        case maps:get(globals, Opts, #{}) of
+            ExtraGlobals when is_map(ExtraGlobals) -> maps:merge(RootFrame0, ExtraGlobals);
+            _ -> RootFrame0
+        end,
     Ctx0 = #ctx{
         heap = pinchpi_mem:new(),
         globals = RootFrame,
