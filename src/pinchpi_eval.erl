@@ -2951,16 +2951,26 @@ format_uncaught(
                             _ ->
                                 <<>>
                         end,
-                    case erlang:get(pinchpi_html_errors) of
-                        true ->
-                            <<Out/binary, "<br />\n<b>Fatal error</b>:  Uncaught ", Cls/binary,
-                                Sep/binary, LocSuffix/binary, "\nStack trace:\n", TraceBin/binary,
-                                "  thrown in <b>", File/binary, "</b> on line <b>", LineBin/binary,
-                                "</b><br />\n">>;
+                    ErrMsg =
+                        case erlang:get(pinchpi_html_errors) of
+                            true ->
+                                <<"<br />\n<b>Fatal error</b>:  Uncaught ", Cls/binary, Sep/binary,
+                                    LocSuffix/binary, "\nStack trace:\n", TraceBin/binary,
+                                    "  thrown in <b>", File/binary, "</b> on line <b>",
+                                    LineBin/binary, "</b><br />\n">>;
+                            _ ->
+                                <<"\nFatal error: Uncaught ", Cls/binary, Sep/binary,
+                                    LocSuffix/binary, "\nStack trace:\n", TraceBin/binary,
+                                    "  thrown in ", File/binary, " on line ", LineBin/binary, "\n">>
+                        end,
+                    case erlang:get(pinchpi_display_errors) of
+                        Mode when Mode =:= stderr; Mode =:= <<"stderr">> ->
+                            pinchpi_io:write_console_stderr(ErrMsg),
+                            Out;
+                        false ->
+                            Out;
                         _ ->
-                            <<Out/binary, "\nFatal error: Uncaught ", Cls/binary, Sep/binary,
-                                LocSuffix/binary, "\nStack trace:\n", TraceBin/binary,
-                                "  thrown in ", File/binary, " on line ", LineBin/binary, "\n">>
+                            <<Out/binary, ErrMsg/binary>>
                     end
             end
     end;
@@ -2979,20 +2989,35 @@ format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
             _ -> current_file()
         end,
     LineBin = integer_to_binary(Line),
-    case {erlang:get(pinchpi_xmlrpc_errors), erlang:get(pinchpi_html_errors)} of
-        {true, _} ->
-            <<BaseOut/binary,
-                "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>"
-                "<member><name>faultCode</name><value><int>0</int></value></member>"
-                "<member><name>faultString</name><value><string>Fatal error:", Msg/binary, " in ",
-                File/binary, " on line ", LineBin/binary,
-                "</string></value></member></struct></value></fault></methodResponse>">>;
-        {_, true} ->
-            <<BaseOut/binary, "<br />\n<b>Fatal error</b>:  ", Msg/binary, " in <b>", File/binary,
-                "</b> on line <b>", LineBin/binary, "</b><br />\n">>;
+    ErrMsg =
+        case {erlang:get(pinchpi_xmlrpc_errors), erlang:get(pinchpi_html_errors)} of
+            {true, _} ->
+                <<
+                    "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>"
+                    "<member><name>faultCode</name><value><int>0</int></value></member>"
+                    "<member><name>faultString</name><value><string>Fatal error:",
+                    Msg/binary,
+                    " in ",
+                    File/binary,
+                    " on line ",
+                    LineBin/binary,
+                    "</string></value></member></struct></value></fault></methodResponse>"
+                >>;
+            {_, true} ->
+                <<"<br />\n<b>Fatal error</b>:  ", Msg/binary, " in <b>", File/binary,
+                    "</b> on line <b>", LineBin/binary, "</b><br />\n">>;
+            _ ->
+                <<"\nFatal error: ", Msg/binary, " in ", File/binary, " on line ", LineBin/binary,
+                    "\n">>
+        end,
+    case erlang:get(pinchpi_display_errors) of
+        Mode when Mode =:= stderr; Mode =:= <<"stderr">> ->
+            pinchpi_io:write_console_stderr(ErrMsg),
+            BaseOut;
+        false ->
+            BaseOut;
         _ ->
-            <<BaseOut/binary, "\nFatal error: ", Msg/binary, " in ", File/binary, " on line ",
-                LineBin/binary, "\n">>
+            <<BaseOut/binary, ErrMsg/binary>>
     end;
 format_uncaught(_Res, Out, _Ctx) ->
     Out.
@@ -3175,6 +3200,10 @@ emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
                     _ = maybe_log_php_error(Prefix, Msg, File, LineBin),
                     case erlang:get(pinchpi_display_errors) of
                         false ->
+                            {ok, Ctx2};
+                        Mode when Mode =:= stderr; Mode =:= <<"stderr">> ->
+                            Formatted = format_php_error_msg(Prefix, Msg, File, LineBin),
+                            pinchpi_io:write_console_stderr(Formatted),
                             {ok, Ctx2};
                         _ ->
                             Formatted = format_php_error_msg(Prefix, Msg, File, LineBin),

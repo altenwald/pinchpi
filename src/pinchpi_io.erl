@@ -1,10 +1,13 @@
 -module(pinchpi_io).
 
+-elvis([{elvis_style, no_debug_call, disable}]).
+
 -export([
     init/2,
     read_stdin/3,
     write_stdout/3,
     write_stderr/3,
+    write_console_stderr/1,
     get_stdout/2,
     set_stdout/3,
     get_stderr/2
@@ -46,3 +49,7 @@ set_stdout(Mod, Bin, State) ->
 -spec get_stderr(module(), term()) -> binary().
 get_stderr(Mod, State) ->
     Mod:get_stderr(State).
+
+-spec write_console_stderr(binary()) -> ok.
+write_console_stderr(Data) ->
+    io:put_chars(standard_error, Data).
