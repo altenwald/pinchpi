@@ -83,12 +83,19 @@ run_validated(AST0, Opts) ->
             end,
         ShutOut = run_shutdown_functions(Ctx3),
         FinalOut = <<FinalOut0/binary, ShutOut/binary>>,
-        {ok, FinalOut, unwrap_val(Result)}
+        Ctx4 = flush_eval_stderr(Ctx3),
+        case maps:get(capture_stderr, Opts, false) of
+            true ->
+                {ok, FinalOut, pinchpi_context:io_op(get_stderr, Ctx4), unwrap_val(Result)};
+            false ->
+                {ok, FinalOut, unwrap_val(Result)}
+        end
     after
         [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {pinchpi_low, _} = K <- erlang:get_keys()],
         [erlang:erase(K) || {R, _} = K <- erlang:get_keys(), is_reference(R)],
+        erlang:erase(pinchpi_eval_stderr),
         erlang:erase(pinchpi_current_file),
         erlang:erase(pinchpi_http_headers),
         erlang:erase(pinchpi_http_status),
@@ -2965,7 +2972,7 @@ format_uncaught(
                         end,
                     case erlang:get(pinchpi_display_errors) of
                         Mode when Mode =:= stderr; Mode =:= <<"stderr">> ->
-                            pinchpi_io:write_console_stderr(ErrMsg),
+                            append_eval_stderr(ErrMsg),
                             Out;
                         false ->
                             Out;
@@ -3012,7 +3019,7 @@ format_uncaught({fatal, Msg, Line}, Out, _Ctx) ->
         end,
     case erlang:get(pinchpi_display_errors) of
         Mode when Mode =:= stderr; Mode =:= <<"stderr">> ->
-            pinchpi_io:write_console_stderr(ErrMsg),
+            append_eval_stderr(ErrMsg),
             BaseOut;
         false ->
             BaseOut;
@@ -3045,6 +3052,22 @@ format_uncaught_ctx(_Res, Ctx) ->
 
 format_uncaught_throw({throw, ErrVal}, Out, Ctx) ->
     format_uncaught({throw, ErrVal}, Out, Ctx).
+
+append_eval_stderr(Bin) when is_binary(Bin) ->
+    Prev =
+        case erlang:get(pinchpi_eval_stderr) of
+            B when is_binary(B) -> B;
+            _ -> <<>>
+        end,
+    erlang:put(pinchpi_eval_stderr, <<Prev/binary, Bin/binary>>).
+
+flush_eval_stderr(Ctx) ->
+    case erlang:erase(pinchpi_eval_stderr) of
+        Bin when is_binary(Bin), Bin =/= <<>> ->
+            pinchpi_context:io_op({write_stderr, Bin}, Ctx);
+        _ ->
+            Ctx
+    end.
 
 format_trace(Stack) when is_list(Stack), Stack =/= [] ->
     format_trace_entries(Stack, erlang:get(pinchpi_last_trace_args), true);
@@ -3203,8 +3226,7 @@ emit_php_error_or_throw(Level, Msg, Line, Ctx) ->
                             {ok, Ctx2};
                         Mode when Mode =:= stderr; Mode =:= <<"stderr">> ->
                             Formatted = format_php_error_msg(Prefix, Msg, File, LineBin),
-                            pinchpi_io:write_console_stderr(Formatted),
-                            {ok, Ctx2};
+                            {ok, pinchpi_context:io_op({write_stderr, Formatted}, Ctx2)};
                         _ ->
                             Formatted = format_php_error_msg(Prefix, Msg, File, LineBin),
                             {ok, pinchpi_context:write_output(Ctx2, Formatted)}

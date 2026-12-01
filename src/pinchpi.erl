@@ -9,6 +9,7 @@
     await/2,
     eval/1,
     eval/2,
+    eval_io/2,
     new_cache/0,
     clear_cache/1,
     default_cache/0
@@ -46,6 +47,21 @@ eval(Code) when is_binary(Code) ->
 
 -spec eval(binary(), map()) -> {ok, binary(), term()} | {error, term()}.
 eval(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+    case do_eval(Code, Opts) of
+        {ok, Out, Res} -> {ok, Out, Res};
+        {error, _} = Err -> Err
+    end.
+
+-spec eval_io(binary(), map()) -> {ok, binary(), binary(), term()} | {error, term()}.
+eval_io(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+    case do_eval(Code, Opts#{capture_stderr => true}) of
+        {ok, Out, Err, Res} -> {ok, Out, Err, Res};
+        {error, _} = Err -> Err
+    end.
+
+-spec do_eval(binary(), map()) ->
+    {ok, binary(), term()} | {ok, binary(), binary(), term()} | {error, term()}.
+do_eval(Code, Opts) ->
     Timeout = maps:get(timeout, Opts, 5000),
     case start(Code, Opts) of
         {ok, Pid} ->
