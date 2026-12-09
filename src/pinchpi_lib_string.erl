@@ -13,6 +13,10 @@ dispatch(<<"urldecode">>, [S]) when is_binary(S) ->
     {ok, php_urldecode(S, true)};
 dispatch(<<"urlencode">>, [S]) when is_binary(S) ->
     {ok, php_urlencode(S, urlencode)};
+dispatch(<<"parse_url">>, [Url]) ->
+    {ok, php_parse_url(pinchpi_eval:to_php_string(Url), undefined)};
+dispatch(<<"parse_url">>, [Url, Comp]) ->
+    {ok, php_parse_url(pinchpi_eval:to_php_string(Url), to_int(Comp))};
 dispatch(<<"rawurldecode">>, [S]) when is_binary(S) ->
     {ok, php_urldecode(S, false)};
 dispatch(<<"rawurlencode">>, [S]) when is_binary(S) ->
@@ -25,18 +29,33 @@ dispatch(<<"strtolower">>, [S]) when is_binary(S) ->
     {ok, string:lowercase(S)};
 dispatch(<<"strtoupper">>, [S]) when is_binary(S) ->
     {ok, string:uppercase(S)};
-dispatch(<<"trim">>, [S]) when is_binary(S) ->
-    {ok, string:trim(S)};
-dispatch(<<"trim">>, [S, Chars]) when is_binary(S) andalso is_binary(Chars) ->
-    {ok, string:trim(S, both, binary_to_list(Chars))};
-dispatch(<<"ltrim">>, [S]) when is_binary(S) ->
-    {ok, string:trim(S, leading)};
-dispatch(<<"ltrim">>, [S, Chars]) when is_binary(S) andalso is_binary(Chars) ->
-    {ok, string:trim(S, leading, binary_to_list(Chars))};
-dispatch(<<"rtrim">>, [S]) when is_binary(S) ->
-    {ok, string:trim(S, trailing)};
-dispatch(<<"rtrim">>, [S, Chars]) when is_binary(S) andalso is_binary(Chars) ->
-    {ok, string:trim(S, trailing, binary_to_list(Chars))};
+dispatch(<<"trim">>, [S]) ->
+    {ok, string:trim(pinchpi_eval:to_php_string(S))};
+dispatch(<<"trim">>, [S, Chars]) ->
+    {ok,
+        string:trim(
+            pinchpi_eval:to_php_string(S),
+            both,
+            binary_to_list(pinchpi_eval:to_php_string(Chars))
+        )};
+dispatch(<<"ltrim">>, [S]) ->
+    {ok, string:trim(pinchpi_eval:to_php_string(S), leading)};
+dispatch(<<"ltrim">>, [S, Chars]) ->
+    {ok,
+        string:trim(
+            pinchpi_eval:to_php_string(S),
+            leading,
+            binary_to_list(pinchpi_eval:to_php_string(Chars))
+        )};
+dispatch(<<"rtrim">>, [S]) ->
+    {ok, string:trim(pinchpi_eval:to_php_string(S), trailing)};
+dispatch(<<"rtrim">>, [S, Chars]) ->
+    {ok,
+        string:trim(
+            pinchpi_eval:to_php_string(S),
+            trailing,
+            binary_to_list(pinchpi_eval:to_php_string(Chars))
+        )};
 dispatch(<<"ucfirst">>, [<<C, Rest/binary>>]) ->
     {ok, <<(string:uppercase(<<C>>))/binary, Rest/binary>>};
 dispatch(<<"ucfirst">>, [<<>>]) ->
@@ -45,26 +64,35 @@ dispatch(<<"lcfirst">>, [<<C, Rest/binary>>]) ->
     {ok, <<(string:lowercase(<<C>>))/binary, Rest/binary>>};
 dispatch(<<"lcfirst">>, [<<>>]) ->
     {ok, <<>>};
-dispatch(<<"strpos">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
-    {ok, php_strpos(Hay, Needle, 0)};
-dispatch(<<"strpos">>, [Hay, Needle, Offset]) when
-    is_binary(Hay) andalso is_binary(Needle) andalso is_integer(Offset)
-->
-    {ok, php_strpos(Hay, Needle, Offset)};
-dispatch(<<"stripos">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
-    {ok, php_strpos(string:lowercase(Hay), string:lowercase(Needle), 0)};
-dispatch(<<"strrpos">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
-    {ok, php_strrpos(Hay, Needle)};
-dispatch(<<"strstr">>, [Hay, Needle]) when is_binary(Hay) andalso is_binary(Needle) ->
-    {ok, php_strstr(Hay, Needle, false)};
-dispatch(<<"strstr">>, [Hay, Needle, Before]) when is_binary(Hay) andalso is_binary(Needle) ->
-    {ok, php_strstr(Hay, Needle, Before)};
-dispatch(<<"substr">>, [S, Offset]) when is_binary(S) andalso is_integer(Offset) ->
-    {ok, php_substr(S, Offset, undefined)};
-dispatch(<<"substr">>, [S, Offset, Len]) when
-    is_binary(S) andalso is_integer(Offset) andalso is_integer(Len)
-->
-    {ok, php_substr(S, Offset, Len)};
+dispatch(<<"strpos">>, [Hay, Needle]) ->
+    {ok, php_strpos(pinchpi_eval:to_php_string(Hay), pinchpi_eval:to_php_string(Needle), 0)};
+dispatch(<<"strpos">>, [Hay, Needle, Offset]) ->
+    {ok,
+        php_strpos(
+            pinchpi_eval:to_php_string(Hay), pinchpi_eval:to_php_string(Needle), to_int(Offset)
+        )};
+dispatch(<<"stripos">>, [Hay, Needle]) ->
+    {ok,
+        php_strpos(
+            string:lowercase(pinchpi_eval:to_php_string(Hay)),
+            string:lowercase(pinchpi_eval:to_php_string(Needle)),
+            0
+        )};
+dispatch(<<"strrpos">>, [Hay, Needle]) ->
+    {ok, php_strrpos(pinchpi_eval:to_php_string(Hay), pinchpi_eval:to_php_string(Needle))};
+dispatch(<<"strstr">>, [Hay, Needle]) ->
+    {ok, php_strstr(pinchpi_eval:to_php_string(Hay), pinchpi_eval:to_php_string(Needle), false)};
+dispatch(<<"strstr">>, [Hay, Needle, Before]) ->
+    {ok, php_strstr(pinchpi_eval:to_php_string(Hay), pinchpi_eval:to_php_string(Needle), Before)};
+dispatch(<<"substr">>, [S, Offset]) ->
+    {ok, php_substr(pinchpi_eval:to_php_string(S), to_int(Offset), undefined)};
+dispatch(<<"substr">>, [S, Offset, Len]) ->
+    LenVal =
+        case Len of
+            undefined -> undefined;
+            _ -> to_int(Len)
+        end,
+    {ok, php_substr(pinchpi_eval:to_php_string(S), to_int(Offset), LenVal)};
 dispatch(<<"str_contains">>, [Hay0, Needle0]) ->
     Hay = to_bin(Hay0),
     Needle = to_bin(Needle0),
@@ -92,8 +120,10 @@ dispatch(<<"str_replace">>, [Search, Replace, Subject]) when is_binary(Subject) 
             false -> lists:duplicate(length(Searches), to_bin(Replace))
         end,
     {ok, apply_str_replace(Searches, Replaces, Subject)};
-dispatch(<<"explode">>, [Sep, S]) when is_binary(Sep) andalso is_binary(S) ->
-    {ok, explode(Sep, S)};
+dispatch(<<"explode">>, [Sep, S]) ->
+    {ok, explode(pinchpi_eval:to_php_string(Sep), pinchpi_eval:to_php_string(S))};
+dispatch(<<"explode">>, [Sep, S, Limit]) ->
+    {ok, explode(pinchpi_eval:to_php_string(Sep), pinchpi_eval:to_php_string(S), to_int(Limit))};
 dispatch(<<"join">>, Args) ->
     dispatch(<<"implode">>, Args);
 dispatch(<<"implode">>, [Arr]) when is_map(Arr) ->
@@ -609,6 +639,28 @@ hl_color(comment) -> <<"#FF9900">>.
 explode(Sep, S) ->
     Parts = binary:split(S, Sep, [global]),
     lists:foldl(fun(P, Acc) -> pinchpi_array:append(Acc, P) end, pinchpi_array:new(), Parts).
+
+explode(Sep, S, Limit) when Limit > 0 ->
+    Parts = explode_limit(S, Sep, Limit - 1, []),
+    lists:foldl(fun(P, Acc) -> pinchpi_array:append(Acc, P) end, pinchpi_array:new(), Parts);
+explode(Sep, S, 0) ->
+    explode(Sep, S, 1);
+explode(Sep, S, Limit) when Limit < 0 ->
+    Parts = binary:split(S, Sep, [global]),
+    Keep = max(0, length(Parts) + Limit),
+    lists:foldl(
+        fun(P, Acc) -> pinchpi_array:append(Acc, P) end,
+        pinchpi_array:new(),
+        lists:sublist(Parts, Keep)
+    ).
+
+explode_limit(S, _Sep, 0, Acc) ->
+    lists:reverse([S | Acc]);
+explode_limit(S, Sep, Rem, Acc) ->
+    case binary:split(S, Sep) of
+        [Head, Rest] -> explode_limit(Rest, Sep, Rem - 1, [Head | Acc]);
+        [Only] -> lists:reverse([Only | Acc])
+    end.
 
 -spec implode(binary(), pinchpi_array:php_array()) -> binary().
 implode(Sep, Arr) ->
@@ -1592,6 +1644,52 @@ check_ctype(Bin, Pred) when is_binary(Bin) ->
     lists:all(Pred, binary_to_list(Bin));
 check_ctype(_, _Pred) ->
     false.
+
+php_parse_url(Url, Comp) ->
+    case uri_string:parse(Url) of
+        {error, _, _} ->
+            false;
+        Parsed when is_map(Parsed) ->
+            {User, Pass} = split_userinfo(maps:get(userinfo, Parsed, undefined)),
+            Parts = [
+                {0, <<"scheme">>, maps:get(scheme, Parsed, undefined)},
+                {1, <<"host">>, maps:get(host, Parsed, undefined)},
+                {2, <<"port">>, maps:get(port, Parsed, undefined)},
+                {3, <<"user">>, User},
+                {4, <<"pass">>, Pass},
+                {5, <<"path">>, non_empty_path(maps:get(path, Parsed, <<>>))},
+                {6, <<"query">>, maps:get(query, Parsed, undefined)},
+                {7, <<"fragment">>, maps:get(fragment, Parsed, undefined)}
+            ],
+            case Comp of
+                undefined ->
+                    lists:foldl(
+                        fun
+                            ({_Id, _K, undefined}, Acc) -> Acc;
+                            ({_Id, K, V}, Acc) -> pinchpi_array:put(Acc, K, V)
+                        end,
+                        pinchpi_array:new(),
+                        Parts
+                    );
+                C ->
+                    case lists:keyfind(C, 1, Parts) of
+                        {_, _, undefined} -> undefined;
+                        {_, _, V} -> V;
+                        false -> false
+                    end
+            end
+    end.
+
+split_userinfo(undefined) ->
+    {undefined, undefined};
+split_userinfo(UI) ->
+    case binary:split(UI, <<":">>) of
+        [U, P] -> {U, P};
+        [U] -> {U, undefined}
+    end.
+
+non_empty_path(<<>>) -> undefined;
+non_empty_path(P) -> P.
 
 is_alnum(C) ->
     (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z).
