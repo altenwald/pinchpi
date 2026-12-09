@@ -22,6 +22,7 @@
     check_visibility/4,
     offset_get_by_ref/2,
     object_to_php_array/2,
+    get_object_vars/2,
     validate_class_inheritance/3,
     is_subclass_or_impl/3,
     init_hierarchy_props/2,
@@ -2578,16 +2579,65 @@ object_to_php_array(
     Order = collect_prop_order(Cls, Ctx),
     OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
     Raw = [
-        {maps:get(K, OrderMap, 1000000), K, deref_prop_val(V, Ctx)}
+        {maps:get(K, OrderMap, 1000000), format_cast_prop_key(K, VisMap), deref_prop_val(V, Ctx)}
      || {K, V} <- maps:to_list(PropMap),
         is_cast_visible_key(K)
     ],
+    build_ordered_prop_array(Raw).
+
+-spec get_object_vars(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+    pinchpi_array:php_array().
+get_object_vars(
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls, properties := Props}, Ctx
+) ->
+    PropMap = read_props(Props, Ctx),
+    VisMap = collect_prop_vis_map(Cls, Ctx),
+    Order = collect_prop_order(Cls, Ctx),
+    OrderMap = maps:from_list(lists:zip(Order, lists:seq(1, length(Order)))),
+    CurCls = pinchpi_context:get_current_class(Ctx),
+    Raw = [
+        {maps:get(K, OrderMap, 1000000), unmangle_prop_key(K), deref_prop_val(V, Ctx)}
+     || {K, V} <- maps:to_list(PropMap),
+        is_cast_visible_key(K),
+        is_prop_accessible(K, Cls, CurCls, VisMap, Ctx)
+    ],
+    build_ordered_prop_array(Raw).
+
+build_ordered_prop_array(Raw) ->
     Sorted = lists:sort(fun({O1, K1, _}, {O2, K2, _}) -> {O1, K1} =< {O2, K2} end, Raw),
     lists:foldl(
-        fun({_, K, V}, Arr) -> pinchpi_array:put(Arr, format_cast_prop_key(K, VisMap), V) end,
+        fun({_, K, V}, Arr) -> pinchpi_array:put(Arr, K, V) end,
         pinchpi_array:new(),
         Sorted
     ).
+
+unmangle_prop_key(<<"__priv:", Rest/binary>>) ->
+    case binary:split(Rest, <<":">>) of
+        [_Owner, Name] -> Name;
+        _ -> Rest
+    end;
+unmangle_prop_key(K) ->
+    K.
+
+is_prop_accessible(<<"__priv:", Rest/binary>>, _Cls, CurCls, _VisMap, _Ctx) ->
+    case {CurCls, binary:split(Rest, <<":">>)} of
+        {undefined, _} -> false;
+        {C, [Owner, _]} -> pinchpi_lib:ascii_lower(C) =:= pinchpi_lib:ascii_lower(Owner);
+        _ -> false
+    end;
+is_prop_accessible(K, Cls, CurCls, VisMap, Ctx) ->
+    case maps:get(K, VisMap, public) of
+        public ->
+            true;
+        protected ->
+            CurCls =/= undefined andalso
+                (pinchpi_lib:ascii_lower(CurCls) =:= pinchpi_lib:ascii_lower(Cls) orelse
+                    is_subclass_or_impl(CurCls, Cls, Ctx) orelse
+                    is_subclass_or_impl(Cls, CurCls, Ctx));
+        private ->
+            CurCls =/= undefined andalso
+                pinchpi_lib:ascii_lower(CurCls) =:= pinchpi_lib:ascii_lower(Cls)
+    end.
 
 is_cast_visible_key(<<"__priv:", _/binary>>) -> true;
 is_cast_visible_key(<<"__", _/binary>>) -> false;

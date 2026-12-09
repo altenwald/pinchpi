@@ -50,14 +50,19 @@ dispatch_ctx(_, _, _Ctx) ->
 -spec preg_match_with_matches(binary(), binary()) -> {0 | 1 | false, pinchpi_array:php_array()}.
 preg_match_with_matches(Pattern, Subject) ->
     {Regex, Opts} = parse_pcre(Pattern),
-    try re:run(Subject, Regex, [{capture, all, binary} | Opts]) of
-        {match, Captured} ->
-            Arr = lists:foldl(
-                fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Captured
-            ),
-            {1, Arr};
-        nomatch ->
-            {0, pinchpi_array:new()}
+    try re:compile(Regex, Opts) of
+        {ok, MP} ->
+            case re:run(Subject, MP, [{capture, all, binary}]) of
+                {match, Captured} ->
+                    Arr0 = list_to_php_array(Captured),
+                    {namelist, Names} = re:inspect(MP, namelist),
+                    Arr = add_named_captures(Names, Subject, MP, Arr0),
+                    {1, Arr};
+                nomatch ->
+                    {0, pinchpi_array:new()}
+            end;
+        {error, _} ->
+            {false, pinchpi_array:new()}
     catch
         _:_ -> {false, pinchpi_array:new()}
     end.
@@ -66,25 +71,63 @@ preg_match_with_matches(Pattern, Subject) ->
     {non_neg_integer() | false, pinchpi_array:php_array()}.
 preg_match_all_with_matches(Pattern, Subject) ->
     {Regex, Opts} = parse_pcre(Pattern),
-    try re:run(Subject, Regex, [global, {capture, all, binary} | Opts]) of
-        {match, MatchList} ->
-            Columns = transpose_matches(MatchList),
-            Arr = lists:foldl(
-                fun(Col, Acc) ->
-                    ColArr = lists:foldl(
-                        fun(V, A) -> pinchpi_array:append(A, V) end, pinchpi_array:new(), Col
-                    ),
-                    pinchpi_array:append(Acc, ColArr)
-                end,
-                pinchpi_array:new(),
-                Columns
-            ),
-            {length(MatchList), Arr};
-        nomatch ->
-            {0, pinchpi_array:new()}
+    try re:compile(Regex, Opts) of
+        {ok, MP} ->
+            case re:run(Subject, MP, [global, {capture, all, binary}]) of
+                {match, MatchList} ->
+                    Arr0 = cols_to_php_array(transpose_matches(MatchList)),
+                    {namelist, Names} = re:inspect(MP, namelist),
+                    Arr = add_named_captures_all(Names, Subject, MP, Arr0),
+                    {length(MatchList), Arr};
+                nomatch ->
+                    {0, pinchpi_array:new()}
+            end;
+        {error, _} ->
+            {false, pinchpi_array:new()}
     catch
         _:_ -> {false, pinchpi_array:new()}
     end.
+
+add_named_captures([], _Subject, _MP, Arr) ->
+    Arr;
+add_named_captures(Names, Subject, MP, Arr) ->
+    case re:run(Subject, MP, [{capture, Names, binary}]) of
+        {match, NamedVals} ->
+            lists:foldl(
+                fun({Name, Val}, Acc) -> pinchpi_array:put(Acc, Name, Val) end,
+                Arr,
+                lists:zip(Names, NamedVals)
+            );
+        _ ->
+            Arr
+    end.
+
+add_named_captures_all([], _Subject, _MP, Arr) ->
+    Arr;
+add_named_captures_all(Names, Subject, MP, Arr) ->
+    case re:run(Subject, MP, [global, {capture, Names, binary}]) of
+        {match, NamedRows} ->
+            Cols = transpose_matches(NamedRows),
+            lists:foldl(
+                fun({Name, Col}, Acc) ->
+                    pinchpi_array:put(Acc, Name, list_to_php_array(Col))
+                end,
+                Arr,
+                lists:zip(Names, Cols)
+            );
+        _ ->
+            Arr
+    end.
+
+list_to_php_array(List) ->
+    lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), List).
+
+cols_to_php_array(Cols) ->
+    lists:foldl(
+        fun(Col, Acc) -> pinchpi_array:append(Acc, list_to_php_array(Col)) end,
+        pinchpi_array:new(),
+        Cols
+    ).
 
 transpose_matches([]) ->
     [];

@@ -1177,7 +1177,8 @@ to_bin(I) when is_integer(I) -> integer_to_binary(I);
 to_bin(F) when is_float(F) -> pinchpi_lib_misc:format_php_float(F);
 to_bin(true) -> <<"1">>;
 to_bin(false) -> <<>>;
-to_bin(undefined) -> <<>>.
+to_bin(undefined) -> <<>>;
+to_bin(Other) -> pinchpi_eval:to_php_string(Other).
 
 opt_int_arg([N | _], _Def) when is_integer(N) -> N;
 opt_int_arg(_, Def) -> Def.

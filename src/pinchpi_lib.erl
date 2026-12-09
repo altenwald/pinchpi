@@ -493,7 +493,7 @@ dispatch_ctx(<<"compact">>, Args, Ctx) ->
 dispatch_ctx(<<"get_object_vars">>, [Obj], Ctx) ->
     case Obj of
         #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} ->
-            {ok, pinchpi_object:object_to_php_array(Obj, Ctx), Ctx};
+            {ok, pinchpi_object:get_object_vars(Obj, Ctx), Ctx};
         _ ->
             {ok, pinchpi_array:new(), Ctx}
     end;
