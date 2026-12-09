@@ -565,12 +565,15 @@ dispatch_ctx(<<"spl_autoload_call">>, [Cls], Ctx) when is_binary(Cls) ->
     {ok, undefined, Ctx1};
 dispatch_ctx(<<"get_declared_classes">>, [], Ctx) ->
     {ok, list_to_php_array(pinchpi_context:io_op(list_classes, Ctx)), Ctx};
-dispatch_ctx(<<"class_alias">>, [Orig, Alias | _], Ctx) when
+dispatch_ctx(<<"class_alias">>, [Orig, Alias | Rest], Ctx) when
     is_binary(Orig) andalso is_binary(Alias)
 ->
-    case pinchpi_context:get_class(Ctx, Orig) of
-        {ok, Def} -> {ok, true, pinchpi_context:register_class(Ctx, Alias, Def)};
-        error -> {ok, false, Ctx}
+    CleanOrig = string:trim(Orig, leading, [$\\]),
+    CleanAlias = string:trim(Alias, leading, [$\\]),
+    Ctx1 = maybe_autoload(autoload_opt(Rest), CleanOrig, Ctx),
+    case pinchpi_context:get_class(Ctx1, CleanOrig) of
+        {ok, Def} -> {ok, true, pinchpi_context:register_class(Ctx1, CleanAlias, Def)};
+        error -> {ok, false, Ctx1}
     end;
 dispatch_ctx(<<"function_exists">>, [Name], Ctx) when is_binary(Name) ->
     Exists = pinchpi_context:get_func(Ctx, Name) =/= error orelse has_builtin(Name),
@@ -1630,7 +1633,28 @@ register_builtins(Ctx) ->
     Ctx1g1 = pinchpi_context:register_class(Ctx1g0, <<"DateTime">>, DateTimeClass),
     Ctx1g2 = pinchpi_context:register_class(Ctx1g1, <<"DateTimeImmutable">>, DateTimeImmClass),
     Ctx1g3 = pinchpi_context:register_class(Ctx1g2, <<"DateInterval">>, DateIntervalClass),
-    Ctx2 = pinchpi_context:register_class(Ctx1g3, <<"Throwable">>, Throwable),
+    Ctx2a = pinchpi_context:register_class(Ctx1g3, <<"Throwable">>, Throwable),
+    StdIfaces = [
+        <<"Traversable">>,
+        <<"Iterator">>,
+        <<"IteratorAggregate">>,
+        <<"ArrayAccess">>,
+        <<"Countable">>,
+        <<"Serializable">>,
+        <<"Stringable">>,
+        <<"JsonSerializable">>,
+        <<"SeekableIterator">>,
+        <<"OuterIterator">>
+    ],
+    Ctx2 = lists:foldl(
+        fun(IName, Acc) ->
+            pinchpi_context:register_class(
+                Acc, IName, pinchpi_struct:ast(interface_def, #{name => IName})
+            )
+        end,
+        Ctx2a,
+        StdIfaces
+    ),
     ExcDefs = [
         {<<"Exception">>, undefined, [<<"Throwable">>]},
         {<<"ErrorException">>, <<"Exception">>, []},
