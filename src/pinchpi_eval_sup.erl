@@ -8,8 +8,8 @@
 start_link() ->
     supervisor:start_link({local, ?MODULE}, ?MODULE, []).
 
--spec start_child(binary(), map()) -> {ok, pid()} | {error, term()}.
-start_child(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+-spec start_child(binary() | tuple(), map()) -> {ok, pid()} | {error, term()}.
+start_child(Code, Opts) when (is_binary(Code) orelse is_tuple(Code)) andalso is_map(Opts) ->
     supervisor:start_child(?MODULE, [Code, Opts]).
 
 -spec stop_child(pid()) -> ok | {error, term()}.

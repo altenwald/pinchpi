@@ -307,7 +307,9 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | promote_heap
     | list_classes
     | list_funcs
-    | runtime_roots,
+    | runtime_roots
+    | snapshot
+    | {restore_snapshot, term(), map()},
     ctx()
 ) ->
     term().
@@ -339,7 +341,50 @@ io_op(list_funcs, #ctx{functions = Funcs}) ->
      || {K, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = Def} <- maps:to_list(Funcs)
     ];
 io_op(runtime_roots, #ctx{globals = Globals, frames = Frames}) ->
-    {Globals, Frames}.
+    {Globals, Frames};
+io_op(snapshot, #ctx{heap = Heap} = Ctx) ->
+    {pinchpi_mem:snapshot(Heap), Ctx#ctx{heap = undefined, io_state = undefined, frames = []}};
+io_op(
+    {restore_snapshot, HeapSnap, Opts},
+    #ctx{io_mod = IoMod, globals = Globals, fs_opts = FsOpts, env = Env} = Ctx
+) ->
+    Heap = pinchpi_mem:restore(HeapSnap),
+    IoState = pinchpi_io:init(IoMod, Opts),
+    SuperKeys = [
+        K
+     || {OptKey, K} <- [
+            {get, <<"_GET">>},
+            {post, <<"_POST">>},
+            {cookie, <<"_COOKIE">>},
+            {files, <<"_FILES">>},
+            {server, <<"_SERVER">>},
+            {env, <<"_ENV">>}
+        ],
+        maps:is_key(OptKey, Opts)
+    ],
+    Globals0 =
+        case SuperKeys of
+            [] ->
+                Globals;
+            _ ->
+                SG = pinchpi_array:init_superglobals(Opts, maps:get(env, Opts, Env)),
+                maps:merge(Globals, maps:with([<<"_REQUEST">> | SuperKeys], SG))
+        end,
+    ExtraGlobals = maps:get(globals, Opts, #{}),
+    Globals1 = maps:merge(Globals0, ExtraGlobals),
+    FsOpts1 =
+        case maps:find(include_paths, Opts) of
+            {ok, IncludePaths} -> FsOpts#{include_paths => IncludePaths};
+            error -> FsOpts
+        end,
+    Cache = maps:get(code_cache, Opts, Ctx#ctx.code_cache),
+    Ctx#ctx{
+        heap = Heap,
+        io_state = IoState,
+        globals = Globals1,
+        fs_opts = FsOpts1,
+        code_cache = Cache
+    }.
 
 -spec resolve_include(ctx(), atom(), binary()) ->
     {ok, binary(), module(), map(), ctx()} | {already_included, ctx()} | error.

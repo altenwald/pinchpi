@@ -6,7 +6,7 @@
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -record(state, {
-    code :: binary(),
+    code :: binary() | tuple(),
     opts :: map(),
     status = running :: running | {done, term()},
     waiters = [] :: [gen_server:from()]
@@ -14,16 +14,16 @@
 
 -type state() :: #state{}.
 
--spec start_link(binary(), map()) -> {ok, pid()} | {error, term()}.
-start_link(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+-spec start_link(binary() | tuple(), map()) -> {ok, pid()} | {error, term()}.
+start_link(Code, Opts) when (is_binary(Code) orelse is_tuple(Code)) andalso is_map(Opts) ->
     gen_server:start_link(?MODULE, [Code, Opts], []).
 
 -spec await(pid(), timeout()) -> term().
 await(Pid, Timeout) when is_pid(Pid) ->
     gen_server:call(Pid, await, Timeout).
 
--spec init([binary() | map()]) -> {ok, state()}.
-init([Code, Opts]) when is_binary(Code) andalso is_map(Opts) ->
+-spec init([binary() | tuple() | map()]) -> {ok, state()}.
+init([Code, Opts]) when (is_binary(Code) orelse is_tuple(Code)) andalso is_map(Opts) ->
     self() ! run,
     {ok, #state{code = Code, opts = Opts}}.
 
@@ -44,7 +44,14 @@ handle_cast(_Msg, State) ->
 handle_info(run, #state{code = Code, opts = Opts, waiters = Waiters} = State) ->
     Result =
         try
-            pinchpi_eval:run(Code, Opts)
+            case Code of
+                {snapshot, BootCode} ->
+                    pinchpi_eval:snapshot(BootCode, Opts);
+                {eval_snapshot, Snap, EntryCode} ->
+                    pinchpi_eval:run_snapshot(Snap, EntryCode, Opts);
+                _ when is_binary(Code) ->
+                    pinchpi_eval:run(Code, Opts)
+            end
         catch
             Class:Reason ->
                 {error, {Class, Reason}}

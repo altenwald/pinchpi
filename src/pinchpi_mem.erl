@@ -10,7 +10,9 @@
     ensure_ref/3,
     write/3,
     delete/2,
-    size/1
+    size/1,
+    snapshot/1,
+    restore/1
 ]).
 
 -export_type([heap/0]).
@@ -33,6 +35,43 @@ destroy({pdict, Ref}) ->
 destroy(Heap) ->
     true = ets:delete(Heap),
     ok.
+
+-spec snapshot(heap()) -> {integer(), integer(), [{integer(), term()}]}.
+snapshot({pdict, Ref}) ->
+    Counter =
+        case erlang:get({Ref, counter}) of
+            C when is_integer(C) -> C;
+            _ -> 0
+        end,
+    Count =
+        case erlang:get({Ref, count}) of
+            N when is_integer(N) -> N;
+            _ -> 0
+        end,
+    Entries = [
+        {Id, Val}
+     || {{H, Id}, {val, Val}} <- erlang:get(), H =:= Ref, is_integer(Id)
+    ],
+    {Counter, Count, Entries};
+snapshot(Tab) ->
+    Counter =
+        case ets:lookup(Tab, ?COUNTER_KEY) of
+            [{_, C}] when is_integer(C) -> C;
+            _ -> 0
+        end,
+    Entries = [{Id, Val} || {Id, Val} <- ets:tab2list(Tab), is_integer(Id)],
+    {Counter, length(Entries), Entries}.
+
+-spec restore({non_neg_integer(), non_neg_integer(), [{pos_integer(), term()}]}) -> heap().
+restore({Counter, Count, Entries}) ->
+    Ref = make_ref(),
+    erlang:put({Ref, counter}, Counter),
+    erlang:put({Ref, count}, Count),
+    lists:foreach(
+        fun({Id, Val}) -> erlang:put({Ref, Id}, {val, Val}) end,
+        Entries
+    ),
+    {pdict, Ref}.
 
 -spec promote_to_ets(heap()) -> ets:table().
 promote_to_ets({pdict, Ref}) ->

@@ -3,6 +3,8 @@
 -export([
     run/1,
     run/2,
+    snapshot/2,
+    run_snapshot/3,
     eval_ast/2,
     eval_expr/2,
     eval_binop_checked/4,
@@ -29,13 +31,37 @@ run(Source) when is_binary(Source) ->
 
 -spec run(binary(), map()) -> {ok, binary(), term()} | {error, pinchpi_parser:parse_error()}.
 run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
+    parse_and_run(Source, Opts, fun(AST, O) -> run_validated(AST, O, normal) end).
+
+-spec snapshot(binary(), map()) ->
+    {ok, binary(), map()} | {error, pinchpi_parser:parse_error()}.
+snapshot(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
+    parse_and_run(Source, Opts, fun(AST, O) -> run_validated(AST, O, snapshot) end).
+
+-spec run_snapshot(map(), binary(), map()) ->
+    {ok, binary(), term()}
+    | {ok, binary(), binary(), term()}
+    | {error, pinchpi_parser:parse_error()}.
+run_snapshot(
+    #{ctx := CtxSnap, heap := HeapSnap, pdict := PdictSnap}, Source, Opts
+) when is_binary(Source) andalso is_map(Opts) ->
+    parse_and_run(Source, Opts, fun(AST0, O) ->
+        AST = prepare_entry_ast(AST0, O),
+        restore_snapshot_pdict(PdictSnap),
+        init_ini_opts(O),
+        CtxRestored = pinchpi_context:io_op({restore_snapshot, HeapSnap, O}, CtxSnap),
+        Ctx0 = hoist_functions(AST, CtxRestored),
+        exec_in_ctx(AST, Ctx0, CtxRestored, O, normal)
+    end).
+
+parse_and_run(Source, Opts, Fun) ->
     PrevShort = erlang:put(pinchpi_short_open_tag, maps:get(short_open_tag, Opts, false)),
     try
         case pinchpi_parser:parse(Source) of
             {ok, AST} ->
                 case pinchpi_validator:validate(AST) of
                     ok ->
-                        run_validated(AST, Opts);
+                        Fun(AST, Opts);
                     {error, _} = Err ->
                         Err
                 end;
@@ -49,102 +75,167 @@ run(Source, Opts) when is_binary(Source) andalso is_map(Opts) ->
         end
     end.
 
-run_validated(AST0, Opts) ->
-    EntryFile = maps:get(file, Opts, maps:get(filename, Opts, <<"/eval">>)),
-    erlang:put(pinchpi_current_file, EntryFile),
-    AST = stamp_file(AST0, EntryFile),
+run_validated(AST0, Opts, Mode) ->
+    AST = prepare_entry_ast(AST0, Opts),
     erlang:put(pinchpi_obj_id_counter, 0),
     erlang:put(pinchpi_free_obj_ids, []),
     init_ini_opts(Opts),
     Ctx00 = hoist_functions(AST, init_extensions(Opts, pinchpi_context:new(Opts))),
     Ctx01 = emit_startup_warnings(Opts, Ctx00),
     Ctx0 = emit_parser_warnings(Ctx01),
+    exec_in_ctx(AST, Ctx0, Ctx0, Opts, Mode).
+
+prepare_entry_ast(AST0, Opts) ->
+    EntryFile = maps:get(file, Opts, maps:get(filename, Opts, <<"/eval">>)),
+    erlang:put(pinchpi_current_file, EntryFile),
+    stamp_file(AST0, EntryFile).
+
+exec_in_ctx(AST, Ctx0, CleanupCtx, Opts, Mode) ->
     try
         {Result0, Ctx1} = eval_stmts(AST, Ctx0),
-        Ctx1a = run_header_callback(Result0, Ctx1),
-        {Result, Ctx1b} =
-            case pinchpi_object:run_destructors(Ctx1a) of
-                {{throw, _} = DtorSig, DtorCtx} when
-                    element(1, Result0) =/= throw andalso element(1, Result0) =/= fatal
-                ->
-                    {DtorSig, DtorCtx};
-                {{throw, _}, DtorCtx} ->
-                    {Result0, DtorCtx};
-                DtorCtx ->
-                    {Result0, DtorCtx}
-            end,
-        {Output, Ctx2} = format_uncaught_ctx(Result, Ctx1b),
-        Ctx3 = flush_ob_stack(Ctx2),
-        FinalOut0 =
-            case Result of
-                {throw, _} -> Output;
-                {fatal, _, _} -> Output;
-                _ -> pinchpi_context:get_output(Ctx3)
-            end,
-        ShutOut = run_shutdown_functions(Ctx3),
-        FinalOut = <<FinalOut0/binary, ShutOut/binary>>,
-        Ctx4 = flush_eval_stderr(Ctx3),
-        case maps:get(capture_stderr, Opts, false) of
-            true ->
-                {ok, FinalOut, pinchpi_context:io_op(get_stderr, Ctx4), unwrap_val(Result)};
-            false ->
-                {ok, FinalOut, unwrap_val(Result)}
+        case Mode of
+            snapshot ->
+                PdictSnap = capture_snapshot_pdict(),
+                {HeapSnap, CtxSnap} = pinchpi_context:io_op(snapshot, Ctx1),
+                Out = pinchpi_context:get_output(Ctx1),
+                {ok, Out, #{
+                    ctx => CtxSnap,
+                    heap => HeapSnap,
+                    pdict => PdictSnap,
+                    result => unwrap_val(Result0)
+                }};
+            normal ->
+                Ctx1a = run_header_callback(Result0, Ctx1),
+                {Result, Ctx1b} =
+                    case pinchpi_object:run_destructors(Ctx1a) of
+                        {{throw, _} = DtorSig, DtorCtx} when
+                            element(1, Result0) =/= throw andalso element(1, Result0) =/= fatal
+                        ->
+                            {DtorSig, DtorCtx};
+                        {{throw, _}, DtorCtx} ->
+                            {Result0, DtorCtx};
+                        DtorCtx ->
+                            {Result0, DtorCtx}
+                    end,
+                {Output, Ctx2} = format_uncaught_ctx(Result, Ctx1b),
+                Ctx3 = flush_ob_stack(Ctx2),
+                FinalOut0 =
+                    case Result of
+                        {throw, _} -> Output;
+                        {fatal, _, _} -> Output;
+                        _ -> pinchpi_context:get_output(Ctx3)
+                    end,
+                ShutOut = run_shutdown_functions(Ctx3),
+                FinalOut = <<FinalOut0/binary, ShutOut/binary>>,
+                Ctx4 = flush_eval_stderr(Ctx3),
+                case maps:get(capture_stderr, Opts, false) of
+                    true ->
+                        {ok, FinalOut, pinchpi_context:io_op(get_stderr, Ctx4), unwrap_val(Result)};
+                    false ->
+                        {ok, FinalOut, unwrap_val(Result)}
+                end
         end
     after
-        [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
-        [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
-        [erlang:erase(K) || {pinchpi_low, _} = K <- erlang:get_keys()],
-        [erlang:erase(K) || {R, _} = K <- erlang:get_keys(), is_reference(R)],
-        erlang:erase(pinchpi_eval_stderr),
-        erlang:erase(pinchpi_current_file),
-        erlang:erase(pinchpi_http_headers),
-        erlang:erase(pinchpi_http_status),
-        erlang:erase(pinchpi_destructors),
-        erlang:erase(pinchpi_extensions),
-        erlang:erase(pinchpi_ob_stack),
-        erlang:erase(pinchpi_strict_types),
-        erlang:erase(pinchpi_called_class),
-        erlang:erase(pinchpi_current_method),
-        erlang:erase(pinchpi_call_stack),
-        erlang:erase(pinchpi_call_args),
-        erlang:erase(pinchpi_last_trace),
-        erlang:erase(pinchpi_last_trace_args),
-        erlang:erase(pinchpi_next_call_internal),
-        erlang:erase(pinchpi_error_reporting),
-        erlang:erase(pinchpi_html_errors),
-        erlang:erase(pinchpi_docref_root),
-        erlang:erase(pinchpi_precision),
-        erlang:erase(pinchpi_serialize_precision),
-        erlang:erase(pinchpi_memory_limit),
-        erlang:erase(pinchpi_memory_limit_str),
-        erlang:erase(pinchpi_max_memory_limit),
-        erlang:erase(pinchpi_header_callback),
-        erlang:erase(pinchpi_raw_input),
-        erlang:erase(pinchpi_sys_temp_dir),
-        erlang:erase(pinchpi_uploaded_files),
-        erlang:erase(pinchpi_variables_order),
-        erlang:erase(pinchpi_ini_vars),
-        erlang:erase(pinchpi_time_limit),
-        erlang:erase(pinchpi_error_log),
-        erlang:erase(pinchpi_error_log_mode),
-        erlang:erase(pinchpi_log_errors),
-        erlang:erase(pinchpi_display_errors),
-        erlang:erase(pinchpi_compile),
-        erlang:erase(pinchpi_xmlrpc_errors),
-        erlang:erase(pinchpi_umask),
-        erlang:erase(pinchpi_strtok_state),
-        erlang:erase(pinchpi_shutdown_funcs),
-        erlang:erase(pinchpi_in_ob_handler),
-        erlang:erase(pinchpi_pending_signal),
-        erlang:erase(pinchpi_autoloaders),
-        erlang:erase(pinchpi_autoloading),
-        erlang:erase(pinchpi_local_included),
-        erlang:erase(pinchpi_open_basedir),
-        erlang:erase(pinchpi_cwd),
-        pinchpi_lib:handler_op(clear, exception),
-        pinchpi_lib:handler_op(clear, error),
-        pinchpi_context:destroy(Ctx0)
+        cleanup_eval(CleanupCtx)
     end.
+
+capture_snapshot_pdict() ->
+    [
+        {K, V}
+     || {K, V} <- erlang:get(),
+        is_snapshot_pdict_key(K)
+    ].
+
+is_snapshot_pdict_key({pinchpi_static, _, _, _}) ->
+    true;
+is_snapshot_pdict_key({pinchpi_static_prop, _, _}) ->
+    true;
+is_snapshot_pdict_key({pinchpi_handler, _}) ->
+    true;
+is_snapshot_pdict_key(pinchpi_autoloaders) ->
+    true;
+is_snapshot_pdict_key(pinchpi_local_included) ->
+    true;
+is_snapshot_pdict_key(pinchpi_obj_id_counter) ->
+    true;
+is_snapshot_pdict_key(pinchpi_ini_vars) ->
+    true;
+is_snapshot_pdict_key(pinchpi_extensions) ->
+    true;
+is_snapshot_pdict_key(pinchpi_error_reporting) ->
+    true;
+is_snapshot_pdict_key(pinchpi_display_errors) ->
+    true;
+is_snapshot_pdict_key(pinchpi_compile) ->
+    true;
+is_snapshot_pdict_key(K) when is_atom(K) ->
+    lists:prefix("pinchpi_wp_", atom_to_list(K));
+is_snapshot_pdict_key(_) ->
+    false.
+
+restore_snapshot_pdict(Pairs) ->
+    lists:foreach(fun({K, V}) -> erlang:put(K, V) end, Pairs).
+
+cleanup_eval(Ctx0) ->
+    [erlang:erase(K) || {pinchpi_static, _, _, _} = K <- erlang:get_keys()],
+    [erlang:erase(K) || {pinchpi_static_prop, _, _} = K <- erlang:get_keys()],
+    [erlang:erase(K) || {pinchpi_low, _} = K <- erlang:get_keys()],
+    [erlang:erase(K) || {R, _} = K <- erlang:get_keys(), is_reference(R)],
+    [
+        erlang:erase(K)
+     || K <- erlang:get_keys(), is_atom(K), lists:prefix("pinchpi_wp_", atom_to_list(K))
+    ],
+    erlang:erase(pinchpi_obj_id_counter),
+    erlang:erase(pinchpi_free_obj_ids),
+    erlang:erase(pinchpi_eval_stderr),
+    erlang:erase(pinchpi_current_file),
+    erlang:erase(pinchpi_http_headers),
+    erlang:erase(pinchpi_http_status),
+    erlang:erase(pinchpi_destructors),
+    erlang:erase(pinchpi_extensions),
+    erlang:erase(pinchpi_ob_stack),
+    erlang:erase(pinchpi_strict_types),
+    erlang:erase(pinchpi_called_class),
+    erlang:erase(pinchpi_current_method),
+    erlang:erase(pinchpi_call_stack),
+    erlang:erase(pinchpi_call_args),
+    erlang:erase(pinchpi_last_trace),
+    erlang:erase(pinchpi_last_trace_args),
+    erlang:erase(pinchpi_next_call_internal),
+    erlang:erase(pinchpi_error_reporting),
+    erlang:erase(pinchpi_html_errors),
+    erlang:erase(pinchpi_docref_root),
+    erlang:erase(pinchpi_precision),
+    erlang:erase(pinchpi_serialize_precision),
+    erlang:erase(pinchpi_memory_limit),
+    erlang:erase(pinchpi_memory_limit_str),
+    erlang:erase(pinchpi_max_memory_limit),
+    erlang:erase(pinchpi_header_callback),
+    erlang:erase(pinchpi_raw_input),
+    erlang:erase(pinchpi_sys_temp_dir),
+    erlang:erase(pinchpi_uploaded_files),
+    erlang:erase(pinchpi_variables_order),
+    erlang:erase(pinchpi_ini_vars),
+    erlang:erase(pinchpi_time_limit),
+    erlang:erase(pinchpi_error_log),
+    erlang:erase(pinchpi_error_log_mode),
+    erlang:erase(pinchpi_log_errors),
+    erlang:erase(pinchpi_display_errors),
+    erlang:erase(pinchpi_compile),
+    erlang:erase(pinchpi_xmlrpc_errors),
+    erlang:erase(pinchpi_umask),
+    erlang:erase(pinchpi_strtok_state),
+    erlang:erase(pinchpi_shutdown_funcs),
+    erlang:erase(pinchpi_in_ob_handler),
+    erlang:erase(pinchpi_pending_signal),
+    erlang:erase(pinchpi_autoloaders),
+    erlang:erase(pinchpi_autoloading),
+    erlang:erase(pinchpi_local_included),
+    erlang:erase(pinchpi_open_basedir),
+    erlang:erase(pinchpi_cwd),
+    pinchpi_lib:handler_op(clear, exception),
+    pinchpi_lib:handler_op(clear, error),
+    pinchpi_context:destroy(Ctx0).
 
 -spec eval_ast([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.

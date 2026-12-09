@@ -10,6 +10,10 @@
     eval/1,
     eval/2,
     eval_io/2,
+    snapshot/1,
+    snapshot/2,
+    eval_snapshot/2,
+    eval_snapshot/3,
     new_cache/0,
     clear_cache/1,
     default_cache/0
@@ -24,8 +28,8 @@ version() ->
 start(Code) when is_binary(Code) ->
     start(Code, #{}).
 
--spec start(binary(), map()) -> {ok, pid()} | {error, term()}.
-start(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+-spec start(binary() | tuple(), map()) -> {ok, pid()} | {error, term()}.
+start(Code, Opts) when (is_binary(Code) orelse is_tuple(Code)) andalso is_map(Opts) ->
     {ok, _} = application:ensure_all_started(pinchpi),
     pinchpi_eval_sup:start_child(Code, Opts).
 
@@ -59,7 +63,27 @@ eval_io(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
         {error, _} = Err -> Err
     end.
 
--spec do_eval(binary(), map()) ->
+-spec snapshot(binary()) ->
+    {ok, binary(), term()} | {ok, binary(), binary(), term()} | {error, term()}.
+snapshot(Code) when is_binary(Code) ->
+    snapshot(Code, #{}).
+
+-spec snapshot(binary(), map()) ->
+    {ok, binary(), term()} | {ok, binary(), binary(), term()} | {error, term()}.
+snapshot(Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+    do_eval({snapshot, Code}, Opts).
+
+-spec eval_snapshot(term(), binary()) ->
+    {ok, binary(), term()} | {ok, binary(), binary(), term()} | {error, term()}.
+eval_snapshot(Snap, Code) when is_binary(Code) ->
+    eval_snapshot(Snap, Code, #{}).
+
+-spec eval_snapshot(term(), binary(), map()) ->
+    {ok, binary(), term()} | {ok, binary(), binary(), term()} | {error, term()}.
+eval_snapshot(Snap, Code, Opts) when is_binary(Code) andalso is_map(Opts) ->
+    do_eval({eval_snapshot, Snap, Code}, Opts).
+
+-spec do_eval(binary() | tuple(), map()) ->
     {ok, binary(), term()} | {ok, binary(), binary(), term()} | {error, term()}.
 do_eval(Code, Opts) ->
     Timeout = maps:get(timeout, Opts, 5000),
