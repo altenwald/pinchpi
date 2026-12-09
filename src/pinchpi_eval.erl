@@ -3812,8 +3812,8 @@ parse_and_stamp(FilePath, Bin) ->
         {ok, AST0} ->
             AST1 = stamp_file(AST0, FilePath),
             case erlang:get(pinchpi_compile) of
-                false -> {ok, AST1};
-                _ -> {ok, pinchpi_compiler:compile_ast(FilePath, AST1)}
+                true -> {ok, pinchpi_compiler:compile_ast(FilePath, AST1)};
+                _ -> {ok, AST1}
             end;
         Err ->
             Err
