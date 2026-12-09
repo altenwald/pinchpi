@@ -373,6 +373,26 @@ eval_args_by_params(_FuncName, _Idx, _, [], Acc, Ctx) ->
 eval_args_by_params(
     FuncName,
     Idx,
+    Params,
+    [#{'__struct__' := 'Elixir.PinchPi.AST.Arg', unpack := true, value := Expr} | ARest],
+    Acc,
+    Ctx
+) ->
+    case pinchpi_eval:eval_expr(Expr, Ctx) of
+        {{throw, _} = Sig, Ctx1} ->
+            {[{undefined, Sig}], Ctx1};
+        {Arr, Ctx1} ->
+            Expanded = [
+                pinchpi_struct:ast(arg, #{
+                    value => pinchpi_struct:ast(literal, #{value => V, kind => raw})
+                })
+             || V <- pinchpi_array:values(Arr)
+            ],
+            eval_args_by_params(FuncName, Idx, Params, Expanded ++ ARest, Acc, Ctx1)
+    end;
+eval_args_by_params(
+    FuncName,
+    Idx,
     [#{'__struct__' := 'Elixir.PinchPi.AST.Param', by_ref := true, name := PName} | PRest],
     [#{'__struct__' := 'Elixir.PinchPi.AST.Arg', name := AName, value := ArgExpr} | ARest],
     Acc,

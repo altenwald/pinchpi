@@ -789,6 +789,18 @@ eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', kind := dir_c}, Ctx) -
             F -> filename:dirname(F)
         end,
     {Dir, Ctx};
+eval_node(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Literal',
+        kind := raw,
+        value := #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref
+    },
+    Ctx
+) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, Val} -> {Val, Ctx};
+        error -> {undefined, Ctx}
+    end;
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := Val}, Ctx) when
     is_integer(Val) andalso Val > 9223372036854775807
 ->
@@ -2025,7 +2037,7 @@ writeback_foreach_var(ArrName, K, ValName, Ctx) ->
 -spec eval_array_lit(
     [pinchpi_struct:struct_map()], pinchpi_array:php_array(), pinchpi_context:ctx()
 ) ->
-    {pinchpi_array:php_array(), pinchpi_context:ctx()}.
+    {pinchpi_array:php_array() | {throw, term()}, pinchpi_context:ctx()}.
 eval_array_lit([], Arr, Ctx) ->
     {Arr, Ctx};
 eval_array_lit(
@@ -2043,6 +2055,49 @@ eval_array_lit(
         pinchpi_array:to_list(SpreadArr)
     ),
     eval_array_lit(Rest, Arr1, Ctx1);
+eval_array_lit(
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.ArrayItem',
+            by_ref := true,
+            key := undefined,
+            value := Expr
+        }
+        | Rest
+    ],
+    Arr,
+    Ctx
+) ->
+    case eval_ref_expr(Expr, Ctx) of
+        {ref, Ref, Ctx1} ->
+            eval_array_lit(Rest, pinchpi_array:append(Arr, Ref), Ctx1);
+        {{throw, _} = Sig, Ctx1} ->
+            {Sig, Ctx1};
+        {_, Val, Ctx1} ->
+            eval_array_lit(Rest, pinchpi_array:append(Arr, Val), Ctx1)
+    end;
+eval_array_lit(
+    [
+        #{
+            '__struct__' := 'Elixir.PinchPi.AST.ArrayItem',
+            by_ref := true,
+            key := KeyExpr,
+            value := Expr
+        }
+        | Rest
+    ],
+    Arr,
+    Ctx
+) ->
+    {Key, Ctx1} = eval_node(KeyExpr, Ctx),
+    case eval_ref_expr(Expr, Ctx1) of
+        {ref, Ref, Ctx2} ->
+            eval_array_lit(Rest, pinchpi_array:put(Arr, Key, Ref), Ctx2);
+        {{throw, _} = Sig, Ctx2} ->
+            {Sig, Ctx2};
+        {_, Val, Ctx2} ->
+            eval_array_lit(Rest, pinchpi_array:put(Arr, Key, Val), Ctx2)
+    end;
 eval_array_lit(
     [#{'__struct__' := 'Elixir.PinchPi.AST.ArrayItem', key := undefined, value := Expr} | Rest],
     Arr,
@@ -4481,6 +4536,15 @@ eval_ref_expr(#{'__struct__' := 'Elixir.PinchPi.AST.AssignRef', var := Target} =
                     {val_other, Val, Ctx1}
             end
     end;
+eval_ref_expr(
+    #{
+        '__struct__' := 'Elixir.PinchPi.AST.Literal',
+        kind := raw,
+        value := #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref
+    },
+    Ctx
+) ->
+    {ref, Ref, Ctx};
 eval_ref_expr(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := Name}, Ctx) ->
     {Ref, Ctx1} = pinchpi_context:ensure_var_ref(Ctx, Name),
     {ref, Ref, Ctx1};
