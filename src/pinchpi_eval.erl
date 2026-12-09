@@ -129,6 +129,7 @@ run_validated(AST0, Opts) ->
         erlang:erase(pinchpi_error_log_mode),
         erlang:erase(pinchpi_log_errors),
         erlang:erase(pinchpi_display_errors),
+        erlang:erase(pinchpi_compile),
         erlang:erase(pinchpi_xmlrpc_errors),
         erlang:erase(pinchpi_umask),
         erlang:erase(pinchpi_strtok_state),
@@ -2672,6 +2673,10 @@ eval_binop('or', L, R) ->
     to_php_bool(L) orelse to_php_bool(R);
 eval_binop('xor', L, R) ->
     to_php_bool(L) xor to_php_bool(R);
+eval_binop('??', undefined, R) ->
+    R;
+eval_binop('??', L, _R) ->
+    L;
 eval_binop('&', L, R) when is_binary(L) andalso is_binary(R) ->
     str_bitop(bit_and, L, R, <<>>);
 eval_binop('&', L, R) ->
@@ -3353,6 +3358,7 @@ init_ini_opts(Opts) ->
     maybe_put_ini(pinchpi_error_log_mode, error_log_mode, Opts),
     maybe_put_ini(pinchpi_log_errors, log_errors, Opts),
     maybe_put_ini(pinchpi_display_errors, display_errors, Opts),
+    maybe_put_ini(pinchpi_compile, compile, Opts),
     maybe_put_ini(pinchpi_xmlrpc_errors, xmlrpc_errors, Opts),
     maybe_put_ini(pinchpi_open_basedir, open_basedir, Opts),
     maybe_put_ini(pinchpi_cwd, cwd, Opts),
@@ -3637,8 +3643,14 @@ parse_and_stamp_cached(FilePath, Bin, Cache) ->
 
 parse_and_stamp(FilePath, Bin) ->
     case pinchpi_parser:parse(Bin) of
-        {ok, AST0} -> {ok, pinchpi_compiler:compile_ast(FilePath, stamp_file(AST0, FilePath))};
-        Err -> Err
+        {ok, AST0} ->
+            AST1 = stamp_file(AST0, FilePath),
+            case erlang:get(pinchpi_compile) of
+                false -> {ok, AST1};
+                _ -> {ok, pinchpi_compiler:compile_ast(FilePath, AST1)}
+            end;
+        Err ->
+            Err
     end.
 
 -spec stamp_file(term(), binary()) -> term().

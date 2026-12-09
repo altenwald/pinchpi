@@ -1907,7 +1907,8 @@ free_obj_id(ObjId) ->
 
 obj_is_referenced(ObjId, Ctx) ->
     StaticVals = [V || {{pinchpi_static_prop, _, _}, {ok, V}} <- erlang:get()],
-    has_obj_id(ObjId, Ctx) orelse has_obj_id(ObjId, StaticVals).
+    has_obj_id(ObjId, pinchpi_context:io_op(runtime_roots, Ctx)) orelse
+        has_obj_id(ObjId, StaticVals).
 
 has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}) ->
     true;

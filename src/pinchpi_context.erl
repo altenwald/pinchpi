@@ -306,7 +306,8 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | get_code_cache
     | promote_heap
     | list_classes
-    | list_funcs,
+    | list_funcs
+    | runtime_roots,
     ctx()
 ) ->
     term().
@@ -336,7 +337,9 @@ io_op(list_funcs, #ctx{functions = Funcs}) ->
     [
         maps:get(name, Def, K)
      || {K, #{'__struct__' := 'Elixir.PinchPi.AST.FunctionDef'} = Def} <- maps:to_list(Funcs)
-    ].
+    ];
+io_op(runtime_roots, #ctx{globals = Globals, frames = Frames}) ->
+    {Globals, Frames}.
 
 -spec resolve_include(ctx(), atom(), binary()) ->
     {ok, binary(), module(), map(), ctx()} | {already_included, ctx()} | error.
