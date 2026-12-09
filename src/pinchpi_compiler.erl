@@ -391,10 +391,11 @@ compile_foreach(Expr, KeyName, ValName, Body, OrigNode, CtxVar, St) ->
     {ArrV, C1, St2} = fresh_pair(St1),
     {EForm, St3} = compile_node(Expr, CtxVar, St2),
     {ItemsVar, C2, St4} = fresh_pair(St3),
-    {KeyVar, ValVar, St5} = fresh_pair(St4),
-    {BodyForm, St6} = compile_node(Body, C2, St5),
+    {KeyVar, ValVar, St4b} = fresh_pair(St4),
+    {_, C2b, St5} = fresh_pair(St4b),
+    {BodyForm, St6} = compile_node(Body, C2b, St5),
     StepBody = compile_loop_body_case(
-        BodyForm, local_call(LoopFn, [ItemsVar, C2]), C2, St6
+        BodyForm, local_call(LoopFn, [ItemsVar, C2b]), C2b, St6
     ),
     SetVal = set_var_call(C2, ValName, ValVar),
     BindCtx =
@@ -405,7 +406,7 @@ compile_foreach(Expr, KeyName, ValName, Body, OrigNode, CtxVar, St) ->
     ClauseDone = {clause, 1, [{nil, 1}, C2], [], [pair({atom, 1, undefined}, C2)]},
     ClauseStep =
         {clause, 1, [{cons, 1, pair(KeyVar, ValVar), ItemsVar}, C2], [], [
-            {match, 1, C2, BindCtx},
+            {match, 1, C2b, BindCtx},
             StepBody
         ]},
     Helper = {function, 1, LoopFn, 2, [ClauseDone, ClauseStep]},
