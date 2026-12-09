@@ -3680,13 +3680,28 @@ parse_and_stamp_cached(FilePath, Bin, undefined) ->
     parse_and_stamp(FilePath, Bin);
 parse_and_stamp_cached(FilePath, Bin, Cache) ->
     Key = {FilePath, byte_size(Bin), erlang:phash2(Bin)},
+    case Cache =:= pinchpi_default_code_cache of
+        true ->
+            case persistent_term:get({pinchpi_ast, Key}, undefined) of
+                undefined ->
+                    lookup_or_parse_ets(FilePath, Bin, Cache, Key, true);
+                AST ->
+                    {ok, AST}
+            end;
+        false ->
+            lookup_or_parse_ets(FilePath, Bin, Cache, Key, false)
+    end.
+
+lookup_or_parse_ets(FilePath, Bin, Cache, Key, PromotePt) ->
     try ets:lookup(Cache, Key) of
         [{_, AST}] ->
+            maybe_promote_pt(PromotePt, Key, AST),
             {ok, AST};
         [] ->
             case parse_and_stamp(FilePath, Bin) of
                 {ok, AST} ->
                     _ = ets:insert(Cache, {Key, AST}),
+                    maybe_promote_pt(PromotePt, Key, AST),
                     {ok, AST};
                 Err ->
                     Err
@@ -3695,6 +3710,11 @@ parse_and_stamp_cached(FilePath, Bin, Cache) ->
         _:_ ->
             parse_and_stamp(FilePath, Bin)
     end.
+
+maybe_promote_pt(true, Key, AST) ->
+    persistent_term:put({pinchpi_ast, Key}, AST);
+maybe_promote_pt(false, _Key, _AST) ->
+    ok.
 
 parse_and_stamp(FilePath, Bin) ->
     case pinchpi_parser:parse(Bin) of

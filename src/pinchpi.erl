@@ -78,9 +78,18 @@ do_eval(Code, Opts) ->
 new_cache() ->
     ets:new(pinchpi_code_cache, [set, public, {read_concurrency, true}]).
 
--spec clear_cache(ets:tid()) -> ok.
+-spec clear_cache(ets:tid() | atom()) -> ok.
 clear_cache(Cache) ->
     true = ets:delete_all_objects(Cache),
+    case Cache =:= pinchpi_default_code_cache of
+        true ->
+            [
+                persistent_term:erase(K)
+             || {pinchpi_ast, _} = K <- proplists:get_keys(persistent_term:get())
+            ];
+        false ->
+            ok
+    end,
     ok.
 
 -spec default_cache() -> ets:tid() | atom().

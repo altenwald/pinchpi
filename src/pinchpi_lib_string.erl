@@ -30,31 +30,22 @@ dispatch(<<"strtolower">>, [S]) when is_binary(S) ->
 dispatch(<<"strtoupper">>, [S]) when is_binary(S) ->
     {ok, string:uppercase(S)};
 dispatch(<<"trim">>, [S]) ->
-    {ok, string:trim(pinchpi_eval:to_php_string(S))};
+    {ok, fast_trim(pinchpi_eval:to_php_string(S), both)};
 dispatch(<<"trim">>, [S, Chars]) ->
-    {ok,
-        string:trim(
-            pinchpi_eval:to_php_string(S),
-            both,
-            binary_to_list(pinchpi_eval:to_php_string(Chars))
-        )};
+    {ok, fast_trim_chars(pinchpi_eval:to_php_string(S), both, pinchpi_eval:to_php_string(Chars))};
 dispatch(<<"ltrim">>, [S]) ->
-    {ok, string:trim(pinchpi_eval:to_php_string(S), leading)};
+    {ok, fast_trim(pinchpi_eval:to_php_string(S), leading)};
 dispatch(<<"ltrim">>, [S, Chars]) ->
     {ok,
-        string:trim(
-            pinchpi_eval:to_php_string(S),
-            leading,
-            binary_to_list(pinchpi_eval:to_php_string(Chars))
+        fast_trim_chars(
+            pinchpi_eval:to_php_string(S), leading, pinchpi_eval:to_php_string(Chars)
         )};
 dispatch(<<"rtrim">>, [S]) ->
-    {ok, string:trim(pinchpi_eval:to_php_string(S), trailing)};
+    {ok, fast_trim(pinchpi_eval:to_php_string(S), trailing)};
 dispatch(<<"rtrim">>, [S, Chars]) ->
     {ok,
-        string:trim(
-            pinchpi_eval:to_php_string(S),
-            trailing,
-            binary_to_list(pinchpi_eval:to_php_string(Chars))
+        fast_trim_chars(
+            pinchpi_eval:to_php_string(S), trailing, pinchpi_eval:to_php_string(Chars)
         )};
 dispatch(<<"ucfirst">>, [<<C, Rest/binary>>]) ->
     {ok, <<(string:uppercase(<<C>>))/binary, Rest/binary>>};
@@ -1691,6 +1682,78 @@ split_userinfo(UI) ->
 
 non_empty_path(<<>>) -> undefined;
 non_empty_path(P) -> P.
+
+fast_trim(Bin, leading) ->
+    trim_lead_ws(Bin);
+fast_trim(Bin, trailing) ->
+    trim_trail_ws(Bin, byte_size(Bin));
+fast_trim(Bin, both) ->
+    B1 = trim_lead_ws(Bin),
+    trim_trail_ws(B1, byte_size(B1)).
+
+trim_lead_ws(<<C, Rest/binary>>) when
+    C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r; C =:= 0; C =:= $\v
+->
+    trim_lead_ws(Rest);
+trim_lead_ws(Bin) ->
+    Bin.
+
+trim_trail_ws(_Bin, 0) ->
+    <<>>;
+trim_trail_ws(Bin, Len) ->
+    case binary:at(Bin, Len - 1) of
+        C when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r; C =:= 0; C =:= $\v ->
+            trim_trail_ws(Bin, Len - 1);
+        _ ->
+            binary:part(Bin, 0, Len)
+    end.
+
+fast_trim_chars(Bin, Dir, <<>>) ->
+    fast_trim(Bin, Dir);
+fast_trim_chars(Bin, Dir, <<C>>) ->
+    case Dir of
+        leading -> trim_lead_byte(Bin, C);
+        trailing -> trim_trail_byte(Bin, byte_size(Bin), C);
+        both -> trim_trail_byte(trim_lead_byte(Bin, C), byte_size(trim_lead_byte(Bin, C)), C)
+    end;
+fast_trim_chars(Bin, Dir, Chars) ->
+    CharSet = binary_to_list(Chars),
+    case Dir of
+        leading ->
+            trim_lead_set(Bin, CharSet);
+        trailing ->
+            trim_trail_set(Bin, byte_size(Bin), CharSet);
+        both ->
+            B1 = trim_lead_set(Bin, CharSet),
+            trim_trail_set(B1, byte_size(B1), CharSet)
+    end.
+
+trim_lead_byte(<<C, Rest/binary>>, C) -> trim_lead_byte(Rest, C);
+trim_lead_byte(Bin, _C) -> Bin.
+
+trim_trail_byte(_Bin, 0, _C) ->
+    <<>>;
+trim_trail_byte(Bin, Len, C) ->
+    case binary:at(Bin, Len - 1) of
+        C -> trim_trail_byte(Bin, Len - 1, C);
+        _ -> binary:part(Bin, 0, Len)
+    end.
+
+trim_lead_set(<<C, Rest/binary>> = Bin, Set) ->
+    case lists:member(C, Set) of
+        true -> trim_lead_set(Rest, Set);
+        false -> Bin
+    end;
+trim_lead_set(<<>>, _Set) ->
+    <<>>.
+
+trim_trail_set(_Bin, 0, _Set) ->
+    <<>>;
+trim_trail_set(Bin, Len, Set) ->
+    case lists:member(binary:at(Bin, Len - 1), Set) of
+        true -> trim_trail_set(Bin, Len - 1, Set);
+        false -> binary:part(Bin, 0, Len)
+    end.
 
 is_alnum(C) ->
     (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z).
