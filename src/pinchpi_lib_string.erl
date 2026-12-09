@@ -26,7 +26,7 @@ dispatch(<<"strlen">>, [S]) when is_binary(S) ->
 dispatch(<<"strlen">>, [V]) when is_number(V) orelse is_boolean(V) orelse V =:= undefined ->
     {ok, byte_size(to_bin(V))};
 dispatch(<<"strtolower">>, [S]) when is_binary(S) ->
-    {ok, string:lowercase(S)};
+    {ok, pinchpi_lib:ascii_lower(S)};
 dispatch(<<"strtoupper">>, [S]) when is_binary(S) ->
     {ok, string:uppercase(S)};
 dispatch(<<"trim">>, [S]) ->

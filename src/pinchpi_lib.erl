@@ -983,7 +983,7 @@ has_class_prop(ClsName, Prop, Ctx) ->
 
 -spec has_builtin(binary()) -> boolean().
 has_builtin(Name) when is_binary(Name) ->
-    Lower = string:lowercase(Name),
+    Lower = ascii_lower(Name),
     pinchpi_lib_stream:is_stream_builtin(Lower) orelse
         lists:member(Lower, builtin_names()) orelse
         pinchpi_extension:has_function(active_extensions(), Lower).
@@ -1816,7 +1816,7 @@ register_builtins(Ctx) ->
 
 -spec ns_op(qualify | lookup, binary(), binary(), term()) -> term().
 ns_op(qualify, Name, <<>>, _) ->
-    string:trim(Name, leading, [$\\]);
+    trim_leading_bs(Name);
 ns_op(qualify, <<"\\", Rest/binary>>, _Ns, _) ->
     Rest;
 ns_op(qualify, Name, Ns, _) ->

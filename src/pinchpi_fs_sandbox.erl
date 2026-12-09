@@ -130,10 +130,30 @@ is_safe_pattern(Norm) ->
 
 -spec match_wildcard(binary(), binary()) -> boolean().
 match_wildcard(Path, Pattern) ->
-    Regex = wildcard_to_regex(Pattern, <<"^">>),
-    case re:run(Path, Regex, [{capture, none}]) of
-        match -> true;
-        nomatch -> false
+    Len = byte_size(Pattern),
+    case Len >= 3 andalso binary:part(Pattern, Len - 3, 3) =:= <<"/**">> of
+        true ->
+            Prefix = binary:part(Pattern, 0, Len - 2),
+            PrefixLen = byte_size(Prefix),
+            byte_size(Path) >= PrefixLen andalso binary:part(Path, 0, PrefixLen) =:= Prefix;
+        false ->
+            MP = cached_wildcard_mp(Pattern),
+            case re:run(Path, MP, [{capture, none}]) of
+                match -> true;
+                nomatch -> false
+            end
+    end.
+
+cached_wildcard_mp(Pattern) ->
+    Key = {pinchpi_wc_mp, Pattern},
+    case persistent_term:get(Key, undefined) of
+        undefined ->
+            Regex = wildcard_to_regex(Pattern, <<"^">>),
+            {ok, MP} = re:compile(Regex),
+            persistent_term:put(Key, MP),
+            MP;
+        MP ->
+            MP
     end.
 
 -spec wildcard_to_regex(binary(), binary()) -> binary().
