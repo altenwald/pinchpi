@@ -128,10 +128,17 @@ exec_in_ctx(AST, Ctx0, CleanupCtx, Opts, Mode) ->
                 ShutOut = run_shutdown_functions(Ctx3),
                 FinalOut = <<FinalOut0/binary, ShutOut/binary>>,
                 Ctx4 = flush_eval_stderr(Ctx3),
-                case maps:get(capture_stderr, Opts, false) of
-                    true ->
+                case {maps:get(capture_http, Opts, false), maps:get(capture_stderr, Opts, false)} of
+                    {true, _} ->
+                        HttpMeta = #{
+                            status => pinchpi_lib_sys:get_http_status(),
+                            headers => pinchpi_lib_sys:get_http_headers(),
+                            stderr => pinchpi_context:io_op(get_stderr, Ctx4)
+                        },
+                        {ok, FinalOut, HttpMeta, unwrap_val(Result)};
+                    {false, true} ->
                         {ok, FinalOut, pinchpi_context:io_op(get_stderr, Ctx4), unwrap_val(Result)};
-                    false ->
+                    {false, false} ->
                         {ok, FinalOut, unwrap_val(Result)}
                 end
         end

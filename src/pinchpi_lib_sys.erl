@@ -1,6 +1,6 @@
 -module(pinchpi_lib_sys).
 
--export([dispatch/2]).
+-export([dispatch/2, get_http_headers/0, get_http_status/0]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
 dispatch(<<"version_compare">>, [V1, V2 | Rest]) when is_binary(V1), is_binary(V2) ->
@@ -130,8 +130,10 @@ dispatch(<<"header">>, [Header | Rest]) when is_binary(Header) ->
         end,
     erlang:put(pinchpi_http_headers, Headers1),
     case Code of
-        undefined -> ok;
-        _ -> erlang:put(pinchpi_http_status, Code)
+        undefined ->
+            maybe_update_status_from_header(Header);
+        _ ->
+            erlang:put(pinchpi_http_status, Code)
     end,
     {ok, undefined};
 dispatch(<<"header_remove">>, []) ->
@@ -168,6 +170,32 @@ get_http_status() ->
         C when is_integer(C) -> C;
         _ -> 200
     end.
+
+maybe_update_status_from_header(Header) ->
+    case header_key(Header) of
+        <<"location">> ->
+            case get_http_status() of
+                200 -> erlang:put(pinchpi_http_status, 302);
+                _ -> ok
+            end;
+        _ ->
+            maybe_set_http_status_line(Header)
+    end.
+
+maybe_set_http_status_line(<<"HTTP/", _/binary>> = Header) ->
+    case binary:split(Header, <<" ">>, [global, trim_all]) of
+        [_, CodeBin | _] ->
+            try binary_to_integer(CodeBin) of
+                C when C >= 100, C =< 599 -> erlang:put(pinchpi_http_status, C);
+                _ -> ok
+            catch
+                _:_ -> ok
+            end;
+        _ ->
+            ok
+    end;
+maybe_set_http_status_line(_) ->
+    ok.
 
 header_key(Header) ->
     case binary:split(Header, <<":">>) of
