@@ -456,16 +456,7 @@ dispatch_ctx(<<"var_export">>, [Val, Ret], Ctx) ->
         false -> {ok, undefined, pinchpi_context:write_output(Ctx, Out)}
     end;
 dispatch_ctx(<<"is_callable">>, [Fn | _], Ctx) ->
-    Ok =
-        case Fn of
-            #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'} ->
-                true;
-            B when is_binary(B) ->
-                pinchpi_context:get_func(Ctx, B) =/= error orelse has_builtin(B);
-            _ ->
-                false
-        end,
-    {ok, Ok, Ctx};
+    {ok, is_callable_val(Fn, Ctx), Ctx};
 dispatch_ctx(
     <<"printf">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj | Args], Ctx
 ) ->
@@ -2400,3 +2391,32 @@ compute_dt_diff(DT1, DT2) ->
     Days = Diff div 86400,
     Rem = Diff rem 86400,
     {Days, Rem div 3600, (Rem rem 3600) div 60, Rem rem 60}.
+
+is_callable_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.Closure'}, _Ctx) ->
+    true;
+is_callable_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Ctx) ->
+    pinchpi_object:find_method(Cls, <<"__invoke">>, Ctx) =/= error;
+is_callable_val(#{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = Arr, Ctx) ->
+    case pinchpi_array:values(Arr) of
+        [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := Cls}, Method] when
+            is_binary(Method)
+        ->
+            has_class_callable(Cls, Method, <<"__call">>, Ctx);
+        [Cls, Method] when is_binary(Cls) andalso is_binary(Method) ->
+            has_class_callable(Cls, Method, <<"__callstatic">>, Ctx);
+        _ ->
+            false
+    end;
+is_callable_val(B, Ctx) when is_binary(B) ->
+    case binary:split(B, <<"::">>) of
+        [Cls, Method] ->
+            has_class_callable(Cls, Method, <<"__callstatic">>, Ctx);
+        [_] ->
+            pinchpi_context:get_func(Ctx, B) =/= error orelse has_builtin(B)
+    end;
+is_callable_val(_, _Ctx) ->
+    false.
+
+has_class_callable(Cls, Method, Fallback, Ctx) ->
+    pinchpi_object:find_method(Cls, Method, Ctx) =/= error orelse
+        pinchpi_object:find_method(Cls, Fallback, Ctx) =/= error.
