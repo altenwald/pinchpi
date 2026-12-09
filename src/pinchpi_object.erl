@@ -1851,7 +1851,7 @@ find_prop_def_owner(Cls, PropName, Ctx) ->
 maybe_destruct(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId} = Obj, Ctx
 ) when is_integer(ObjId), ObjId > 0 ->
-    case not obj_is_referenced(ObjId, Ctx) of
+    case has_pending_dtor(ObjId) andalso (not obj_is_referenced(ObjId, Ctx)) of
         true ->
             CtxOut = maybe_run_dtor(ObjId, Obj, Ctx),
             free_obj_id(ObjId),
@@ -1861,6 +1861,14 @@ maybe_destruct(
     end;
 maybe_destruct(_, Ctx) ->
     Ctx.
+
+has_pending_dtor(ObjId) ->
+    case erlang:get(pinchpi_destructors) of
+        Objs when is_list(Objs), Objs =/= [] ->
+            lists:any(fun(#{id := Id}) -> Id =:= ObjId end, Objs);
+        _ ->
+            false
+    end.
 
 maybe_run_dtor(ObjId, Obj, Ctx) ->
     case erlang:get(pinchpi_destructors) of
