@@ -103,27 +103,15 @@ list_to_php_array(Items) ->
     lists:foldl(fun(V, Acc) -> pinchpi_array:append(Acc, V) end, pinchpi_array:new(), Items).
 
 throw_lib_error(Cls, Msg, Ctx) ->
-    Arg = pinchpi_struct:ast(arg, #{
-        value => pinchpi_struct:ast(literal, #{value => Msg, kind => string})
-    }),
-    {ErrObj, Ctx1} = pinchpi_object:new_instance(Cls, [Arg], Ctx),
-    _ =
-        case ErrObj of
-            #{properties := Ref} ->
-                case pinchpi_context:read_heap(Ctx1, Ref) of
-                    {ok, Props} when is_map(Props) ->
-                        pinchpi_context:write_heap(
-                            Ctx1,
-                            Ref,
-                            Props#{<<"file">> => pinchpi_eval:current_file()}
-                        );
-                    _ ->
-                        ok
-                end;
-            _ ->
-                ok
-        end,
+    {ErrObj, Ctx1} = new_str_instance(Cls, Msg, Ctx),
+    _ = set_obj_prop(ErrObj, <<"file">>, pinchpi_eval:current_file(), Ctx1),
     {throw, ErrObj}.
+
+new_str_instance(Cls, Str, Ctx) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Str, kind => string})
+    }),
+    pinchpi_object:new_instance(Cls, [Arg], Ctx).
 
 format_eval_parse_err({syntax_error, _Line, Msg}) when is_binary(Msg) ->
     Msg;
@@ -237,6 +225,14 @@ dispatch_ctx(Name, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj | R
                 ),
                 Ctx}
     end;
+dispatch_ctx(Name, [Arr], Ctx) when
+    (Name =:= <<"implode">> orelse Name =:= <<"join">>) andalso is_map(Arr)
+->
+    {ok, implode_ctx(<<>>, Arr, Ctx), Ctx};
+dispatch_ctx(Name, [Sep, Arr], Ctx) when
+    (Name =:= <<"implode">> orelse Name =:= <<"join">>) andalso is_map(Arr)
+->
+    {ok, implode_ctx(pinchpi_eval:to_php_string(Sep), Arr, Ctx), Ctx};
 dispatch_ctx(<<"str_rot13">>, [S], Ctx) when is_binary(S) ->
     {ok, Res} = pinchpi_lib_string:dispatch(<<"str_rot13">>, [S]),
     {ok, Res, Ctx};
@@ -638,6 +634,30 @@ dispatch_ctx(<<"call_user_func_array">>, [Fn, Arr], Ctx) ->
     invoke_user_func(<<"call_user_func_array">>, Fn, pinchpi_array:values(Arr), Ctx);
 dispatch_ctx(<<"date_diff">>, [A, B], Ctx) ->
     php_date_diff(A, B, Ctx);
+dispatch_ctx(<<"date_create">>, Args, Ctx) ->
+    php_date_create(<<"DateTime">>, Args, Ctx);
+dispatch_ctx(<<"date_create_immutable">>, Args, Ctx) ->
+    php_date_create(<<"DateTimeImmutable">>, Args, Ctx);
+dispatch_ctx(<<"date_create_from_format">>, [Fmt, Str | Rest], Ctx) ->
+    php_date_create_from_format(<<"DateTime">>, Fmt, Str, Rest, Ctx);
+dispatch_ctx(<<"date_create_immutable_from_format">>, [Fmt, Str | Rest], Ctx) ->
+    php_date_create_from_format(<<"DateTimeImmutable">>, Fmt, Str, Rest, Ctx);
+dispatch_ctx(
+    <<"date_format">>, [#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, Fmt], Ctx
+) when
+    is_binary(Fmt)
+->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Fmt, kind => string})
+    }),
+    {Res, Ctx1} = pinchpi_object:call_method(Obj, <<"format">>, [Arg], false, Ctx),
+    {ok, Res, Ctx1};
+dispatch_ctx(<<"timezone_open">>, [Tz], Ctx) when is_binary(Tz) ->
+    Arg = pinchpi_struct:ast(arg, #{
+        value => pinchpi_struct:ast(literal, #{value => Tz, kind => string})
+    }),
+    {Obj, Ctx1} = pinchpi_object:new_instance(<<"DateTimeZone">>, [Arg], Ctx),
+    {ok, Obj, Ctx1};
 dispatch_ctx(<<"eval">>, [Code], Ctx) when is_binary(Code) ->
     PrevFile = pinchpi_eval:current_file(),
     LineBin = integer_to_binary(pinchpi_eval:current_line()),
@@ -832,12 +852,23 @@ dispatch_ctx(<<"getenv">>, [Name], Ctx) when is_binary(Name) ->
             error -> false
         end,
     {ok, Res, Ctx};
-dispatch_ctx(<<"json_encode">>, [Val], Ctx) ->
+dispatch_ctx(<<"json_encode">>, [Val | _], Ctx) ->
     {ok, pinchpi_lib_json:encode(Val, Ctx), Ctx};
 dispatch_ctx(<<"json_decode">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:decode(Bin, false, Ctx), Ctx};
-dispatch_ctx(<<"json_decode">>, [Bin, Assoc], Ctx) ->
-    {ok, pinchpi_lib_json:decode(Bin, to_bool(Assoc), Ctx), Ctx};
+dispatch_ctx(<<"json_decode">>, [Bin, Assoc | Rest], Ctx) ->
+    Flags =
+        case Rest of
+            [_Depth, F | _] when is_integer(F) -> F;
+            _ -> 0
+        end,
+    AsAssoc =
+        case Assoc of
+            true -> true;
+            undefined -> (Flags band 1) =/= 0;
+            _ -> to_bool(Assoc)
+        end,
+    {ok, pinchpi_lib_json:decode(Bin, AsAssoc, Ctx), Ctx};
 dispatch_ctx(<<"json_validate">>, [Bin], Ctx) ->
     {ok, pinchpi_lib_json:validate(Bin), Ctx};
 dispatch_ctx(Name, Args, Ctx) when Name =:= <<"exit">> orelse Name =:= <<"die">> ->
@@ -1592,11 +1623,60 @@ register_builtins(Ctx) ->
     }),
     WeakMapClass = pinchpi_struct:ast(class_def, #{name => <<"WeakMap">>}),
     DateTimeIface = pinchpi_struct:ast(interface_def, #{name => <<"DateTimeInterface">>}),
-    {ok, DtMembers} = pinchpi_parser:parse(
+    {ok, [#{members := TzMembers}]} = pinchpi_parser:parse(
         <<
-            "<?php "
-            "function __construct(string $datetime = 'now') { $this->__dt = $datetime; } "
-            "function diff(DateTimeInterface $target) { return date_diff($this, $target); }"
+            "<?php class DateTimeZone { "
+            "public const AFRICA = 1; "
+            "public const AMERICA = 2; "
+            "public const ANTARCTICA = 4; "
+            "public const ARCTIC = 8; "
+            "public const ASIA = 16; "
+            "public const ATLANTIC = 32; "
+            "public const AUSTRALIA = 64; "
+            "public const EUROPE = 128; "
+            "public const INDIAN = 256; "
+            "public const PACIFIC = 512; "
+            "public const UTC = 1024; "
+            "public const ALL = 2047; "
+            "public const ALL_WITH_BC = 4095; "
+            "public const PER_COUNTRY = 4096; "
+            "public function __construct(string $timezone) { $this->__tz = $timezone; } "
+            "public function getName(): string { return $this->__tz; } "
+            "public function getOffset(DateTimeInterface $datetime): int { "
+            "return timezone_offset_get($this, $datetime); } "
+            "public function getTransitions(int $begin = 0, int $end = 0) { "
+            "return timezone_transitions_get($this, $begin, $end); } "
+            "public function getLocation() { return []; } "
+            "public static function listIdentifiers("
+            "int $group = 2047, ?string $cc = null): array { "
+            "return timezone_identifiers_list($group, $cc); } "
+            "}"
+        >>
+    ),
+    DateTimeZoneClass = pinchpi_struct:ast(class_def, #{
+        name => <<"DateTimeZone">>, members => TzMembers
+    }),
+    {ok, [#{members := DtMembers}]} = pinchpi_parser:parse(
+        <<
+            "<?php class DateTime { "
+            "function __construct(string $datetime = 'now', ?DateTimeZone $timezone = null) { "
+            "$this->__dt = $datetime; "
+            "$this->__ts = ($datetime === 'now' || $datetime === '') ? time() "
+            ": (strtotime($datetime) ?: time()); "
+            "$this->__tz = $timezone ?? new DateTimeZone(date_default_timezone_get()); } "
+            "function format(string $format): string { return date($format, $this->__ts); } "
+            "function getTimestamp(): int { return $this->__ts; } "
+            "function getOffset(): int { return $this->__tz->getOffset($this); } "
+            "function getTimezone() { return $this->__tz; } "
+            "function setTimezone(DateTimeZone $timezone) { "
+            "$this->__tz = $timezone; return $this; } "
+            "function diff(DateTimeInterface $target) { return date_diff($this, $target); } "
+            "public static function createFromFormat("
+            "string $format, string $datetime, ?DateTimeZone $timezone = null) { "
+            "return static::class === 'DateTimeImmutable' "
+            "? date_create_immutable_from_format($format, $datetime, $timezone) "
+            ": date_create_from_format($format, $datetime, $timezone); } "
+            "}"
         >>
     ),
     DateTimeClass = pinchpi_struct:ast(class_def, #{
@@ -1608,6 +1688,108 @@ register_builtins(Ctx) ->
         members => DtMembers
     }),
     DateIntervalClass = pinchpi_struct:ast(class_def, #{name => <<"DateInterval">>}),
+    {ok, SplClasses} = pinchpi_parser:parse(
+        <<
+            "<?php "
+            "class SplFileInfo { "
+            "  public function __construct(string $filename) { $this->__p = $filename; } "
+            "  public function getPathname(): string { return $this->__p; } "
+            "  public function getFilename(): string { return basename($this->__p); } "
+            "  public function isDir(): bool { return is_dir($this->__p); } "
+            "  public function isFile(): bool { return is_file($this->__p); } "
+            "  public function __toString(): string { return $this->__p; } "
+            "} "
+            "class RecursiveDirectoryIterator implements Iterator { "
+            "  public const SKIP_DOTS = 4096; "
+            "  public const CURRENT_AS_PATHNAME = 32; "
+            "  public function __construct(string $dir, int $flags = 0) { "
+            "    $this->__dir = rtrim($dir, '/'); "
+            "    $this->__flags = $flags; "
+            "    $this->__idx = 0; "
+            "    $this->__entries = []; "
+            "    $items = scandir($this->__dir); "
+            "    if (is_array($items)) { "
+            "      foreach ($items as $it) { "
+            "        if ($it === '.' || $it === '..') continue; "
+            "        $this->__entries[] = $this->__dir . '/' . $it; "
+            "      } "
+            "    } "
+            "  } "
+            "  public function rewind(): void { $this->__idx = 0; } "
+            "  public function valid(): bool { "
+            "    return isset($this->__entries[$this->__idx]); "
+            "  } "
+            "  public function current(): mixed { "
+            "    $p = $this->__entries[$this->__idx]; "
+            "    return ($this->__flags & 32) ? $p : new SplFileInfo($p); "
+            "  } "
+            "  public function key(): mixed { return $this->__entries[$this->__idx]; } "
+            "  public function next(): void { $this->__idx++; } "
+            "  public function hasChildren(): bool { "
+            "    return is_dir($this->__entries[$this->__idx]); "
+            "  } "
+            "  public function getChildren(): RecursiveDirectoryIterator { "
+            "    $child = $this->__entries[$this->__idx]; "
+            "    return new RecursiveDirectoryIterator($child, $this->__flags); "
+            "  } "
+            "} "
+            "class RecursiveIteratorIterator implements Iterator { "
+            "  public const LEAVES_ONLY = 0; "
+            "  public const SELF_FIRST = 1; "
+            "  public const CHILD_FIRST = 2; "
+            "  public function __construct($it, int $mode = 0) { "
+            "    $this->__items = []; "
+            "    $this->__idx = 0; "
+            "    $this->collect($it, $mode); "
+            "  } "
+            "  private function collect($it, int $mode): void { "
+            "    for ($it->rewind(); $it->valid(); $it->next()) { "
+            "      $k = $it->key(); $v = $it->current(); "
+            "      if ($it->hasChildren()) { "
+            "        if ($mode === 1) { $this->__items[] = [$k, $v]; } "
+            "        $this->collect($it->getChildren(), $mode); "
+            "        if ($mode === 2) { $this->__items[] = [$k, $v]; } "
+            "      } else { "
+            "        $this->__items[] = [$k, $v]; "
+            "      } "
+            "    } "
+            "  } "
+            "  public function rewind(): void { $this->__idx = 0; } "
+            "  public function valid(): bool { "
+            "    return isset($this->__items[$this->__idx]); "
+            "  } "
+            "  public function current(): mixed { return $this->__items[$this->__idx][1]; } "
+            "  public function key(): mixed { return $this->__items[$this->__idx][0]; } "
+            "  public function next(): void { $this->__idx++; } "
+            "} "
+            "class RegexIterator implements Iterator { "
+            "  public const GET_MATCH = 1; "
+            "  public const ALL_MATCHES = 2; "
+            "  public const SPLIT = 3; "
+            "  public const REPLACE = 4; "
+            "  public function __construct(Iterator $it, string $pattern, int $mode = 0) { "
+            "    $this->__items = []; "
+            "    $this->__idx = 0; "
+            "    for ($it->rewind(); $it->valid(); $it->next()) { "
+            "      $k = $it->key(); $v = $it->current(); "
+            "      $s = is_object($v) && method_exists($v, '__toString') "
+            "        ? $v->__toString() : (string) $v; "
+            "      if (preg_match($pattern, $s, $m) === 1) { "
+            "        $this->__items[] = [$k, $mode === 1 ? $m : $v]; "
+            "      } "
+            "    } "
+            "  } "
+            "  public function rewind(): void { $this->__idx = 0; } "
+            "  public function valid(): bool { "
+            "    return isset($this->__items[$this->__idx]); "
+            "  } "
+            "  public function current(): mixed { return $this->__items[$this->__idx][1]; } "
+            "  public function key(): mixed { return $this->__items[$this->__idx][0]; } "
+            "  public function next(): void { $this->__idx++; } "
+            "} "
+            "class RecursiveRegexIterator extends RegexIterator {}"
+        >>
+    ),
     Ctx1 = pinchpi_context:register_class(Ctx, <<"stdClass">>, StdClass),
     Ctx1a = pinchpi_context:register_class(Ctx1, <<"ReflectionClass">>, RcClass),
     Ctx1a1 = pinchpi_context:register_class(Ctx1a, <<"ReflectionFunction">>, RfClass),
@@ -1630,10 +1812,18 @@ register_builtins(Ctx) ->
     Ctx1f = pinchpi_context:register_class(Ctx1e, <<"ArrayObject">>, ArrObjClass),
     Ctx1g = pinchpi_context:register_class(Ctx1f, <<"Generator">>, GenClass),
     Ctx1g0 = pinchpi_context:register_class(Ctx1g, <<"DateTimeInterface">>, DateTimeIface),
-    Ctx1g1 = pinchpi_context:register_class(Ctx1g0, <<"DateTime">>, DateTimeClass),
+    Ctx1g0b = pinchpi_context:register_class(Ctx1g0, <<"DateTimeZone">>, DateTimeZoneClass),
+    Ctx1g1 = pinchpi_context:register_class(Ctx1g0b, <<"DateTime">>, DateTimeClass),
     Ctx1g2 = pinchpi_context:register_class(Ctx1g1, <<"DateTimeImmutable">>, DateTimeImmClass),
     Ctx1g3 = pinchpi_context:register_class(Ctx1g2, <<"DateInterval">>, DateIntervalClass),
-    Ctx2a = pinchpi_context:register_class(Ctx1g3, <<"Throwable">>, Throwable),
+    Ctx1g4 = lists:foldl(
+        fun(#{name := CName} = CDef, AccCtx) ->
+            pinchpi_context:register_class(AccCtx, CName, CDef)
+        end,
+        Ctx1g3,
+        SplClasses
+    ),
+    Ctx2a = pinchpi_context:register_class(Ctx1g4, <<"Throwable">>, Throwable),
     StdIfaces = [
         <<"Traversable">>,
         <<"Iterator">>,
@@ -1789,6 +1979,49 @@ register_builtins(Ctx) ->
         {<<"PHP_URL_FRAGMENT">>, 7},
         {<<"DEBUG_BACKTRACE_PROVIDE_OBJECT">>, 1},
         {<<"DEBUG_BACKTRACE_IGNORE_ARGS">>, 2},
+        {<<"PREG_PATTERN_ORDER">>, 1},
+        {<<"PREG_SET_ORDER">>, 2},
+        {<<"PREG_OFFSET_CAPTURE">>, 256},
+        {<<"PREG_UNMATCHED_AS_NULL">>, 512},
+        {<<"PREG_SPLIT_NO_EMPTY">>, 1},
+        {<<"PREG_SPLIT_DELIM_CAPTURE">>, 2},
+        {<<"PREG_SPLIT_OFFSET_CAPTURE">>, 4},
+        {<<"PREG_GREP_INVERT">>, 1},
+        {<<"PASSWORD_DEFAULT">>, <<"2y">>},
+        {<<"PASSWORD_BCRYPT">>, <<"2y">>},
+        {<<"PASSWORD_ARGON2I">>, <<"argon2i">>},
+        {<<"PASSWORD_ARGON2ID">>, <<"argon2id">>},
+        {<<"PASSWORD_BCRYPT_DEFAULT_COST">>, 10},
+        {<<"JSON_ERROR_NONE">>, 0},
+        {<<"JSON_ERROR_DEPTH">>, 1},
+        {<<"JSON_ERROR_STATE_MISMATCH">>, 2},
+        {<<"JSON_ERROR_CTRL_CHAR">>, 3},
+        {<<"JSON_ERROR_SYNTAX">>, 4},
+        {<<"JSON_ERROR_UTF8">>, 5},
+        {<<"JSON_ERROR_RECURSION">>, 6},
+        {<<"JSON_ERROR_INF_OR_NAN">>, 7},
+        {<<"JSON_ERROR_UNSUPPORTED_TYPE">>, 8},
+        {<<"JSON_ERROR_INVALID_PROPERTY_NAME">>, 9},
+        {<<"JSON_ERROR_UTF16">>, 10},
+        {<<"JSON_HEX_TAG">>, 1},
+        {<<"JSON_HEX_AMP">>, 2},
+        {<<"JSON_HEX_APOS">>, 4},
+        {<<"JSON_HEX_QUOT">>, 8},
+        {<<"JSON_FORCE_OBJECT">>, 16},
+        {<<"JSON_NUMERIC_CHECK">>, 32},
+        {<<"JSON_UNESCAPED_SLASHES">>, 64},
+        {<<"JSON_PRETTY_PRINT">>, 128},
+        {<<"JSON_UNESCAPED_UNICODE">>, 256},
+        {<<"JSON_PARTIAL_OUTPUT_ON_ERROR">>, 512},
+        {<<"JSON_PRESERVE_ZERO_FRACTION">>, 1024},
+        {<<"JSON_UNESCAPED_LINE_TERMINATORS">>, 2048},
+        {<<"JSON_THROW_ON_ERROR">>, 4194304},
+        {<<"JSON_OBJECT_AS_ARRAY">>, 1},
+        {<<"JSON_BIGINT_AS_STRING">>, 2},
+        {<<"JSON_INVALID_UTF8_IGNORE">>, 1048576},
+        {<<"JSON_INVALID_UTF8_SUBSTITUTE">>, 2097152},
+        {<<"ARRAY_FILTER_USE_BOTH">>, 1},
+        {<<"ARRAY_FILTER_USE_KEY">>, 2},
         {<<"CASE_LOWER">>, 0},
         {<<"PHP_OUTPUT_HANDLER_WRITE">>, 0},
         {<<"PHP_OUTPUT_HANDLER_CONT">>, 0},
@@ -1942,6 +2175,21 @@ do_sprintf(Fmt, Args, Ctx) ->
     catch
         error:{value_error, Msg} -> throw_lib_error(<<"ValueError">>, Msg, Ctx)
     end.
+
+implode_ctx(Sep, Arr, Ctx) ->
+    Vals = [
+        pinchpi_eval:to_php_string(deref_if_ref(Ctx, V))
+     || V <- pinchpi_array:values(Arr)
+    ],
+    iolist_to_binary(lists:join(Sep, Vals)).
+
+deref_if_ref(Ctx, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'} = Ref) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, Val} -> deref_if_ref(Ctx, Val);
+        error -> undefined
+    end;
+deref_if_ref(_Ctx, V) ->
+    V.
 
 ob_handler_name(undefined) ->
     <<"default output handler">>;
@@ -2379,6 +2627,138 @@ php_date_diff(
     {ok, Obj, Ctx};
 php_date_diff(_, _, Ctx) ->
     {ok, false, Ctx}.
+
+php_date_create(Cls, Args, Ctx) ->
+    Dt =
+        case Args of
+            [D | _] when is_binary(D) -> D;
+            _ -> <<"now">>
+        end,
+    {Obj, Ctx1} = new_str_instance(Cls, Dt, Ctx),
+    maybe_set_tz(Obj, Args, Ctx1),
+    {ok, Obj, Ctx1}.
+
+php_date_create_from_format(Cls, Fmt, Str, Rest, Ctx) when
+    is_binary(Fmt), is_binary(Str)
+->
+    case parse_datetime_format(Fmt, Str) of
+        {ok, IsoDt} ->
+            {Obj, Ctx1} = new_str_instance(Cls, IsoDt, Ctx),
+            maybe_set_tz(Obj, [Str | Rest], Ctx1),
+            {ok, Obj, Ctx1};
+        error ->
+            {ok, false, Ctx}
+    end;
+php_date_create_from_format(_Cls, _Fmt, _Str, _Rest, Ctx) ->
+    {ok, false, Ctx}.
+
+parse_datetime_format(Fmt, Str) ->
+    {Regex, Keys} = build_dt_format_regex(Fmt, <<>>, []),
+    case re:run(Str, <<"^", Regex/binary, "$">>, [{capture, all_but_first, binary}]) of
+        {match, Captures} when length(Captures) =:= length(Keys) ->
+            Fields = maps:from_list(lists:zip(Keys, Captures)),
+            format_dt_fields(Fields);
+        _ ->
+            error
+    end.
+
+build_dt_format_regex(<<>>, AccRe, AccKeys) ->
+    {AccRe, lists:reverse(AccKeys)};
+build_dt_format_regex(<<"\\", C:8, Rest/binary>>, AccRe, AccKeys) ->
+    Esc = escape_re_char(C),
+    build_dt_format_regex(Rest, <<AccRe/binary, Esc/binary>>, AccKeys);
+build_dt_format_regex(<<C:8, Rest/binary>>, AccRe, AccKeys) when
+    C =:= $!; C =:= $|; C =:= $+
+->
+    build_dt_format_regex(Rest, AccRe, AccKeys);
+build_dt_format_regex(<<C:8, Rest/binary>>, AccRe, AccKeys) ->
+    case dt_token_pattern(C) of
+        {Key, Pat} ->
+            build_dt_format_regex(Rest, <<AccRe/binary, "(", Pat/binary, ")">>, [Key | AccKeys]);
+        literal ->
+            Esc = escape_re_char(C),
+            build_dt_format_regex(Rest, <<AccRe/binary, Esc/binary>>, AccKeys)
+    end.
+
+dt_token_pattern($Y) -> {year, <<"[0-9]{4}">>};
+dt_token_pattern($y) -> {year2, <<"[0-9]{2}">>};
+dt_token_pattern($m) -> {month, <<"[0-9]{2}">>};
+dt_token_pattern($n) -> {month, <<"[0-9]{1,2}">>};
+dt_token_pattern($d) -> {day, <<"[0-9]{2}">>};
+dt_token_pattern($j) -> {day, <<"[0-9]{1,2}">>};
+dt_token_pattern($H) -> {hour, <<"[0-9]{2}">>};
+dt_token_pattern($G) -> {hour, <<"[0-9]{1,2}">>};
+dt_token_pattern($i) -> {minute, <<"[0-9]{2}">>};
+dt_token_pattern($s) -> {second, <<"[0-9]{2}">>};
+dt_token_pattern($U) -> {unix, <<"-?[0-9]+">>};
+dt_token_pattern($P) -> {tz, <<"[+-][0-9]{2}:[0-9]{2}">>};
+dt_token_pattern($O) -> {tz, <<"[+-][0-9]{4}">>};
+dt_token_pattern(_) -> literal.
+
+escape_re_char(C) when
+    C =:= $.;
+    C =:= $^;
+    C =:= $$;
+    C =:= $*;
+    C =:= $+;
+    C =:= $?;
+    C =:= $(;
+    C =:= $);
+    C =:= $[;
+    C =:= $];
+    C =:= ${;
+    C =:= $};
+    C =:= $|;
+    C =:= $\\
+->
+    <<$\\, C>>;
+escape_re_char(C) ->
+    <<C>>.
+
+format_dt_fields(#{unix := UBin}) ->
+    Ts = binary_to_integer(UBin),
+    {{Y, M, D}, {H, Mi, S}} = calendar:gregorian_seconds_to_datetime(Ts + 62167219200),
+    {ok, fmt_iso_dt(Y, M, D, H, Mi, S)};
+format_dt_fields(Fields) ->
+    Y =
+        case Fields of
+            #{year := YB} ->
+                binary_to_integer(YB);
+            #{year2 := Y2B} ->
+                Y2 = binary_to_integer(Y2B),
+                case Y2 >= 70 of
+                    true -> 1900 + Y2;
+                    false -> 2000 + Y2
+                end;
+            _ ->
+                1970
+        end,
+    M = binary_to_integer(maps:get(month, Fields, <<"1">>)),
+    D = binary_to_integer(maps:get(day, Fields, <<"1">>)),
+    H = binary_to_integer(maps:get(hour, Fields, <<"0">>)),
+    Mi = binary_to_integer(maps:get(minute, Fields, <<"0">>)),
+    S = binary_to_integer(maps:get(second, Fields, <<"0">>)),
+    {ok, fmt_iso_dt(Y, M, D, H, Mi, S)}.
+
+fmt_iso_dt(Y, M, D, H, Mi, S) ->
+    iolist_to_binary(
+        io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B", [Y, M, D, H, Mi, S])
+    ).
+
+maybe_set_tz(Obj, [_, TzObj | _], Ctx) when is_map(TzObj) ->
+    set_obj_prop(Obj, <<"__tz">>, TzObj, Ctx);
+maybe_set_tz(_, _, _) ->
+    ok.
+
+set_obj_prop(#{properties := Ref}, Key, Val, Ctx) ->
+    case pinchpi_context:read_heap(Ctx, Ref) of
+        {ok, Props} when is_map(Props) ->
+            pinchpi_context:write_heap(Ctx, Ref, Props#{Key => Val});
+        _ ->
+            ok
+    end;
+set_obj_prop(_, _, _, _) ->
+    ok.
 
 get_dt_str(Ref, Ctx) ->
     case pinchpi_context:read_heap(Ctx, Ref) of

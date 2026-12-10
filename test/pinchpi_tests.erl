@@ -4,4 +4,4 @@
 
 version_test() ->
     ok = application:load(pinchpi),
-    ?assertEqual(<<"0.1.0">>, pinchpi:version()).
+    ?assertEqual(<<"1.0.0">>, pinchpi:version()).

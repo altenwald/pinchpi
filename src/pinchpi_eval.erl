@@ -4255,8 +4255,42 @@ eval_binop_checked(Op, LVal, RVal, Ctx) when Op =:= '<<' orelse Op =:= '>>' ->
                     {eval_binop(Op, LVal, RVal), Ctx}
             end
     end;
+eval_binop_checked(
+    '===',
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = L,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = R,
+    Ctx
+) ->
+    {strict_eq_val(L, R, Ctx), Ctx};
+eval_binop_checked(
+    '!==',
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = L,
+    #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'} = R,
+    Ctx
+) ->
+    {not strict_eq_val(L, R, Ctx), Ctx};
 eval_binop_checked(Op, LVal, RVal, Ctx) ->
     eval_checked_binop(Op, LVal, RVal, Ctx).
+
+strict_eq_val(L0, R0, Ctx) ->
+    L = deref_val(L0, Ctx),
+    R = deref_val(R0, Ctx),
+    case {L, R} of
+        {
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'},
+            #{'__struct__' := 'Elixir.PinchPi.Runtime.Array'}
+        } ->
+            strict_eq_pairs(pinchpi_array:to_list(L), pinchpi_array:to_list(R), Ctx);
+        _ ->
+            eval_binop('===', L, R)
+    end.
+
+strict_eq_pairs([], [], _Ctx) ->
+    true;
+strict_eq_pairs([{K1, V1} | T1], [{K2, V2} | T2], Ctx) when K1 =:= K2 ->
+    strict_eq_val(V1, V2, Ctx) andalso strict_eq_pairs(T1, T2, Ctx);
+strict_eq_pairs(_, _, _Ctx) ->
+    false.
 
 unsupported_binop_error(Op, LVal, RVal, Ctx) ->
     T1 = php_type_name(LVal),

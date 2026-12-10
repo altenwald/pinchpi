@@ -225,7 +225,15 @@ schema('Elixir.PinchPi.Runtime.Object') ->
 schema('Elixir.PinchPi.Runtime.MemRef') ->
     {ok, #{id => 0}};
 schema('Elixir.PinchPi.Runtime.Closure') ->
-    {ok, #{params => [], use_vars => [], env => #{}, body => [], static => false, line => 1}};
+    {ok, #{
+        params => [],
+        use_vars => [],
+        env => #{},
+        body => [],
+        static => false,
+        line => 1,
+        scope_class => undefined
+    }};
 schema('Elixir.PinchPi.Runtime.Resource') ->
     {ok, #{type => undefined, handle => undefined}};
 schema('Elixir.PinchPi.Runtime.PhpEnum') ->

@@ -2,6 +2,8 @@
 
 -export([
     dispatch/2,
+    str_replace_with_count/3,
+    parse_str/1,
     explode/2,
     implode/2,
     sprintf/2,
@@ -9,18 +11,18 @@
 ]).
 
 -spec dispatch(binary(), [term()]) -> {ok, term()} | error.
-dispatch(<<"urldecode">>, [S]) when is_binary(S) ->
-    {ok, php_urldecode(S, true)};
-dispatch(<<"urlencode">>, [S]) when is_binary(S) ->
-    {ok, php_urlencode(S, urlencode)};
+dispatch(<<"urldecode">>, [S]) ->
+    {ok, php_urldecode(pinchpi_eval:to_php_string(S), true)};
+dispatch(<<"urlencode">>, [S]) ->
+    {ok, php_urlencode(pinchpi_eval:to_php_string(S), urlencode)};
 dispatch(<<"parse_url">>, [Url]) ->
     {ok, php_parse_url(pinchpi_eval:to_php_string(Url), undefined)};
 dispatch(<<"parse_url">>, [Url, Comp]) ->
     {ok, php_parse_url(pinchpi_eval:to_php_string(Url), to_int(Comp))};
-dispatch(<<"rawurldecode">>, [S]) when is_binary(S) ->
-    {ok, php_urldecode(S, false)};
-dispatch(<<"rawurlencode">>, [S]) when is_binary(S) ->
-    {ok, php_urlencode(S, raw)};
+dispatch(<<"rawurldecode">>, [S]) ->
+    {ok, php_urldecode(pinchpi_eval:to_php_string(S), false)};
+dispatch(<<"rawurlencode">>, [S]) ->
+    {ok, php_urlencode(pinchpi_eval:to_php_string(S), raw)};
 dispatch(<<"strlen">>, [S]) when is_binary(S) ->
     {ok, byte_size(S)};
 dispatch(<<"strlen">>, [V]) when is_number(V) orelse is_boolean(V) orelse V =:= undefined ->
@@ -99,18 +101,9 @@ dispatch(<<"str_ends_with">>, [Hay0, Suffix0]) ->
     HaySz = byte_size(Hay),
     SufSz = byte_size(Suffix),
     {ok, HaySz >= SufSz andalso binary:part(Hay, HaySz - SufSz, SufSz) =:= Suffix};
-dispatch(<<"str_replace">>, [Search, Replace, Subject]) when
-    is_binary(Search) andalso is_binary(Replace) andalso is_binary(Subject)
-->
-    {ok, binary:replace(Subject, Search, Replace, [global])};
-dispatch(<<"str_replace">>, [Search, Replace, Subject]) when is_binary(Subject) ->
-    Searches = [to_bin(V) || V <- pinchpi_array:values(Search)],
-    Replaces =
-        case pinchpi_struct:is_struct(Replace, 'Elixir.PinchPi.Runtime.Array') of
-            true -> [to_bin(V) || V <- pinchpi_array:values(Replace)];
-            false -> lists:duplicate(length(Searches), to_bin(Replace))
-        end,
-    {ok, apply_str_replace(Searches, Replaces, Subject)};
+dispatch(<<"str_replace">>, [Search, Replace, Subject | _]) ->
+    {Res, _Count} = str_replace_with_count(Search, Replace, Subject),
+    {ok, Res};
 dispatch(<<"explode">>, [Sep, S]) ->
     {ok, explode(pinchpi_eval:to_php_string(Sep), pinchpi_eval:to_php_string(S))};
 dispatch(<<"explode">>, [Sep, S, Limit]) ->
@@ -227,7 +220,13 @@ dispatch(<<"html_entity_decode">>, [Str, Flags, Enc]) when
 ->
     {ok, do_html_decode(Str, Flags, Enc)};
 dispatch(<<"htmlspecialchars">>, [Str | Rest]) when is_binary(Str) ->
-    {ok, do_htmlspecialchars(Str, opt_int_arg(Rest, 11))};
+    Flags = opt_int_arg(Rest, 11),
+    DoubleEncode =
+        case Rest of
+            [_, _, false | _] -> false;
+            _ -> true
+        end,
+    {ok, do_htmlspecialchars(Str, Flags, DoubleEncode)};
 dispatch(<<"htmlspecialchars_decode">>, [Str | Rest]) when is_binary(Str) ->
     {ok, do_htmlspecialchars_decode(Str, opt_int_arg(Rest, 11))};
 dispatch(<<"strip_tags">>, [Str | Rest]) when is_binary(Str) ->
@@ -328,7 +327,7 @@ dispatch(<<"number_format">>, [Num | Rest]) when is_number(Num) ->
         end,
     {ok, do_number_format(float(Num), max(0, Dec), DecPt, ThouSep)};
 dispatch(<<"addcslashes">>, [Str, Chars]) when is_binary(Str) andalso is_binary(Chars) ->
-    {ok, esc_char_set(Str, binary_to_list(Chars))};
+    {ok, esc_char_set(Str, expand_cslashes_range(binary_to_list(Chars)))};
 dispatch(<<"stripcslashes">>, [Str]) when is_binary(Str) ->
     {ok, do_stripcslashes(Str, <<>>)};
 dispatch(<<"escapeshellarg">>, [Str]) when is_binary(Str) ->
@@ -827,23 +826,51 @@ to_float_val(F) when is_float(F) -> F;
 to_float_val(I) when is_integer(I) -> float(I);
 to_float_val(_) -> 0.0.
 
--spec apply_str_replace([binary()], [binary()], binary()) -> binary().
-apply_str_replace([], _Replaces, Subj) ->
-    Subj;
-apply_str_replace([S | Ss], [R | Rs], Subj) ->
-    Subj1 =
-        case S of
-            <<>> -> Subj;
-            _ -> binary:replace(Subj, S, R, [global])
-        end,
-    apply_str_replace(Ss, Rs, Subj1);
-apply_str_replace([S | Ss], [], Subj) ->
-    Subj1 =
-        case S of
-            <<>> -> Subj;
-            _ -> binary:replace(Subj, S, <<>>, [global])
-        end,
-    apply_str_replace(Ss, [], Subj1).
+-spec str_replace_with_count(term(), term(), term()) -> {term(), non_neg_integer()}.
+str_replace_with_count(Search, Replace, Subject) ->
+    case pinchpi_struct:is_struct(Subject, 'Elixir.PinchPi.Runtime.Array') of
+        true ->
+            {Pairs, Total} = lists:mapfoldl(
+                fun({K, V}, Acc) ->
+                    {V1, C} = str_replace_with_count(Search, Replace, V),
+                    {{K, V1}, Acc + C}
+                end,
+                0,
+                pinchpi_array:to_list(Subject)
+            ),
+            {pinchpi_array:from_list(Pairs), Total};
+        false ->
+            SubjBin = to_bin(Subject),
+            case pinchpi_struct:is_struct(Search, 'Elixir.PinchPi.Runtime.Array') of
+                true ->
+                    Searches = [to_bin(V) || V <- pinchpi_array:values(Search)],
+                    Replaces =
+                        case pinchpi_struct:is_struct(Replace, 'Elixir.PinchPi.Runtime.Array') of
+                            true -> [to_bin(V) || V <- pinchpi_array:values(Replace)];
+                            false -> lists:duplicate(length(Searches), to_bin(Replace))
+                        end,
+                    apply_str_replace_count(Searches, Replaces, SubjBin, 0);
+                false ->
+                    replace_bin_count(to_bin(Search), to_bin(Replace), SubjBin)
+            end
+    end.
+
+replace_bin_count(<<>>, _Replace, Subj) ->
+    {Subj, 0};
+replace_bin_count(Search, Replace, Subj) ->
+    case binary:matches(Subj, Search) of
+        [] -> {Subj, 0};
+        Matches -> {binary:replace(Subj, Search, Replace, [global]), length(Matches)}
+    end.
+
+apply_str_replace_count([], _Replaces, Subj, Acc) ->
+    {Subj, Acc};
+apply_str_replace_count([S | Ss], [R | Rs], Subj, Acc) ->
+    {Subj1, C} = replace_bin_count(S, R, Subj),
+    apply_str_replace_count(Ss, Rs, Subj1, Acc + C);
+apply_str_replace_count([S | Ss], [], Subj, Acc) ->
+    {Subj1, C} = replace_bin_count(S, <<>>, Subj),
+    apply_str_replace_count(Ss, [], Subj1, Acc + C).
 
 -spec php_str_pad(binary(), integer(), binary(), integer()) -> binary().
 php_str_pad(S, Len, Pad, Type) ->
@@ -983,6 +1010,44 @@ php_urldecode(<<$%, H1, H2, Rest/binary>>, PlusAsSpace) ->
     end;
 php_urldecode(<<C, Rest/binary>>, PlusAsSpace) ->
     <<C, (php_urldecode(Rest, PlusAsSpace))/binary>>.
+
+-spec parse_str(binary()) -> pinchpi_array:php_array().
+parse_str(<<>>) ->
+    pinchpi_array:new();
+parse_str(Query) ->
+    Pairs = binary:split(Query, <<"&">>, [global, trim_all]),
+    lists:foldl(fun parse_str_pair/2, pinchpi_array:new(), Pairs).
+
+parse_str_pair(Pair, Acc) ->
+    {RawKey, RawVal} =
+        case binary:split(Pair, <<"=">>) of
+            [K, V] -> {K, V};
+            [K] -> {K, <<>>}
+        end,
+    Key = php_urldecode(RawKey, true),
+    Val = php_urldecode(RawVal, true),
+    case binary:split(Key, <<"[">>) of
+        [Base, Rest] ->
+            put_bracket_param(Acc, Base, Rest, Val);
+        _ ->
+            pinchpi_array:put(Acc, Key, Val)
+    end.
+
+put_bracket_param(Acc, Base, <<"]">>, Val) ->
+    pinchpi_array:put(Acc, Base, pinchpi_array:append(ensure_array_at(Acc, Base), Val));
+put_bracket_param(Acc, Base, Rest, Val) ->
+    case binary:split(Rest, <<"]">>) of
+        [Sub, <<>>] ->
+            pinchpi_array:put(Acc, Base, pinchpi_array:put(ensure_array_at(Acc, Base), Sub, Val));
+        _ ->
+            pinchpi_array:put(Acc, <<Base/binary, "[", Rest/binary>>, Val)
+    end.
+
+ensure_array_at(Acc, Base) ->
+    case pinchpi_array:find(Acc, Base) of
+        {ok, A} when is_map(A) -> A;
+        _ -> pinchpi_array:new()
+    end.
 
 php_strtok(Bin, Tok) ->
     Set = maps:from_keys(binary_to_list(Tok), true),
@@ -1174,8 +1239,21 @@ to_bin(Other) -> pinchpi_eval:to_php_string(Other).
 opt_int_arg([N | _], _Def) when is_integer(N) -> N;
 opt_int_arg(_, Def) -> Def.
 
-do_htmlspecialchars(Str, Flags) ->
-    S1 = binary:replace(Str, <<"&">>, <<"&amp;">>, [global]),
+do_htmlspecialchars(Str, Flags, DoubleEncode) ->
+    S1 =
+        case DoubleEncode of
+            true ->
+                binary:replace(Str, <<"&">>, <<"&amp;">>, [global]);
+            false ->
+                iolist_to_binary(
+                    re:replace(
+                        Str,
+                        <<"&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]+|#x[0-9a-fA-F]+);)">>,
+                        <<"&amp;">>,
+                        [global, {return, binary}]
+                    )
+                )
+        end,
     S2 = binary:replace(S1, <<"<">>, <<"&lt;">>, [global]),
     S3 = binary:replace(S2, <<">">>, <<"&gt;">>, [global]),
     S4 =
@@ -1493,7 +1571,11 @@ do_number_format(Num, Dec, DecPt, ThouSep) ->
             true -> <<"-">>;
             false -> <<>>
         end,
-    Formatted = iolist_to_binary(io_lib:format("~.*f", [Dec, abs(Num)])),
+    Formatted =
+        case Dec of
+            0 -> integer_to_binary(round(abs(Num)));
+            _ -> iolist_to_binary(io_lib:format("~.*f", [Dec, abs(Num)]))
+        end,
     {IntPart, DecPart} =
         case binary:split(Formatted, <<".">>) of
             [I, D] -> {I, <<DecPt/binary, D/binary>>};
@@ -1513,6 +1595,13 @@ group_rev_threes(L, Acc) when length(L) =< 3 ->
     [list_to_binary(lists:reverse(L)) | Acc];
 group_rev_threes([A, B, C | Rest], Acc) ->
     group_rev_threes(Rest, [list_to_binary([C, B, A]) | Acc]).
+
+expand_cslashes_range([]) ->
+    [];
+expand_cslashes_range([Start, $., $., End | Rest]) when Start =< End ->
+    lists:seq(Start, End) ++ expand_cslashes_range(Rest);
+expand_cslashes_range([C | Rest]) ->
+    [C | expand_cslashes_range(Rest)].
 
 esc_char_set(Str, Set) ->
     iolist_to_binary([

@@ -4,56 +4,89 @@
 
 # PinchPi
 
-**PinchPi** is a **PHP 8** interpreter written in pure **Erlang/OTP** for the **BEAM** virtual machine.
-
-It is the clean-slate successor to `ephp`, redesigned from the ground up for **Erlang/OTP 28+** and seamless **Elixir** interoperability.
-
----
-
-## Key Design Goals
-
-- **PHP 8 Target:** Built for modern PHP 8 syntax and semantics (typed properties, union/intersection types, `match`, nullsafe `?->`, named arguments, arrow functions, attributes `#[...]`, enums, and `Throwable` error hierarchy).
-- **Elixir-Friendly Structs:** Internal AST nodes and runtime values use Erlang maps with `'__struct__'` keys instead of legacy `#record{}` tuples, making them first-class structs when inspected or pattern-matched from Elixir.
-- **Stateful Lexer + `yecc` Parser:** A dedicated stateful binary lexer (handling HTML/PHP mode switching, heredocs, nowdocs, and string interpolation) paired with a clean `yecc` grammar.
-- **OTP 28+ Native Core:** Zero external runtime dependencies in the core, leveraging OTP 28+ primitives including the native `json` module.
-
----
+A **PHP 8** interpreter written in pure **Erlang/OTP** for the **BEAM** virtual machine, with no external runtime dependencies.
 
 ## Requirements
 
-- **Erlang/OTP 28** or later (tested on OTP 29)
-- **`rebar3`**
+- **Erlang/OTP 28** or later
+- **`rebar3`** (or **Mix** for Elixir projects)
 
----
+## Installation
 
-## Build & Test
+### Erlang (`rebar.config`)
+
+```erlang
+{deps, [
+    {pinchpi, "1.0.0"}
+]}.
+```
+
+### Elixir (`mix.exs`)
+
+```elixir
+def deps do
+  [
+    {:pinchpi, "~> 1.0"}
+  ]
+end
+```
+
+## Quick Start
+
+### Erlang
+
+```erlang
+{ok, Output, ReturnVal} = pinchpi:eval(<<"<?php echo 'Hello, ' . (1 + 2); return 42;">>).
+%% Output = <<"Hello, 3">>, ReturnVal = 42
+```
+
+### Elixir
+
+```elixir
+{:ok, output, return_val} = :pinchpi.eval("<?php echo 'Hello, ' . (1 + 2); return 42;")
+# output = "Hello, 3", return_val = 42
+```
+
+### Passing HTTP / Request Context
+
+```erlang
+{ok, Body, Meta, _Res} = pinchpi:eval_http(Code, #{
+    cwd => <<"/var/www/app">>,
+    filename => <<"/var/www/app/index.php">>,
+    include_paths => [<<"/var/www/app/**">>],
+    get => #{<<"page">> => <<"1">>},
+    server => #{<<"REQUEST_URI">> => <<"/?page=1">>}
+}).
+%% Meta = #{status => 200, headers => [...], stderr => <<...>>}
+```
+
+## Core API
+
+| Function | Purpose |
+| --- | --- |
+| `pinchpi:eval/1,2` | Evaluate PHP source synchronously; returns `{ok, Output, ReturnVal}` or `{error, Reason}`. |
+| `pinchpi:eval_io/2` | Like `eval/2`, also capturing stderr: `{ok, Output, Stderr, ReturnVal}`. |
+| `pinchpi:eval_http/2` | Evaluate PHP and return HTTP metadata: `{ok, Output, #{status, headers, stderr}, ReturnVal}`. |
+| `pinchpi:snapshot/1,2` | Execute bootstrap PHP code and capture a reusable VM snapshot. |
+| `pinchpi:eval_snapshot/2,3` | Run entry PHP code against a previously captured snapshot. |
+| `pinchpi:eval_snapshot_http/3` | Run entry PHP code against a snapshot with HTTP metadata capture. |
+| `pinchpi:start/1,2`, `await/1,2`, `stop/1` | Run an evaluation asynchronously under `pinchpi_eval_sup`. |
+
+## Documentation
+
+- [Architecture & Design](docs/architecture.md) — Lexer/parser pipeline, Elixir-compatible runtime structs, AST caching, and snapshots.
+- [Memory Model](docs/memory.md) — Heap allocation, copy-on-write arrays, references, and destructors.
+- [Sandbox, Options & Extensions](docs/sandbox.md) — Evaluation options, filesystem sandbox (`pinchpi_fs`), and native Erlang extensions (`pinchpi_extension`).
+
+## Development
 
 ```sh
 rebar3 compile
 rebar3 eunit
+rebar3 check   # erlfmt, elvis, xref, prisma, eunit, cover, hex outdated
+rebar3 fmt     # format with erlfmt
 ```
-
-Run the full quality gate (`erlfmt`, `elvis`, `xref`, `prisma`, `eunit`, `cover`, `hex outdated`):
-
-```sh
-rebar3 check
-```
-
-Format code with `erlfmt`:
-
-```sh
-rebar3 fmt
-```
-
----
-
-## Status
-
-PinchPi is currently in active early development (project bootstrap and architecture phase).
-The legacy `ephp` project remains available for PHP 5.x compatibility until PinchPi reaches feature parity.
-
----
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE).

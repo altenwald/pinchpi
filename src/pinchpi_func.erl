@@ -43,13 +43,24 @@ make_closure(
         {#{}, Ctx},
         UseVars
     ),
+    Env1 =
+        case Static of
+            false ->
+                case pinchpi_context:get_var(Ctx, <<"this">>) of
+                    undefined -> Env;
+                    ThisVal -> maps:merge(#{<<"this">> => ThisVal}, Env)
+                end;
+            true ->
+                Env
+        end,
     Closure = pinchpi_struct:runtime(closure, #{
         params => Params,
         use_vars => UseVars,
         body => Body,
         static => Static,
         line => Line,
-        env => Env
+        env => Env1,
+        scope_class => pinchpi_context:get_current_class(Ctx)
     }),
     {Closure, Ctx1}.
 
@@ -72,7 +83,8 @@ make_arrow(
         env => Env,
         body => Expr,
         static => Static,
-        line => Line
+        line => Line,
+        scope_class => pinchpi_context:get_current_class(Ctx)
     }).
 
 -spec call(term(), [pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
@@ -84,22 +96,36 @@ call(<<"settype">>, [VarArg, TypeArg], Ctx) ->
             error -> {false, Ctx1}
         end
     end);
-call(<<"array_walk">>, [ArrArg, CbArg], Ctx) ->
-    eval_no_throw([ArrArg, CbArg], Ctx, fun([{_, Arr}, {_, Cb}], Ctx1) ->
+call(<<"array_walk">>, [ArrArg, CbArg | Rest], Ctx) ->
+    eval_no_throw([ArrArg, CbArg | Rest], Ctx, fun([{_, Arr}, {_, Cb} | Extra], Ctx1) ->
         with_call_stack(<<"array_walk">>, pinchpi_eval:current_line(), [Arr, Cb], fun() ->
-            walk_array_items(pinchpi_array:to_list(Arr), Cb, Ctx1)
+            walk_array_items(pinchpi_array:to_list(Arr), Cb, Extra, false, Ctx1)
         end)
     end);
-call(Name, [PatArg, SubjArg, MatchesArg | _], Ctx) when
+call(<<"array_walk_recursive">>, [ArrArg, CbArg | Rest], Ctx) ->
+    eval_no_throw([ArrArg, CbArg | Rest], Ctx, fun([{_, Arr}, {_, Cb} | Extra], Ctx1) ->
+        with_call_stack(<<"array_walk_recursive">>, pinchpi_eval:current_line(), [Arr, Cb], fun() ->
+            walk_array_items(pinchpi_array:to_list(Arr), Cb, Extra, true, Ctx1)
+        end)
+    end);
+call(Name, [PatArg, SubjArg, MatchesArg | RestArgs], Ctx) when
     Name =:= <<"preg_match">> orelse Name =:= <<"preg_match_all">>
 ->
-    eval_no_throw([PatArg, SubjArg], Ctx, fun([{_, Pat}, {_, Subj}], Ctx1) ->
+    ExtraArgs = lists:sublist(RestArgs, 2),
+    eval_no_throw([PatArg, SubjArg | ExtraArgs], Ctx, fun(Evaled, Ctx1) ->
+        [{_, Pat}, {_, Subj} | ExtraVals] = Evaled,
+        {Flags, Offset} =
+            case ExtraVals of
+                [{_, F}, {_, O}] -> {to_int_val(F), to_int_val(O)};
+                [{_, F}] -> {to_int_val(F), 0};
+                [] -> {0, 0}
+            end,
         {Ret, Matches} =
             case {Name, is_binary(Pat), is_binary(Subj)} of
                 {<<"preg_match">>, true, true} ->
-                    pinchpi_lib_pcre:preg_match_with_matches(Pat, Subj);
+                    pinchpi_lib_pcre:preg_match_with_matches(Pat, Subj, Flags, Offset);
                 {<<"preg_match_all">>, true, true} ->
-                    pinchpi_lib_pcre:preg_match_all_with_matches(Pat, Subj);
+                    pinchpi_lib_pcre:preg_match_all_with_matches(Pat, Subj, Flags, Offset);
                 _ ->
                     {false, pinchpi_array:new()}
             end,
@@ -109,6 +135,16 @@ call(<<"preg_replace">>, [PatArg, RepArg, SubjArg, _LimArg, CountArg | _], Ctx) 
     eval_no_throw([PatArg, RepArg, SubjArg], Ctx, fun([{_, P}, {_, R}, {_, S}], Ctx1) ->
         {Res, Cnt} = pinchpi_lib_pcre:preg_replace_with_count(P, R, S),
         {Res, maybe_update_var(CountArg, Cnt, Ctx1)}
+    end);
+call(<<"str_replace">>, [SearchArg, RepArg, SubjArg, CountArg | _], Ctx) ->
+    eval_no_throw([SearchArg, RepArg, SubjArg], Ctx, fun([{_, S}, {_, R}, {_, Subj}], Ctx1) ->
+        {Res, Cnt} = pinchpi_lib_string:str_replace_with_count(S, R, Subj),
+        {Res, maybe_update_var(CountArg, Cnt, Ctx1)}
+    end);
+call(<<"parse_str">>, [StrArg, ResArg | _], Ctx) ->
+    eval_no_throw([StrArg], Ctx, fun([{_, S}], Ctx1) ->
+        Parsed = pinchpi_lib_string:parse_str(pinchpi_eval:to_php_string(S)),
+        {undefined, maybe_update_var(ResArg, Parsed, Ctx1)}
     end);
 call(<<"usort">>, [FirstArg, CmpArg], Ctx) ->
     eval_no_throw([FirstArg, CmpArg], Ctx, fun([{_, Arr}, {_, Cmp}], Ctx1) ->
@@ -182,35 +218,47 @@ call(CalleeNode, ArgNodes, Ctx) ->
 
 %% Internal helpers
 
-walk_array_items([], _Cb, Ctx) ->
+walk_array_items([], _Cb, _Extra, _Rec, Ctx) ->
     {true, Ctx};
-walk_array_items([{K, V} | Rest], Cb, Ctx) ->
+walk_array_items([{K, V} | Rest], Cb, Extra, true = Rec, Ctx) ->
+    case pinchpi_struct:is_struct(V, 'Elixir.PinchPi.Runtime.Array') of
+        true ->
+            walk_continue(
+                walk_array_items(pinchpi_array:to_list(V), Cb, Extra, Rec, Ctx),
+                Rest,
+                Cb,
+                Extra,
+                Rec
+            );
+        false ->
+            walk_array_leaf(K, V, Rest, Cb, Extra, Rec, Ctx)
+    end;
+walk_array_items([{K, V} | Rest], Cb, Extra, Rec, Ctx) ->
+    walk_array_leaf(K, V, Rest, Cb, Extra, Rec, Ctx).
+
+walk_array_leaf(K, V, Rest, Cb, Extra, Rec, Ctx) ->
+    CallArgs = [{undefined, V}, {undefined, K}] ++ [{undefined, E} || {_, E} <- Extra],
     Res = with_internal_call(fun() ->
-        invoke_callable(Cb, [{undefined, V}, {undefined, K}], Ctx)
+        invoke_callable(Cb, CallArgs, Ctx)
     end),
-    case Res of
-        {{throw, _} = Sig, Ctx1} -> {Sig, Ctx1};
-        {_, Ctx1} -> walk_array_items(Rest, Cb, Ctx1)
-    end.
+    walk_continue(Res, Rest, Cb, Extra, Rec).
+
+walk_continue({{throw, _} = Sig, Ctx1}, _Rest, _Cb, _Extra, _Rec) ->
+    {Sig, Ctx1};
+walk_continue({_, Ctx1}, Rest, Cb, Extra, Rec) ->
+    walk_array_items(Rest, Cb, Extra, Rec, Ctx1).
 
 -spec maybe_update_var(pinchpi_struct:struct_map(), term(), pinchpi_context:ctx()) ->
     pinchpi_context:ctx().
-maybe_update_var(
-    #{
-        '__struct__' := 'Elixir.PinchPi.AST.Arg',
-        value := #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName}
-    },
-    Val,
-    Ctx
-) ->
+maybe_update_var(#{'__struct__' := 'Elixir.PinchPi.AST.Arg', value := Expr}, Val, Ctx) ->
+    write_lvalue(Expr, Val, Ctx);
+maybe_update_var(_, _, Ctx) ->
+    Ctx.
+
+write_lvalue(#{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := VarName}, Val, Ctx) ->
     pinchpi_context:set_var(Ctx, VarName, Val);
-maybe_update_var(
-    #{
-        '__struct__' := 'Elixir.PinchPi.AST.Arg',
-        value := #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}
-    },
-    Val,
-    Ctx
+write_lvalue(
+    #{'__struct__' := 'Elixir.PinchPi.AST.PropAccess', target := Target, prop := Prop}, Val, Ctx
 ) when is_binary(Prop) ->
     case pinchpi_eval:eval_expr(Target, Ctx) of
         {{throw, _}, Ctx1} ->
@@ -219,7 +267,26 @@ maybe_update_var(
             {_, Ctx2} = pinchpi_object:set_prop(Obj, Prop, Val, Ctx1),
             Ctx2
     end;
-maybe_update_var(_, _, Ctx) ->
+write_lvalue(
+    #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target, index := IdxExpr},
+    Val,
+    Ctx
+) when IdxExpr =/= undefined ->
+    case pinchpi_eval:eval_expr(Target, Ctx) of
+        {{throw, _}, Ctx1} ->
+            Ctx1;
+        {Arr0, Ctx1} ->
+            Arr =
+                case pinchpi_struct:is_struct(Arr0, 'Elixir.PinchPi.Runtime.Array') of
+                    true -> Arr0;
+                    false -> pinchpi_array:new()
+                end,
+            case pinchpi_eval:eval_expr(IdxExpr, Ctx1) of
+                {{throw, _}, Ctx2} -> Ctx2;
+                {Key, Ctx2} -> write_lvalue(Target, pinchpi_array:put(Arr, Key, Val), Ctx2)
+            end
+    end;
+write_lvalue(_, _, Ctx) ->
     Ctx.
 
 -spec invoke_callable(term(), [{binary() | undefined, term()}], pinchpi_context:ctx()) ->
@@ -238,11 +305,18 @@ do_invoke_callable(
         params := Params,
         env := Env,
         body := Body
-    },
+    } = Closure,
     EvalArgs,
     Ctx
 ) ->
-    invoke_body(Params, Env, Body, EvalArgs, Ctx);
+    PrevClass = pinchpi_context:get_current_class(Ctx),
+    Ctx1 =
+        case maps:get(scope_class, Closure, undefined) of
+            undefined -> Ctx;
+            ScopeClass -> pinchpi_context:set_current_class(Ctx, ScopeClass)
+        end,
+    {Res, Ctx2} = invoke_body(Params, Env, Body, EvalArgs, Ctx1),
+    {Res, pinchpi_context:set_current_class(Ctx2, PrevClass)};
 do_invoke_callable(#{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} = Obj, EvalArgs, Ctx) ->
     {PosArgs, _Named} = split_args(EvalArgs),
     ArgNodes = [
@@ -933,3 +1007,13 @@ coerce_single_type(_, Orig, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'} =
     end;
 coerce_single_type(_, _, _, _) ->
     error.
+
+to_int_val(I) when is_integer(I) -> I;
+to_int_val(F) when is_float(F) -> trunc(F);
+to_int_val(B) when is_binary(B) ->
+    case string:to_integer(B) of
+        {I, _} -> I;
+        _ -> 0
+    end;
+to_int_val(_) ->
+    0.

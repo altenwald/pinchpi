@@ -30,8 +30,17 @@ has_yield(_) ->
 
 -spec create(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
     {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
-create(Body, GenCtx) ->
-    Pid = spawn_link(fun() -> gen_entry(Body, GenCtx) end),
+create(Body, GenCtx0) ->
+    GenCtx = pinchpi_context:io_op(promote_heap, GenCtx0),
+    PdictCopy = [
+        {K, V}
+     || {K, V} <- erlang:get(),
+        is_pdict_inherited(K)
+    ],
+    Pid = spawn_link(fun() ->
+        lists:foreach(fun({K, V}) -> erlang:put(K, V) end, PdictCopy),
+        gen_entry(Body, GenCtx)
+    end),
     State = #{
         <<"__gen_pid">> => Pid,
         <<"__gen_started">> => false,
@@ -48,6 +57,11 @@ create(Body, GenCtx) ->
         id => maps:get(id, Ref)
     }),
     {Obj, GenCtx}.
+
+is_pdict_inherited({R, _}) when is_reference(R) -> false;
+is_pdict_inherited(pinchpi_gen_parent) -> false;
+is_pdict_inherited(pinchpi_gen_idx) -> false;
+is_pdict_inherited(_) -> true.
 
 gen_entry(Body, GenCtx) ->
     receive

@@ -3,7 +3,9 @@
 -export([
     dispatch_ctx/3,
     preg_match_with_matches/2,
+    preg_match_with_matches/4,
     preg_match_all_with_matches/2,
+    preg_match_all_with_matches/4,
     preg_replace_with_count/3
 ]).
 
@@ -49,36 +51,51 @@ dispatch_ctx(_, _, _Ctx) ->
 
 -spec preg_match_with_matches(binary(), binary()) -> {0 | 1 | false, pinchpi_array:php_array()}.
 preg_match_with_matches(Pattern, Subject) ->
-    {Regex, Opts} = parse_pcre(Pattern),
-    try re:compile(Regex, Opts) of
-        {ok, MP} ->
-            case re:run(Subject, MP, [{capture, all, binary}]) of
-                {match, Captured} ->
-                    Arr0 = list_to_php_array(Captured),
-                    {namelist, Names} = re:inspect(MP, namelist),
-                    Arr = add_named_captures(Names, Subject, MP, Arr0),
-                    {1, Arr};
-                nomatch ->
-                    {0, pinchpi_array:new()}
-            end;
-        {error, _} ->
-            {false, pinchpi_array:new()}
-    catch
-        _:_ -> {false, pinchpi_array:new()}
-    end.
+    preg_match_with_matches(Pattern, Subject, 0, 0).
+
+-spec preg_match_with_matches(binary(), binary(), integer(), integer()) ->
+    {0 | 1 | false, pinchpi_array:php_array()}.
+preg_match_with_matches(Pattern, Subject, Flags, Offset) ->
+    run_preg_match(single, Pattern, Subject, Flags, Offset).
 
 -spec preg_match_all_with_matches(binary(), binary()) ->
     {non_neg_integer() | false, pinchpi_array:php_array()}.
 preg_match_all_with_matches(Pattern, Subject) ->
+    preg_match_all_with_matches(Pattern, Subject, 0, 0).
+
+-spec preg_match_all_with_matches(binary(), binary(), integer(), integer()) ->
+    {non_neg_integer() | false, pinchpi_array:php_array()}.
+preg_match_all_with_matches(Pattern, Subject, Flags, Offset) ->
+    run_preg_match(global, Pattern, Subject, Flags, Offset).
+
+run_preg_match(Mode, Pattern, Subject, Flags, Offset) ->
+    Len = byte_size(Subject),
+    EffOffset =
+        case Offset < 0 of
+            true -> max(0, Len + Offset);
+            false -> Offset
+        end,
+    case EffOffset > Len of
+        true ->
+            {0, pinchpi_array:new()};
+        false ->
+            compile_and_run_preg(Mode, Pattern, Subject, Flags, EffOffset)
+    end.
+
+compile_and_run_preg(Mode, Pattern, Subject, Flags, EffOffset) ->
     {Regex, Opts} = parse_pcre(Pattern),
     try re:compile(Regex, Opts) of
         {ok, MP} ->
-            case re:run(Subject, MP, [global, {capture, all, binary}]) of
-                {match, MatchList} ->
-                    Arr0 = cols_to_php_array(transpose_matches(MatchList)),
-                    {namelist, Names} = re:inspect(MP, namelist),
-                    Arr = add_named_captures_all(Names, Subject, MP, Arr0),
-                    {length(MatchList), Arr};
+            CapType = capture_type(Flags),
+            BaseOpts = [{offset, EffOffset}, {capture, all, CapType}],
+            RunOpts =
+                case Mode of
+                    global -> [global | BaseOpts];
+                    single -> BaseOpts
+                end,
+            case re:run(Subject, MP, RunOpts) of
+                {match, MatchData} ->
+                    handle_preg_match(Mode, MatchData, Subject, MP, Flags, EffOffset);
                 nomatch ->
                     {0, pinchpi_array:new()}
             end;
@@ -88,26 +105,66 @@ preg_match_all_with_matches(Pattern, Subject) ->
         _:_ -> {false, pinchpi_array:new()}
     end.
 
-add_named_captures([], _Subject, _MP, Arr) ->
+capture_type(Flags) when (Flags band 256) =/= 0 -> index;
+capture_type(Flags) when (Flags band 512) =/= 0 -> index;
+capture_type(_Flags) -> binary.
+
+handle_preg_match(single, Captured, Subject, MP, Flags, EffOffset) ->
+    Formatted = format_capture_row(Captured, Subject, Flags),
+    Arr0 = list_to_php_array(Formatted),
+    {namelist, Names} = re:inspect(MP, namelist),
+    Arr = add_named_captures(Names, Subject, MP, Flags, EffOffset, Arr0),
+    {1, Arr};
+handle_preg_match(global, MatchList, Subject, MP, Flags, EffOffset) ->
+    FormattedRows = [format_capture_row(Row, Subject, Flags) || Row <- MatchList],
+    Arr0 = cols_to_php_array(transpose_matches(FormattedRows)),
+    {namelist, Names} = re:inspect(MP, namelist),
+    Arr = add_named_captures_all(Names, Subject, MP, Flags, EffOffset, Arr0),
+    {length(MatchList), Arr}.
+
+format_capture_row(Row, Subject, Flags) ->
+    [format_capture_item(Item, Subject, Flags) || Item <- Row].
+
+format_capture_item(Bin, _Subject, _Flags) when is_binary(Bin) ->
+    Bin;
+format_capture_item({Start, Len}, Subject, Flags) ->
+    HasOffset = (Flags band 256) =/= 0,
+    NullUnmatched = (Flags band 512) =/= 0,
+    Val =
+        case Start < 0 of
+            true when NullUnmatched -> undefined;
+            true -> <<>>;
+            false -> binary:part(Subject, Start, Len)
+        end,
+    case HasOffset of
+        true -> list_to_php_array([Val, Start]);
+        false -> Val
+    end.
+
+add_named_captures([], _Subject, _MP, _Flags, _EffOffset, Arr) ->
     Arr;
-add_named_captures(Names, Subject, MP, Arr) ->
-    case re:run(Subject, MP, [{capture, Names, binary}]) of
+add_named_captures(Names, Subject, MP, Flags, EffOffset, Arr) ->
+    CapType = capture_type(Flags),
+    case re:run(Subject, MP, [{offset, EffOffset}, {capture, Names, CapType}]) of
         {match, NamedVals} ->
+            Formatted = format_capture_row(NamedVals, Subject, Flags),
             lists:foldl(
                 fun({Name, Val}, Acc) -> pinchpi_array:put(Acc, Name, Val) end,
                 Arr,
-                lists:zip(Names, NamedVals)
+                lists:zip(Names, Formatted)
             );
         _ ->
             Arr
     end.
 
-add_named_captures_all([], _Subject, _MP, Arr) ->
+add_named_captures_all([], _Subject, _MP, _Flags, _EffOffset, Arr) ->
     Arr;
-add_named_captures_all(Names, Subject, MP, Arr) ->
-    case re:run(Subject, MP, [global, {capture, Names, binary}]) of
+add_named_captures_all(Names, Subject, MP, Flags, EffOffset, Arr) ->
+    CapType = capture_type(Flags),
+    case re:run(Subject, MP, [global, {offset, EffOffset}, {capture, Names, CapType}]) of
         {match, NamedRows} ->
-            Cols = transpose_matches(NamedRows),
+            FormattedRows = [format_capture_row(Row, Subject, Flags) || Row <- NamedRows],
+            Cols = transpose_matches(FormattedRows),
             lists:foldl(
                 fun({Name, Col}, Acc) ->
                     pinchpi_array:put(Acc, Name, list_to_php_array(Col))
@@ -223,7 +280,8 @@ replace_n_times(Subject, Regex, Opts, ErlRep, N) ->
 
 convert_backrefs(Rep) ->
     R1 = binary:replace(Rep, <<"\\">>, <<"\\\\">>, [global]),
-    R2 = re:replace(R1, <<"\\$\\{([0-9]+)\\}">>, <<"\\\\\\1">>, [global, {return, binary}]),
+    R1b = binary:replace(R1, <<"&">>, <<"\\&">>, [global]),
+    R2 = re:replace(R1b, <<"\\$\\{([0-9]+)\\}">>, <<"\\\\\\1">>, [global, {return, binary}]),
     re:replace(R2, <<"\\$([0-9]+)">>, <<"\\\\\\1">>, [global, {return, binary}]).
 
 preg_replace_cb(

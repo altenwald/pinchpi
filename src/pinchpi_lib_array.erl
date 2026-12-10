@@ -39,7 +39,7 @@ dispatch(<<"array_slice">>, [Arr, Offset], Ctx) when is_integer(Offset) ->
     {ok, array_slice(Arr, Offset, undefined), Ctx};
 dispatch(<<"array_slice">>, [Arr, Offset, Len], Ctx) when is_integer(Offset) ->
     {ok, array_slice(Arr, Offset, Len), Ctx};
-dispatch(<<"array_unique">>, [Arr], Ctx) ->
+dispatch(<<"array_unique">>, [Arr | _], Ctx) ->
     {ok, array_unique(Arr), Ctx};
 dispatch(<<"array_search">>, [Needle, Arr], Ctx) ->
     {ok, array_search(Needle, Arr, false), Ctx};
@@ -184,8 +184,13 @@ dispatch(<<"array_filter">>, [Arr], Ctx) ->
     ),
     {ok, Res, Ctx};
 dispatch(<<"array_filter">>, [Arr, Fn], Ctx) ->
-    fold_arr(
+    dispatch(<<"array_filter">>, [Arr, Fn, 0], Ctx);
+dispatch(<<"array_filter">>, [Arr, undefined, _Mode], Ctx) ->
+    dispatch(<<"array_filter">>, [Arr], Ctx);
+dispatch(<<"array_filter">>, [Arr, Fn, Mode], Ctx) ->
+    fold_arr_mode(
         Fn,
+        Mode,
         fun(K, V, Res, Acc) ->
             case is_truthy(Res) of
                 true -> [{K, V} | Acc];
@@ -308,8 +313,17 @@ mutate_array(<<"array_pop">>, [Arr]) ->
     case lists:reverse(pinchpi_array:to_list(Arr)) of
         [] ->
             {undefined, Arr};
-        [{K, V} | _] ->
-            {V, pinchpi_array:delete(Arr, K)}
+        [{K, V} | RestRev] ->
+            Arr1 = pinchpi_array:delete(Arr, K),
+            NewNext = lists:foldl(
+                fun
+                    ({IK, _}, Max) when is_integer(IK), IK >= Max -> IK + 1;
+                    (_, Max) -> Max
+                end,
+                0,
+                RestRev
+            ),
+            {V, Arr1#{next_index := NewNext}}
     end;
 mutate_array(<<"array_shift">>, [Arr]) ->
     case pinchpi_array:to_list(Arr) of
@@ -531,9 +545,18 @@ php_range(_, _, _) ->
     pinchpi_context:ctx()
 ) -> {ok, pinchpi_array:php_array(), pinchpi_context:ctx()}.
 fold_arr(Fn, CombineFun, Arr, Ctx) ->
+    fold_arr_mode(Fn, 0, CombineFun, Arr, Ctx).
+
+fold_arr_mode(Fn, Mode, CombineFun, Arr, Ctx) ->
     {Pairs, Ctx1} = lists:foldl(
         fun({K, V}, {Acc, CurCtx}) ->
-            {Res, NextCtx} = pinchpi_func:invoke_callable(Fn, [{undefined, V}], CurCtx),
+            CallArgs =
+                case Mode of
+                    1 -> [{undefined, V}, {undefined, K}];
+                    2 -> [{undefined, K}];
+                    _ -> [{undefined, V}]
+                end,
+            {Res, NextCtx} = pinchpi_func:invoke_callable(Fn, CallArgs, CurCtx),
             {CombineFun(K, V, Res, Acc), NextCtx}
         end,
         {[], Ctx},

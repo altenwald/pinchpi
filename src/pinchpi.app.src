@@ -1,6 +1,6 @@
 {application, pinchpi, [
     {description, "PHP 8 interpreter in Erlang/OTP for the BEAM"},
-    {vsn, "0.1.0"},
+    {vsn, "1.0.0"},
     {registered, [pinchpi_sup, pinchpi_eval_sup]},
     {mod, {pinchpi_app, []}},
     {applications, [

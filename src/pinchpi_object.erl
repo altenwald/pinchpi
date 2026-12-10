@@ -290,7 +290,14 @@ call_method(
     Ctx
 ) ->
     TargetCls = resolve_private_dispatch_class(ClassName, MethodName, Ctx),
-    invoke_in_class(TargetCls, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
+    case TargetCls =:= ClassName of
+        true ->
+            invoke_in_class(TargetCls, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx);
+        false ->
+            invoke_in_class_called(
+                TargetCls, ClassName, MethodName, #{<<"this">> => Obj}, ArgNodes, Ctx
+            )
+    end;
 call_method(
     #{'__struct__' := 'Elixir.PinchPi.Runtime.Closure', params := P, env := Env, body := Body} =
         Closure,
@@ -544,6 +551,9 @@ invoke_in_class(<<"ArrayObject">>, MethodName, Env, ArgNodes, Ctx) ->
     Args = [V || {_, V} <- EvalArgs],
     pinchpi_spl:invoke_array_obj(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
 invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
+    invoke_in_class_called(ClassName, ClassName, MethodName, Env, ArgNodes, Ctx0).
+
+invoke_in_class_called(ClassName, CalledClass, MethodName, Env, ArgNodes, Ctx0) ->
     {_, Ctx} = try_autoload(ClassName, Ctx0),
     case find_method_owner(ClassName, MethodName, Ctx) of
         {ok,
@@ -587,7 +597,7 @@ invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx0) ->
                             {Sig, Ctx1};
                         error ->
                             run_checked_method(
-                                ClassName,
+                                CalledClass,
                                 OwnerClass,
                                 MethodName,
                                 Params,
@@ -1916,34 +1926,58 @@ free_obj_id(ObjId) ->
 
 obj_is_referenced(ObjId, Ctx) ->
     StaticVals = [V || {{pinchpi_static_prop, _, _}, {ok, V}} <- erlang:get()],
-    has_obj_id(ObjId, pinchpi_context:io_op(runtime_roots, Ctx)) orelse
-        has_obj_id(ObjId, StaticVals).
+    Roots = [pinchpi_context:io_op(runtime_roots, Ctx), StaticVals],
+    {Found, _} = has_obj_id(ObjId, Roots, Ctx, #{}),
+    Found.
 
-has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}) ->
-    true;
-has_obj_id(_ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'}) ->
-    false;
-has_obj_id(_ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef'}) ->
-    false;
-has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems}) ->
-    has_obj_id_map(ObjId, maps:iterator(Elems));
-has_obj_id(ObjId, Map) when is_map(Map) ->
-    has_obj_id_map(ObjId, maps:iterator(Map));
-has_obj_id(ObjId, List) when is_list(List) ->
-    lists:any(fun(E) -> has_obj_id(ObjId, E) end, List);
-has_obj_id(ObjId, Tuple) when is_tuple(Tuple) ->
-    has_obj_id(ObjId, tuple_to_list(Tuple));
-has_obj_id(_, _) ->
-    false.
+has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', id := ObjId}, _Ctx, Vis) ->
+    {true, Vis};
+has_obj_id(
+    ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Ctx, Vis
+) ->
+    has_obj_id(ObjId, Ref, Ctx, Vis);
+has_obj_id(_ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object'}, _Ctx, Vis) ->
+    {false, Vis};
+has_obj_id(
+    ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.MemRef', id := RefId} = Ref, Ctx, Vis
+) ->
+    case maps:is_key(RefId, Vis) of
+        true ->
+            {false, Vis};
+        false ->
+            Vis1 = Vis#{RefId => true},
+            case pinchpi_context:read_heap(Ctx, Ref) of
+                {ok, HeapVal} -> has_obj_id(ObjId, HeapVal, Ctx, Vis1);
+                _ -> {false, Vis1}
+            end
+    end;
+has_obj_id(ObjId, #{'__struct__' := 'Elixir.PinchPi.Runtime.Array', elements := Elems}, Ctx, Vis) ->
+    has_obj_id_map(ObjId, maps:iterator(Elems), Ctx, Vis);
+has_obj_id(ObjId, Map, Ctx, Vis) when is_map(Map) ->
+    has_obj_id_map(ObjId, maps:iterator(Map), Ctx, Vis);
+has_obj_id(ObjId, List, Ctx, Vis) when is_list(List) ->
+    has_obj_id_list(ObjId, List, Ctx, Vis);
+has_obj_id(ObjId, Tuple, Ctx, Vis) when is_tuple(Tuple) ->
+    has_obj_id_list(ObjId, tuple_to_list(Tuple), Ctx, Vis);
+has_obj_id(_, _, _Ctx, Vis) ->
+    {false, Vis}.
 
-has_obj_id_map(ObjId, Iter) ->
+has_obj_id_list(_ObjId, [], _Ctx, Vis) ->
+    {false, Vis};
+has_obj_id_list(ObjId, [H | T], Ctx, Vis) ->
+    case has_obj_id(ObjId, H, Ctx, Vis) of
+        {true, Vis1} -> {true, Vis1};
+        {false, Vis1} -> has_obj_id_list(ObjId, T, Ctx, Vis1)
+    end.
+
+has_obj_id_map(ObjId, Iter, Ctx, Vis) ->
     case maps:next(Iter) of
         none ->
-            false;
+            {false, Vis};
         {_K, V, Next} ->
-            case has_obj_id(ObjId, V) of
-                true -> true;
-                false -> has_obj_id_map(ObjId, Next)
+            case has_obj_id(ObjId, V, Ctx, Vis) of
+                {true, Vis1} -> {true, Vis1};
+                {false, Vis1} -> has_obj_id_map(ObjId, Next, Ctx, Vis1)
             end
     end.
 
@@ -1997,7 +2031,7 @@ run_std_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
                             {Sig, Ctx1};
                         error ->
                             run_std_ctor_with_args(
-                                OwnerClass, Obj, MethodDef, Params, Body, EvalArgs, Ctx1
+                                ClassName, OwnerClass, Obj, MethodDef, Params, Body, EvalArgs, Ctx1
                             )
                     end;
                 {error, VisStr} ->
@@ -2010,24 +2044,29 @@ run_std_constructor(#{name := ClassName}, Obj, ArgNodes, Ctx) ->
             {Obj, Ctx}
     end.
 
-run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) ->
+run_checked_ctor(ClassName, OwnerClass, Obj, Params, Body, EvalArgs, Ctx) ->
     PlainArgs = [V || {_, V} <- EvalArgs],
-    with_current_method(
-        <<OwnerClass/binary, "::__construct">>,
-        fun() ->
-            pinchpi_func:with_call_stack(
-                <<OwnerClass/binary, "->__construct">>,
-                pinchpi_eval:current_line(),
-                PlainArgs,
-                fun() -> invoke_ctor_body(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) end
-            )
-        end
-    ).
+    PrevCalled = erlang:put(pinchpi_called_class, ClassName),
+    try
+        with_current_method(
+            <<OwnerClass/binary, "::__construct">>,
+            fun() ->
+                pinchpi_func:with_call_stack(
+                    <<OwnerClass/binary, "->__construct">>,
+                    pinchpi_eval:current_line(),
+                    PlainArgs,
+                    fun() -> invoke_ctor_body(OwnerClass, Obj, Params, Body, EvalArgs, Ctx) end
+                )
+            end
+        )
+    after
+        erlang:put(pinchpi_called_class, PrevCalled)
+    end.
 
-run_std_ctor_with_args(OwnerClass, Obj, MethodDef, Params, Body, EvalArgs, Ctx1) ->
+run_std_ctor_with_args(ClassName, OwnerClass, Obj, MethodDef, Params, Body, EvalArgs, Ctx1) ->
     Ctx2 = promote_params(Params, EvalArgs, Obj, Ctx1),
     with_def_line(maps:get(line, MethodDef, undefined), fun() ->
-        run_checked_ctor(OwnerClass, Obj, Params, Body, EvalArgs, Ctx2)
+        run_checked_ctor(ClassName, OwnerClass, Obj, Params, Body, EvalArgs, Ctx2)
     end).
 
 with_def_line(DefLine, Fun) ->

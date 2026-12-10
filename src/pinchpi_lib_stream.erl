@@ -587,8 +587,16 @@ dispatch(<<"file_exists">>, [Path], Ctx) when is_binary(Path) ->
             obd_bool_op(<<"file_exists">>, Path, Ctx, fun filelib:is_file/1);
         false ->
             case is_local_test_file(Path) andalso filelib:is_regular(resolve_disk_path(Path)) of
-                true -> {ok, true, Ctx};
-                false -> check_fs_regular(Path, Ctx)
+                true ->
+                    {ok, true, Ctx};
+                false ->
+                    case check_fs_regular(Path, Ctx) of
+                        {ok, true, Ctx1} ->
+                            {ok, true, Ctx1};
+                        {ok, false, Ctx1} ->
+                            {FsMod, FsOpts} = fs_cfg(Ctx1),
+                            {ok, pinchpi_fs:is_dir(FsMod, Path, FsOpts), Ctx1}
+                    end
             end
     end;
 dispatch(<<"is_file">>, [Path], Ctx) when is_binary(Path) ->
@@ -624,7 +632,7 @@ dispatch(_, _, Ctx) ->
 
 -spec check_fs_regular(binary(), pinchpi_context:ctx()) -> {ok, boolean(), pinchpi_context:ctx()}.
 check_fs_regular(Path, Ctx) ->
-    case pinchpi_context:resolve_include(Ctx, include, Path) of
+    case pinchpi_context:resolve_include(Ctx, stat, Path) of
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             {ok, pinchpi_fs:is_regular(FsMod, NormPath, FsOpts), Ctx1};
         _ ->
@@ -632,8 +640,8 @@ check_fs_regular(Path, Ctx) ->
     end.
 
 -spec fs_cfg(pinchpi_context:ctx()) -> {module(), map()}.
-fs_cfg(_Ctx) ->
-    {pinchpi_fs_sandbox, #{}}.
+fs_cfg(Ctx) ->
+    pinchpi_context:io_op(get_fs, Ctx).
 
 -spec read_stdin_req(term(), term(), pinchpi_context:ctx()) -> {ok, term(), pinchpi_context:ctx()}.
 read_stdin_req(Req, EofVal, Ctx) ->
@@ -730,7 +738,7 @@ resolve_disk_path(Path) ->
     end.
 
 open_sandbox_stream(Path, Mode, Ctx) ->
-    case pinchpi_context:resolve_include(Ctx, include, Path) of
+    case pinchpi_context:resolve_include(Ctx, stat, Path) of
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             case pinchpi_fs:read_file(FsMod, NormPath, FsOpts) of
                 {ok, Bin} -> open_mem_stream(Bin, Mode, Ctx1);
@@ -741,7 +749,7 @@ open_sandbox_stream(Path, Mode, Ctx) ->
     end.
 
 read_sandbox_file(Path, Ctx) ->
-    case pinchpi_context:resolve_include(Ctx, include, Path) of
+    case pinchpi_context:resolve_include(Ctx, stat, Path) of
         {ok, NormPath, FsMod, FsOpts, Ctx1} ->
             read_file_result(pinchpi_fs:read_file(FsMod, NormPath, FsOpts), Ctx1);
         _ ->

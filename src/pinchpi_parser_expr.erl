@@ -100,9 +100,11 @@ parse_prefix([{t_yield, L} | Rest]) ->
 parse_prefix([{'@', L} | Rest]) ->
     {Expr, Rest1} = parse_expr(Rest, 390),
     {pinchpi_struct:ast(unary_op, #{op => '@', expr => Expr, line => L}), Rest1};
+parse_prefix([{'!', L} | Rest]) ->
+    {Expr, Rest1} = parse_expr(Rest, 1600),
+    {pinchpi_struct:ast(unary_op, #{op => '!', expr => Expr, line => L}), Rest1};
 parse_prefix([{OpTok, L} | Rest]) when
-    OpTok =:= '!' orelse
-        OpTok =:= '~' orelse
+    OpTok =:= '~' orelse
         OpTok =:= '+' orelse
         OpTok =:= '-' orelse
         OpTok =:= t_clone orelse

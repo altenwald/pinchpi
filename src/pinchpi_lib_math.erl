@@ -42,6 +42,8 @@ dispatch(<<"tan">>, [N]) when is_number(N) ->
     {ok, math:tan(N)};
 dispatch(<<"log">>, [N]) when is_number(N), N > 0 ->
     {ok, math:log(N)};
+dispatch(<<"log">>, [N, Base]) when is_number(N), N > 0, is_number(Base), Base > 0, Base =/= 1 ->
+    {ok, math:log(N) / math:log(Base)};
 dispatch(<<"exp">>, [N]) when is_number(N) ->
     {ok, math:exp(N)};
 dispatch(<<"rand">>, []) ->

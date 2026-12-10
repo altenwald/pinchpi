@@ -197,8 +197,11 @@ bind_ref(#ctx{heap = Heap, frames = [Frame | Rest]} = Ctx, TargetName, SourceNam
     Ctx#ctx{frames = [Frame1#{TargetName => Ref} | Rest]}.
 
 -spec bind_global(ctx(), binary()) -> ctx().
-bind_global(#ctx{frames = []} = Ctx, _Name) ->
-    Ctx;
+bind_global(#ctx{frames = [], globals = Globals} = Ctx, Name) ->
+    case maps:is_key(Name, Globals) of
+        true -> Ctx;
+        false -> Ctx#ctx{globals = Globals#{Name => undefined}}
+    end;
 bind_global(#ctx{heap = Heap, frames = [Top | Rest], globals = Globals} = Ctx, Name) ->
     {Ref, NewGlobals} = pinchpi_mem:ensure_ref(Heap, Globals, Name),
     Ctx#ctx{frames = [Top#{Name => Ref} | Rest], globals = NewGlobals}.
@@ -304,6 +307,7 @@ get_output(#ctx{io_mod = IoMod, io_state = IoState}) ->
     | get_env
     | get_current_ns
     | get_code_cache
+    | get_fs
     | promote_heap
     | list_classes
     | list_funcs
@@ -328,6 +332,8 @@ io_op(get_current_ns, #ctx{current_ns = Ns}) ->
     Ns;
 io_op(get_code_cache, #ctx{code_cache = Cache}) ->
     Cache;
+io_op(get_fs, #ctx{fs_mod = FsMod, fs_opts = FsOpts}) ->
+    {FsMod, FsOpts};
 io_op(promote_heap, #ctx{heap = Heap} = Ctx) ->
     Ctx#ctx{heap = pinchpi_mem:promote_to_ets(Heap)};
 io_op(list_classes, #ctx{classes = Classes}) ->
@@ -401,9 +407,12 @@ resolve_include(
         false ->
             case pinchpi_fs:is_regular(FsMod, NormPath, FsOpts) of
                 true ->
-                    {ok, NormPath, FsMod, FsOpts, Ctx#ctx{
-                        included_files = Included#{NormPath => true}
-                    }};
+                    Ctx1 =
+                        case Kind of
+                            stat -> Ctx;
+                            _ -> Ctx#ctx{included_files = Included#{NormPath => true}}
+                        end,
+                    {ok, NormPath, FsMod, FsOpts, Ctx1};
                 false ->
                     error
             end
