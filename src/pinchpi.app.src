@@ -10,5 +10,17 @@
     {env, []},
     {modules, []},
     {licenses, ["MIT"]},
+    {files, [
+        "src",
+        "include",
+        "docs",
+        "assets",
+        "rebar.config",
+        "rebar.lock",
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "*.pplt"
+    ]},
     {links, [{"GitHub", "https://github.com/altenwald/pinchpi"}]}
 ]}.
