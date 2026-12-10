@@ -3,7 +3,9 @@
 -export([validate/1]).
 
 -spec validate([pinchpi_struct:struct_map()]) ->
-    ok | {error, {compile_error, pos_integer(), binary()}}.
+    ok
+    | {error, {compile_error, pos_integer(), binary()}}
+    | {error, {syntax_error, pos_integer(), binary()}}.
 validate(AST) ->
     try
         validate_list(AST, read),

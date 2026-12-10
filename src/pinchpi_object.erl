@@ -366,7 +366,7 @@ clone_instance(_, Ctx) ->
 -spec call_static(
     binary() | pinchpi_struct:struct_map(),
     binary() | pinchpi_struct:struct_map(),
-    [pinchpi_struct:struct_map()],
+    [pinchpi_struct:struct_map()] | first_class_callable,
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
 call_static(RawClassRef, MethodExpr, ArgNodes, Ctx) when is_map(MethodExpr) ->
@@ -390,7 +390,9 @@ call_static(RawClassRef, MethodName, first_class_callable, Ctx) when is_binary(R
         ]
     }),
     {pinchpi_struct:runtime(closure, #{params => [P], env => #{}, body => Call}), Ctx};
-call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) ->
+call_static(RawClassRef, MethodName, ArgNodes, Ctx) when
+    is_binary(RawClassRef) andalso is_binary(MethodName) andalso is_list(ArgNodes)
+->
     ClassName = resolve_class_ref(RawClassRef, Ctx),
     case
         {
@@ -466,7 +468,9 @@ call_static(RawClassRef, MethodName, ArgNodes, Ctx) when is_binary(RawClassRef) 
                 end,
             invoke_in_class(ClassName, MethodName, Env, ArgNodes, Ctx)
     end;
-call_static(ClassExpr, MethodName, ArgNodes, Ctx) ->
+call_static(ClassExpr, MethodName, ArgNodes, Ctx) when
+    is_map(ClassExpr) andalso is_binary(MethodName) andalso is_list(ArgNodes)
+->
     {Target, Ctx1} = pinchpi_eval:eval_expr(ClassExpr, Ctx),
     case Target of
         #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', class := ClassName} ->
@@ -492,9 +496,8 @@ invoke_in_class(<<"ReflectionClass">>, MethodName, Env, ArgNodes, Ctx) when
 invoke_in_class(<<"ReflectionClassConstant">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
-    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-    Args = [V || {_, V} <- EvalArgs],
-    invoke_refl_const(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+    {_EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    invoke_refl_const(MethodName, maps:get(<<"this">>, Env, undefined), Ctx1);
 invoke_in_class(<<"ReflectionFunction">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
@@ -510,9 +513,8 @@ invoke_in_class(<<"ReflectionProperty">>, MethodName, Env, ArgNodes, Ctx) when
 invoke_in_class(<<"ReflectionAttribute">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
-    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-    Args = [V || {_, V} <- EvalArgs],
-    invoke_refl_attr(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+    {_EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    invoke_refl_attr(MethodName, maps:get(<<"this">>, Env, undefined), Ctx1);
 invoke_in_class(<<"ReflectionMethod">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
@@ -522,9 +524,8 @@ invoke_in_class(<<"ReflectionMethod">>, MethodName, Env, ArgNodes, Ctx) when
 invoke_in_class(<<"ReflectionParameter">>, MethodName, Env, ArgNodes, Ctx) when
     MethodName =/= <<"__construct">>
 ->
-    {EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
-    Args = [V || {_, V} <- EvalArgs],
-    invoke_refl_param(MethodName, maps:get(<<"this">>, Env, undefined), Args, Ctx1);
+    {_EvalArgs, Ctx1} = pinchpi_func:eval_args(ArgNodes, Ctx),
+    invoke_refl_param(MethodName, maps:get(<<"this">>, Env, undefined), Ctx1);
 invoke_in_class(<<"WeakReference">>, <<"get">>, Env, _ArgNodes, Ctx) ->
     case maps:get(<<"this">>, Env, undefined) of
         #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref} ->
@@ -930,7 +931,7 @@ collect_refl_consts(Cls, Ctx, Seen, Acc) ->
     end.
 
 invoke_refl_const(
-    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, _Args, Ctx
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Ctx
 ) ->
     Props = read_props(Ref, Ctx),
     case MethodName of
@@ -938,7 +939,7 @@ invoke_refl_const(
         <<"getDocComment">> -> {maps:get(<<"__doc_comment">>, Props, false), Ctx};
         _ -> {undefined, Ctx}
     end;
-invoke_refl_const(_, _, _, Ctx) ->
+invoke_refl_const(_, _, Ctx) ->
     {undefined, Ctx}.
 
 -spec build_refl_attrs([pinchpi_struct:struct_map()], [term()], pinchpi_context:ctx()) ->
@@ -1097,10 +1098,10 @@ lookup_prop_in_def(PropName, #{members := Members}) ->
 lookup_prop_in_def(_PropName, _Def) ->
     error.
 
--spec invoke_refl_attr(binary(), term(), [term()], pinchpi_context:ctx()) ->
+-spec invoke_refl_attr(binary(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 invoke_refl_attr(
-    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, _Args, Ctx
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Ctx
 ) ->
     Props = read_props(Ref, Ctx),
     Name = maps:get(<<"name">>, Props, <<>>),
@@ -1115,7 +1116,7 @@ invoke_refl_attr(
         _ ->
             {undefined, Ctx}
     end;
-invoke_refl_attr(_, _, _, Ctx) ->
+invoke_refl_attr(_, _, Ctx) ->
     {undefined, Ctx}.
 
 -spec extract_class_name(term()) -> binary().
@@ -1209,10 +1210,10 @@ invoke_refl_method(
 invoke_refl_method(_, _, _, Ctx) ->
     {undefined, Ctx}.
 
--spec invoke_refl_param(binary(), term(), [term()], pinchpi_context:ctx()) ->
+-spec invoke_refl_param(binary(), term(), pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 invoke_refl_param(
-    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, _Args, Ctx
+    MethodName, #{'__struct__' := 'Elixir.PinchPi.Runtime.Object', properties := Ref}, Ctx
 ) ->
     Props = read_props(Ref, Ctx),
     FnRef = maps:get(<<"fn">>, Props, <<>>),
@@ -1287,7 +1288,7 @@ invoke_refl_param(
         _ ->
             {undefined, Ctx}
     end;
-invoke_refl_param(_, _, _, Ctx) ->
+invoke_refl_param(_, _, Ctx) ->
     {undefined, Ctx}.
 
 -spec find_prop_hook(binary(), map()) ->
@@ -1481,7 +1482,7 @@ static_access(RawClassName, <<"class">>, Ctx) when is_binary(RawClassName) ->
         {ok, #{name := CanonName}} -> {CanonName, Ctx};
         error -> {ClassName, Ctx}
     end;
-static_access(ClassExpr, <<"class">>, Ctx) ->
+static_access(ClassExpr, <<"class">>, Ctx) when is_map(ClassExpr) ->
     case pinchpi_eval:eval_expr(ClassExpr, Ctx) of
         {{throw, _} = Sig, Ctx1} ->
             {Sig, Ctx1};
@@ -1518,7 +1519,7 @@ static_access(RawClassName, <<"$", PropName/binary>>, Ctx0) when is_binary(RawCl
         no_class ->
             throw_obj_error(<<"Class \"", ClassName/binary, "\" not found">>, Ctx)
     end;
-static_access(RawEnumName, CaseName, Ctx0) ->
+static_access(RawEnumName, CaseName, Ctx0) when is_binary(RawEnumName) ->
     EnumName = resolve_class_ref(RawEnumName, Ctx0),
     {_, Ctx} = try_autoload(EnumName, Ctx0),
     case pinchpi_context:get_class(Ctx, EnumName) of
@@ -1986,7 +1987,7 @@ has_obj_id_map(ObjId, Iter, Ctx, Vis) ->
     pinchpi_struct:struct_map(),
     [pinchpi_struct:struct_map()],
     pinchpi_context:ctx()
-) -> {pinchpi_struct:struct_map(), pinchpi_context:ctx()}.
+) -> {pinchpi_struct:struct_map() | {throw, term()}, pinchpi_context:ctx()}.
 run_constructor(#{name := ClassName} = ClassDef, Obj, ArgNodes, Ctx) when
     ClassName =:= <<"ReflectionClass">> orelse
         ClassName =:= <<"ReflectionMethod">> orelse
@@ -2885,7 +2886,7 @@ validate_class_inheritance(ClassName, ClassDef, Ctx) ->
         fun() -> check_const_overrides(ClassName, ClsLine, Members, Parent, Ctx) end,
         fun() -> check_iface_method_vis(ClassName, Members, Ifaces, Ctx) end,
         fun() -> check_traversable(ClassName, ClsLine, ClassDef, Ctx) end,
-        fun() -> check_datetime_interface(ClassName, ClsLine, ClassDef, Ctx) end,
+        fun() -> check_datetime_interface(ClsLine, ClassDef, Ctx) end,
         fun() -> check_unimplemented_abstracts(IsAbs, ClassName, ClsLine, ClassDef, Ctx) end
     ],
     run_checks(Checks).
@@ -2981,7 +2982,7 @@ check_const_vis_rule(Cls, CName, Line, private, AncCls, protected) ->
 check_const_vis_rule(_Cls, _CName, _Line, _Vis, _AncCls, _AncVis) ->
     ok.
 
-check_datetime_interface(_ClassName, ClsLine, ClassDef, Ctx) ->
+check_datetime_interface(ClsLine, ClassDef, Ctx) ->
     Ifaces = collect_all_ifaces(ClassDef, Ctx),
     case lists:member(<<"DateTimeInterface">>, Ifaces) of
         true ->
@@ -3250,7 +3251,7 @@ check_single_method_override(Cls, M, AncCls, AncM) ->
     AncStat = maps:get(static, AncM, false),
     AncFinal = maps:get(is_final, AncM, false),
     IsCtor = string:lowercase(MName) =:= <<"__construct">>,
-    case check_method_static_rule(Cls, MName, Line, Stat, AncCls, AncName, AncStat, AncVis) of
+    case check_method_static_rule(Cls, Line, Stat, AncCls, AncName, AncStat, AncVis) of
         ok ->
             case
                 check_method_rules(Cls, MName, Line, Vis, AncCls, AncName, AncVis, AncFinal, IsCtor)
@@ -3266,19 +3267,19 @@ check_single_method_override(Cls, M, AncCls, AncM) ->
             Err
     end.
 
-check_method_static_rule(_Cls, _MName, _Line, _Stat, _AncCls, _AncName, _AncStat, private) ->
+check_method_static_rule(_Cls, _Line, _Stat, _AncCls, _AncName, _AncStat, private) ->
     ok;
-check_method_static_rule(Cls, _MName, Line, false, AncCls, AncName, true, _AncVis) ->
+check_method_static_rule(Cls, Line, false, AncCls, AncName, true, _AncVis) ->
     {fatal,
         <<"Cannot make static method ", AncCls/binary, "::", AncName/binary,
             "() non static in class ", Cls/binary>>,
         Line};
-check_method_static_rule(Cls, _MName, Line, true, AncCls, AncName, false, _AncVis) ->
+check_method_static_rule(Cls, Line, true, AncCls, AncName, false, _AncVis) ->
     {fatal,
         <<"Cannot make non static method ", AncCls/binary, "::", AncName/binary,
             "() static in class ", Cls/binary>>,
         Line};
-check_method_static_rule(_Cls, _MName, _Line, _Stat, _AncCls, _AncName, _AncStat, _AncVis) ->
+check_method_static_rule(_Cls, _Line, _Stat, _AncCls, _AncName, _AncStat, _AncVis) ->
     ok.
 
 check_sig_compat(Cls, M, AncCls, AncM, Line) ->

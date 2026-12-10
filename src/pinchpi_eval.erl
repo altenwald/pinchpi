@@ -306,7 +306,9 @@ drop_until_label([#{'__struct__' := 'Elixir.PinchPi.AST.LabelStmt', name := L} |
 drop_until_label([_ | Rest], Label) ->
     drop_until_label(Rest, Label).
 
--spec eval_node(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+-spec eval_node(
+    pinchpi_struct:struct_map() | {resolved_prop, term(), binary()}, pinchpi_context:ctx()
+) ->
     {term(), pinchpi_context:ctx()}.
 eval_node(#{'__struct__' := 'Elixir.PinchPi.AST.InlineHtml', text := Text}, Ctx) ->
     {undefined, pinchpi_context:write_output(Ctx, Text)};
@@ -1736,7 +1738,7 @@ eval_foreach_iter_with_val(Obj, V, KeyNode, ValNode, RefTarget, Body, Ctx) ->
             end)
     end.
 
-foreach_single_step(K, V, KeyNode, ValNode, RefTarget, Body, Ctx, Next) ->
+foreach_single_step(K, V, KeyNode, ValNode, RefTarget, Body, Ctx, Next) when is_map(ValNode) ->
     Ctx1 = assign_foreach_key(KeyNode, K, Ctx),
     {_, Ctx2} = assign_target(ValNode, V, Ctx1),
     {Res, Ctx3} = eval_node(Body, Ctx2),
@@ -2212,7 +2214,11 @@ eval_array_lit(
     {Val, Ctx2} = eval_node(Expr, Ctx1),
     eval_array_lit(Rest, pinchpi_array:put(Arr, Key, Val), Ctx2).
 
--spec assign_target(pinchpi_struct:struct_map(), term(), pinchpi_context:ctx()) ->
+-spec assign_target(
+    pinchpi_struct:struct_map() | {resolved_prop, term(), binary()},
+    term(),
+    pinchpi_context:ctx()
+) ->
     {term(), pinchpi_context:ctx()}.
 assign_target(
     #{'__struct__' := 'Elixir.PinchPi.AST.Variable', name := <<"this">>, line := L}, _Val, Ctx
@@ -2428,7 +2434,9 @@ warn_undef_array_key(Key, Line, Ctx) ->
         end,
     emit_php_error(2, <<"Undefined array key ", KMsg/binary>>, Line, Ctx).
 
--spec eval_or_empty_array(pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+-spec eval_or_empty_array(
+    pinchpi_struct:struct_map() | {resolved_prop, term(), binary()}, pinchpi_context:ctx()
+) ->
     {term(), pinchpi_context:ctx()}.
 eval_or_empty_array({resolved_prop, Obj, PropName}, Ctx) ->
     with_quiet(fun() ->
@@ -2564,7 +2572,7 @@ run_finally(FinBody, Res, Ctx) ->
 
 %% Operators & PHP coercions
 
--spec eval_unary(atom(), pinchpi_struct:struct_map(), pinchpi_context:ctx()) ->
+-spec eval_unary(atom(), pinchpi_struct:struct_map() | undefined, pinchpi_context:ctx()) ->
     {term(), pinchpi_context:ctx()}.
 eval_unary(
     Op, #{'__struct__' := 'Elixir.PinchPi.AST.ArrayAccess', target := Target} = Expr, Ctx
@@ -2593,7 +2601,7 @@ eval_unary(Op, Expr, Ctx) when
     Op =:= pre_inc orelse Op =:= post_inc orelse Op =:= pre_dec orelse Op =:= post_dec
 ->
     eval_unary_std(Op, Expr, Ctx);
-eval_unary(clone, Expr, Ctx) ->
+eval_unary(clone, Expr, Ctx) when is_map(Expr) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     pinchpi_object:clone_instance(Val, Ctx1);
 eval_unary(yield, undefined, Ctx) ->
@@ -2604,7 +2612,7 @@ eval_unary(yield, undefined, Ctx) ->
         _ ->
             pinchpi_generator:suspend_yield(auto, undefined, Ctx)
     end;
-eval_unary(yield, Expr, Ctx) ->
+eval_unary(yield, Expr, Ctx) when is_map(Expr) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     case erlang:get(pinchpi_gen_parent) of
         undefined ->
@@ -2617,7 +2625,7 @@ eval_unary(
     '-', #{'__struct__' := 'Elixir.PinchPi.AST.Literal', value := 9223372036854775808}, Ctx
 ) ->
     {-9223372036854775808, Ctx};
-eval_unary('-', Expr, Ctx) ->
+eval_unary('-', Expr, Ctx) when is_map(Expr) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     case is_bad_arith_operand(Val) of
         true ->
@@ -2629,7 +2637,7 @@ eval_unary('-', Expr, Ctx) ->
             Ctx2 = maybe_warn_non_numeric(Val, maps:get(line, Expr, 1), Ctx1),
             {normalize_php_num(-to_php_arith_num(Val)), Ctx2}
     end;
-eval_unary('~', Expr, Ctx) ->
+eval_unary('~', Expr, Ctx) when is_map(Expr) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     case is_binary(Val) of
         true ->
@@ -2638,9 +2646,9 @@ eval_unary('~', Expr, Ctx) ->
             {IntVal, Ctx2} = mod_int_operand(Val, maps:get(line, Expr, 1), Ctx1),
             {wrap_int64(bnot IntVal), Ctx2}
     end;
-eval_unary('@', Expr, Ctx) ->
+eval_unary('@', Expr, Ctx) when is_map(Expr) ->
     with_quiet(fun() -> eval_node(Expr, Ctx) end);
-eval_unary(Op, Expr, Ctx) ->
+eval_unary(Op, Expr, Ctx) when is_map(Expr) ->
     {Val, Ctx1} = eval_node(Expr, Ctx),
     Res =
         case Op of
@@ -4800,7 +4808,7 @@ found_val_or_undef(error) -> undefined.
     pinchpi_context:ctx()
 ) -> {term(), pinchpi_context:ctx()}.
 assign_non_object_index(Target, CurTarget, IdxExpr, Val, Ctx) when
-    is_binary(CurTarget) andalso IdxExpr =/= undefined
+    is_map(Target) andalso is_binary(CurTarget) andalso IdxExpr =/= undefined
 ->
     {Key, Ctx2} = eval_node(IdxExpr, Ctx),
     ValBin = to_php_string(Val),

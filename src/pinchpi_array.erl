@@ -64,7 +64,7 @@ from_map(Map) when is_map(Map) ->
 from_map(_) ->
     new().
 
--spec init_superglobals(map(), map()) -> #{binary() => php_array()}.
+-spec init_superglobals(map(), map()) -> #{binary() => php_array() | non_neg_integer()}.
 init_superglobals(Opts, Env) ->
     Get = from_map(maps:get(get, Opts, #{})),
     Post = from_map(maps:get(post, Opts, #{})),

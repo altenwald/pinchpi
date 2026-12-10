@@ -56,7 +56,23 @@ preg_match_with_matches(Pattern, Subject) ->
 -spec preg_match_with_matches(binary(), binary(), integer(), integer()) ->
     {0 | 1 | false, pinchpi_array:php_array()}.
 preg_match_with_matches(Pattern, Subject, Flags, Offset) ->
-    run_preg_match(single, Pattern, Subject, Flags, Offset).
+    case eff_offset(Subject, Offset) of
+        out_of_bounds ->
+            {0, pinchpi_array:new()};
+        EffOffset ->
+            case compile_preg(Pattern) of
+                {ok, MP} ->
+                    RunOpts = [{offset, EffOffset}, {capture, all, capture_type(Flags)}],
+                    case re:run(Subject, MP, RunOpts) of
+                        {match, Captured} ->
+                            {1, build_single_match(Captured, Subject, MP, Flags, EffOffset)};
+                        nomatch ->
+                            {0, pinchpi_array:new()}
+                    end;
+                error ->
+                    {false, pinchpi_array:new()}
+            end
+    end.
 
 -spec preg_match_all_with_matches(binary(), binary()) ->
     {non_neg_integer() | false, pinchpi_array:php_array()}.
@@ -66,9 +82,28 @@ preg_match_all_with_matches(Pattern, Subject) ->
 -spec preg_match_all_with_matches(binary(), binary(), integer(), integer()) ->
     {non_neg_integer() | false, pinchpi_array:php_array()}.
 preg_match_all_with_matches(Pattern, Subject, Flags, Offset) ->
-    run_preg_match(global, Pattern, Subject, Flags, Offset).
+    case eff_offset(Subject, Offset) of
+        out_of_bounds ->
+            {0, pinchpi_array:new()};
+        EffOffset ->
+            case compile_preg(Pattern) of
+                {ok, MP} ->
+                    RunOpts = [global, {offset, EffOffset}, {capture, all, capture_type(Flags)}],
+                    case re:run(Subject, MP, RunOpts) of
+                        {match, MatchList} ->
+                            {
+                                length(MatchList),
+                                build_global_matches(MatchList, Subject, MP, Flags, EffOffset)
+                            };
+                        nomatch ->
+                            {0, pinchpi_array:new()}
+                    end;
+                error ->
+                    {false, pinchpi_array:new()}
+            end
+    end.
 
-run_preg_match(Mode, Pattern, Subject, Flags, Offset) ->
+eff_offset(Subject, Offset) ->
     Len = byte_size(Subject),
     EffOffset =
         case Offset < 0 of
@@ -76,51 +111,34 @@ run_preg_match(Mode, Pattern, Subject, Flags, Offset) ->
             false -> Offset
         end,
     case EffOffset > Len of
-        true ->
-            {0, pinchpi_array:new()};
-        false ->
-            compile_and_run_preg(Mode, Pattern, Subject, Flags, EffOffset)
+        true -> out_of_bounds;
+        false -> EffOffset
     end.
 
-compile_and_run_preg(Mode, Pattern, Subject, Flags, EffOffset) ->
+compile_preg(Pattern) ->
     {Regex, Opts} = parse_pcre(Pattern),
     try re:compile(Regex, Opts) of
-        {ok, MP} ->
-            CapType = capture_type(Flags),
-            BaseOpts = [{offset, EffOffset}, {capture, all, CapType}],
-            RunOpts =
-                case Mode of
-                    global -> [global | BaseOpts];
-                    single -> BaseOpts
-                end,
-            case re:run(Subject, MP, RunOpts) of
-                {match, MatchData} ->
-                    handle_preg_match(Mode, MatchData, Subject, MP, Flags, EffOffset);
-                nomatch ->
-                    {0, pinchpi_array:new()}
-            end;
-        {error, _} ->
-            {false, pinchpi_array:new()}
+        {ok, MP} -> {ok, MP};
+        {error, _} -> error
     catch
-        _:_ -> {false, pinchpi_array:new()}
+        _:_ -> error
     end.
 
 capture_type(Flags) when (Flags band 256) =/= 0 -> index;
 capture_type(Flags) when (Flags band 512) =/= 0 -> index;
 capture_type(_Flags) -> binary.
 
-handle_preg_match(single, Captured, Subject, MP, Flags, EffOffset) ->
+build_single_match(Captured, Subject, MP, Flags, EffOffset) ->
     Formatted = format_capture_row(Captured, Subject, Flags),
     Arr0 = list_to_php_array(Formatted),
     {namelist, Names} = re:inspect(MP, namelist),
-    Arr = add_named_captures(Names, Subject, MP, Flags, EffOffset, Arr0),
-    {1, Arr};
-handle_preg_match(global, MatchList, Subject, MP, Flags, EffOffset) ->
+    add_named_captures(Names, Subject, MP, Flags, EffOffset, Arr0).
+
+build_global_matches(MatchList, Subject, MP, Flags, EffOffset) ->
     FormattedRows = [format_capture_row(Row, Subject, Flags) || Row <- MatchList],
     Arr0 = cols_to_php_array(transpose_matches(FormattedRows)),
     {namelist, Names} = re:inspect(MP, namelist),
-    Arr = add_named_captures_all(Names, Subject, MP, Flags, EffOffset, Arr0),
-    {length(MatchList), Arr}.
+    add_named_captures_all(Names, Subject, MP, Flags, EffOffset, Arr0).
 
 format_capture_row(Row, Subject, Flags) ->
     [format_capture_item(Item, Subject, Flags) || Item <- Row].
@@ -289,11 +307,14 @@ preg_replace_cb(
 ) ->
     Pairs = pinchpi_array:to_list(SubjArr),
     {OutArr, Ctx1} = lists:foldl(
-        fun({K, V}, {Acc, C0}) ->
-            case preg_replace_cb(Pattern, Callback, V, Limit, C0) of
-                {ok, {throw, _} = Sig, C1} -> {Sig, C1};
-                {ok, V1, C1} -> {pinchpi_array:put(Acc, K, V1), C1}
-            end
+        fun
+            (_, {{throw, _}, _} = Err) ->
+                Err;
+            ({K, V}, {Acc, C0}) when is_map(Acc) ->
+                case preg_replace_cb(Pattern, Callback, V, Limit, C0) of
+                    {ok, {throw, _} = Sig, C1} -> {Sig, C1};
+                    {ok, V1, C1} -> {pinchpi_array:put(Acc, K, V1), C1}
+                end
         end,
         {pinchpi_array:new(), Ctx},
         Pairs

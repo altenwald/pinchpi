@@ -432,7 +432,7 @@ unwrap_arrow_or_block(#{'__struct__' := 'Elixir.PinchPi.AST.Block'}, _Res) ->
 unwrap_arrow_or_block(_Expr, Res) ->
     Res.
 
--spec eval_args([pinchpi_struct:struct_map()], pinchpi_context:ctx()) ->
+-spec eval_args([pinchpi_struct:struct_map()] | first_class_callable, pinchpi_context:ctx()) ->
     {[{binary() | undefined, term()}], pinchpi_context:ctx()}.
 eval_args(first_class_callable, Ctx) ->
     {[], Ctx};
