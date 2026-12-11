@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" alt="PinchPi Logo" width="160">
+  <img src="https://raw.githubusercontent.com/altenwald/pinchpi/main/assets/logo.png" alt="PinchPi Logo" width="160">
 </p>
 
 # PinchPi
